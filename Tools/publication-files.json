@@ -703,6 +703,14 @@
         "destination": "tests/test_plans.py"
       },
       {
+        "source": "Backend/Plans/automation.py",
+        "destination": "Backend/Plans/automation.py"
+      },
+      {
+        "source": "tests/test_automation.py",
+        "destination": "tests/test_automation.py"
+      },
+      {
         "source": "tests/test_archive_context.py",
         "destination": "tests/test_archive_context.py"
       }
@@ -1237,6 +1245,10 @@
       {
         "source": "Plugins/siril-auto/tests/test_controller.py",
         "destination": "tests/test_controller.py"
+      },
+      {
+        "source": "Plugins/siril-auto/tests/test_automation.py",
+        "destination": "tests/test_automation.py"
       },
       {
         "source": "Plugins/siril-auto/tests/test_engine.py",

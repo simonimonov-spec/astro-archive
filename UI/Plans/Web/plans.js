@@ -22,6 +22,14 @@
       toProgram: 'Изпрати към програма', programHint: 'Копира файловете в работната папка на програмата (подпапка с името на плана) и я отваря.', noPrograms: 'Няма запазени програми. Добави ги от Настройки → Папки и програми.',
       sent: 'Пренесени са {count} файла в {folder}.', imported: 'Внесени: {imported} · вече ги има: {duplicates} · грешки: {errors}', target: 'Обект за новите файлове',
       exp: 'Експ. [s]', object: 'Обект', night: 'Нощ', type: 'Вид', name_: 'Име', back: 'Целият план', groupFiles: 'Група: {name}',
+      automation: 'Автоматизация', autoOn: 'Автоматизацията е включена', runNow: 'Пусни сега', stopAuto: 'Спри', saveAuto: 'Запази', autoSaved: 'Запазено.',
+      stepImport: '1 · Внасяне', stepWait: '2 · Край на нощта', stepRate: '3 · AI оценка', stepStack: '4 · Siril стакване',
+      telescopeAuto: 'Внасяй сам от свързан смарт телескоп', watchFolder: 'Наблюдавана папка (N.I.N.A., ASIAIR…)', choose: 'Избери…', clear: 'Махни',
+      quiet: 'Стартирай, когато няма нови кадри от', minutes: 'мин.', rateOn: 'Оцени новите кадри с AI', drop: 'Отхвърли най-слабите', percentNight: '% от всяка нощ',
+      stackOn: 'Стаквай всяка нощ със Siril', autoAccept: 'Приемай стаковете сами (без преглед)', missingAi: 'AI оценителят не е включен. Стъпката ще бъде пропусната.',
+      missingSiril: 'Siril плъгинът (с автоматично стакване) не е включен. Стъпката ще бъде пропусната.', history: 'История', noHistory: 'Още няма изпълнения.',
+      autoHint: 'Новите кадри на плана минават сами през стъпките. Нищо не се изтрива: отхвърлените кадри остават в архива с решение „изключен“.',
+      st_off: 'Изключена', st_waiting: 'Чака', st_rating: 'AI оценка', st_stacking: 'Стакване', st_review: 'Чака преглед', st_done: 'Готово', st_error: 'Грешка',
       cat_frame: 'Кадри', cat_stack: 'Стакове', cat_photo: 'Снимки', cat_calibration: 'Калибрации', cat_video: 'Видео', cat_raw: 'RAW', cat_xisf: 'XISF', cat_spectrum: 'Спектри', cat_data: 'Данни', cat_chart: 'Графики', cat_document: 'Документи', cat_log: 'Логове'
     },
     en: {
@@ -40,6 +48,14 @@
       toProgram: 'Send to a program', programHint: 'Copies the files to the program working folder (a subfolder named after the plan) and opens it.', noPrograms: 'No saved programs. Add them in Settings → Folders and programs.',
       sent: '{count} files transferred to {folder}.', imported: 'Imported: {imported} · already present: {duplicates} · errors: {errors}', target: 'Object for the new files',
       exp: 'Exp. [s]', object: 'Object', night: 'Night', type: 'Type', name_: 'Name', back: 'Whole plan', groupFiles: 'Group: {name}',
+      automation: 'Automation', autoOn: 'Automation is on', runNow: 'Run now', stopAuto: 'Stop', saveAuto: 'Save', autoSaved: 'Saved.',
+      stepImport: '1 · Import', stepWait: '2 · End of the night', stepRate: '3 · AI rating', stepStack: '4 · Siril stacking',
+      telescopeAuto: 'Import a connected smart telescope by itself', watchFolder: 'Watched folder (N.I.N.A., ASIAIR…)', choose: 'Choose…', clear: 'Remove',
+      quiet: 'Start when no new frames arrived for', minutes: 'min.', rateOn: 'Rate new frames with AI', drop: 'Reject the weakest', percentNight: '% of each night',
+      stackOn: 'Stack each night with Siril', autoAccept: 'Accept stacks automatically (no review)', missingAi: 'The AI evaluator is not on. This step will be skipped.',
+      missingSiril: 'The Siril plugin (with automatic stacking) is not on. This step will be skipped.', history: 'History', noHistory: 'No runs yet.',
+      autoHint: 'New frames of the plan go through the steps by themselves. Nothing is deleted: rejected frames stay in the archive marked “excluded”.',
+      st_off: 'Off', st_waiting: 'Waiting', st_rating: 'AI rating', st_stacking: 'Stacking', st_review: 'Waiting for review', st_done: 'Done', st_error: 'Error',
       cat_frame: 'Frames', cat_stack: 'Stacks', cat_photo: 'Images', cat_calibration: 'Calibration', cat_video: 'Video', cat_raw: 'RAW', cat_xisf: 'XISF', cat_spectrum: 'Spectra', cat_data: 'Data', cat_chart: 'Charts', cat_document: 'Documents', cat_log: 'Logs'
     }
   };
@@ -76,7 +92,7 @@
     detail = node('div', null, 'plans-detail'); detail.hidden = true;
     head = node('header', null, 'plans-head');
     tabs = node('div', null, 'function-segmented plans-tabs'); tabs.setAttribute('role', 'group');
-    for (const key of ['overview', 'files', 'groups', 'transfer']) {
+    for (const key of ['overview', 'files', 'groups', 'transfer', 'automation']) {
       const b = node('button', L(key)); b.type = 'button'; b.dataset.planTab = key; b.setAttribute('aria-pressed', String(key === state.tab));
       b.onclick = () => { state.tab = key; for (const other of tabs.querySelectorAll('button')) other.setAttribute('aria-pressed', String(other === b)); renderTab().catch(fail); };
       tabs.append(b);
@@ -147,6 +163,7 @@
     if (state.tab === 'overview') return renderOverview();
     if (state.tab === 'files') return renderFiles(true);
     if (state.tab === 'groups') return renderGroups();
+    if (state.tab === 'automation') return renderAutomation();
     return renderTransfer();
   }
 
@@ -343,6 +360,65 @@
     body.replaceChildren(fields, cards);
   }
 
+  // Automation ---------------------------------------------------------------------------------------
+  async function renderAutomation() {
+    const data = await P.call('plans.automation.get', { id: state.plan.id });
+    const settings = structuredClone(data.settings), run = data.state || {};
+    const toggle = (label, checked, change) => {
+      const wrap = node('label', null, 'checkbox-field'), input = node('input'); input.type = 'checkbox'; input.checked = !!checked;
+      input.onchange = () => change(input.checked); wrap.append(input, node('span', label)); return wrap;
+    };
+    const number = (value, min, max, change) => { const input = node('input'); input.type = 'number'; input.min = min; input.max = max; input.value = value; input.oninput = () => change(Number(input.value)); return input; };
+    const top = node('section', null, 'plans-card plans-auto-top');
+    const pill = node('span', null, 'plans-status'), message = node('p', '', 'function-note');
+    const head = node('div', null, 'plans-inline');
+    head.append(toggle(L('autoOn'), settings.enabled, value => { settings.enabled = value; }), pill, node('span', null, 'plans-spacer'),
+      button(L('runNow'), async () => { await P.call('plans.automation.save', { id: state.plan.id, settings }); await P.call('plans.automation.run', { id: state.plan.id }); await renderAutomation(); }, 'primary-button'),
+      button(L('stopAuto'), async () => { await P.call('plans.automation.stop', { id: state.plan.id }); await renderAutomation(); }));
+    top.append(head, message);
+    const steps = node('div', null, 'plans-auto-steps');
+    const step = (title, ...children) => { const card = node('section', null, 'plans-card'); card.append(node('h3', title), ...children); steps.append(card); };
+    const folder = node('code', settings.watchFolder || '—', 'plans-path');
+    const kind = node('select'); for (const [value, label] of [['nina', 'N.I.N.A.'], ['asiair', 'ASIAIR'], ['siril', 'Siril'], ['folder', L('cat_frame')]]) kind.append(option(value, label));
+    kind.value = settings.watchKind; kind.onchange = () => { settings.watchKind = kind.value; };
+    const folderRow = node('div', null, 'plans-inline');
+    folderRow.append(folder, button(L('choose'), async () => { const chosen = await P.call('archive.sources.choose', { title: L('watchFolder') }); if (chosen?.path) { settings.watchFolder = chosen.path; folder.textContent = chosen.path; } }),
+      button(L('clear'), () => { settings.watchFolder = ''; folder.textContent = '—'; }));
+    step(L('stepImport'), toggle(L('telescopeAuto'), settings.telescope, v => { settings.telescope = v; }), node('small', L('watchFolder'), 'function-note'), folderRow, kind);
+    const quiet = node('div', null, 'plans-inline'); quiet.append(node('span', L('quiet')), number(settings.quietMinutes, 0, 1440, v => { settings.quietMinutes = v; }), node('span', L('minutes')));
+    step(L('stepWait'), quiet);
+    const drop = node('div', null, 'plans-inline'); drop.append(node('span', L('drop')), number(settings.rate.dropPercent, 0, 60, v => { settings.rate.dropPercent = v; }), node('span', L('percentNight')));
+    step(L('stepRate'), toggle(L('rateOn'), settings.rate.enabled, v => { settings.rate.enabled = v; }), drop, ...(data.steps.rate ? [] : [node('p', L('missingAi'), 'function-note plans-warning')]));
+    step(L('stepStack'), toggle(L('stackOn'), settings.stack.enabled, v => { settings.stack.enabled = v; }), toggle(L('autoAccept'), settings.stack.autoAccept, v => { settings.stack.autoAccept = v; }),
+      ...(data.steps.stack ? [] : [node('p', L('missingSiril'), 'function-note plans-warning')]));
+    const saved = node('span', '', 'function-note');
+    const actions = node('div', null, 'plans-inline');
+    actions.append(button(L('saveAuto'), async () => { await P.call('plans.automation.save', { id: state.plan.id, settings }); saved.textContent = L('autoSaved'); }, 'primary-button'), saved);
+    const history = node('section', null, 'plans-card');
+    automationView = { plan: state.plan.id, pill, message, history };
+    showAutomationState(run);
+    body.replaceChildren(top, steps, actions, history);
+  }
+  let automationView = null;
+  // Only the status, message and history refresh by themselves; unsaved settings are never reset.
+  function showAutomationState(run) {
+    const { pill, message, history } = automationView, status = run.status || 'off';
+    pill.textContent = L('st_' + status);
+    pill.dataset.status = { waiting: 'active', rating: 'active', stacking: 'active', review: 'paused', error: 'paused', done: 'done', off: 'paused' }[status] || 'active';
+    message.textContent = run.message || L('autoHint');
+    history.replaceChildren(node('h3', L('history')));
+    if (!run.history?.length) history.append(node('p', L('noHistory'), 'function-note'));
+    for (const entry of run.history || []) {
+      const row = line(new Date(entry.finished * 1000).toLocaleString(i18n.locale), L('st_' + entry.status));
+      row.title = entry.message; row.append(node('small', entry.message, 'plans-history-note')); history.append(row);
+    }
+  }
+  async function updateAutomation() {
+    if (!automationView || automationView.plan !== state.plan?.id || state.tab !== 'automation') return;
+    const data = await P.call('plans.automation.get', { id: automationView.plan });
+    if (automationView?.plan === state.plan?.id) showAutomationState(data.state || {});
+  }
+
   // Plan editor ------------------------------------------------------------------------------------
   async function edit(plan) {
     const facets = await P.call('archive.search.facets', {}).catch(() => ({ object: [], filter: [] }));
@@ -381,7 +457,8 @@
 
   window.addEventListener('astroarchive-python-event', event => {
     const name = event.detail?.name;
-    if (built && (name === 'plans.changed' || name === 'archive.changed') && !$('page-plans').hidden) refresh().catch(() => {});
+    if (built && (name === 'plans.changed' || name === 'archive.changed') && !$('page-plans').hidden && state.tab !== 'automation') refresh().catch(() => {});
+    if (built && name === 'plans.automation' && state.plan?.id === event.detail.id && state.tab === 'automation' && !$('page-plans').hidden && !document.querySelector('dialog[open]')) updateAutomation().catch(() => {});
   });
 
   window.AstroArchivePlans = { show, refresh, L };

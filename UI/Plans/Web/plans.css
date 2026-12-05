@@ -101,3 +101,11 @@
 .navigation [data-route="plans"] { --route-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5' y='4' width='14' height='17' rx='2'/%3E%3Cpath d='M9 4V3h6v1M8.5 10l1.5 1.5L13 8.5M8.5 16l1.5 1.5L13 14.5M15 11h1.5M15 17h1.5'/%3E%3C/svg%3E"); }
 .navigation [data-route="plans"][aria-current="page"]::before { animation: aa-archive-gesture .58s cubic-bezier(.2,.7,.2,1); }
 @media (hover: hover) { .navigation [data-route="plans"]:not([aria-current]):hover::before { animation: aa-archive-gesture .58s cubic-bezier(.2,.7,.2,1); } }
+.plans-auto-top .plans-inline { gap: 12px; }
+.plans-auto-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.plans-auto-steps .plans-inline input[type="number"] { width: 74px; }
+.plans-auto-steps select { height: 32px; }
+.plans-path { flex: 1 1 140px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); font-size: 12px; }
+.plans-warning { color: var(--warning) !important; }
+.plans-history-note { flex-basis: 100%; color: var(--muted); font-size: 11.5px; }
+.plans-card > .plans-line:has(.plans-history-note) { flex-wrap: wrap; }
