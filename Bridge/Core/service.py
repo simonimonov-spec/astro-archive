@@ -42,6 +42,13 @@ class Service:
         self.source_watcher=Watcher(self.catalog,self.events,self.jobs);self.source_plans=Plans()
         from Backend.Plans.plans import Plans as ObservationPlans
         self.plans=ObservationPlans(self.catalog,self.workflow)
+        from Backend.Plans.automation import Automation
+        service=self
+        class Capabilities:
+            def has(self,ident):return any(c['id']==ident for c in service.plugins.capabilities())
+            def call(self,ident,parameters):return service.plugins.invoke_capability(ident,parameters)
+        self.automation=Automation(self.plans,Capabilities(),self.events,self.source_watcher)
+        if desktop_actions:self.automation.start()
         if desktop_actions:self.source_watcher.start()
         self._register_bridge()
         self.plugin_update_problems = self.downloads.apply_pending() if desktop_actions else []
@@ -92,7 +99,11 @@ class Service:
             'plans.list':lambda p:self.plans.list(),
             'plans.get':lambda p:self.plans.get(p.get('id')),
             'plans.save':lambda p:self.plans.save(p.get('plan')),
-            'plans.delete':lambda p:self.plans.delete(p.get('id'),p.get('confirmed')),
+            'plans.delete':lambda p:self.delete_plan(p),
+            'plans.automation.get':lambda p:self.automation.get(p.get('id')),
+            'plans.automation.save':lambda p:self.automation.save(p.get('id'),p.get('settings')),
+            'plans.automation.run':lambda p:self.automation.run_now(p.get('id')),
+            'plans.automation.stop':lambda p:self.automation.stop(p.get('id')),
             'plans.group.save':lambda p:self.plans.save_group(p.get('id'),p.get('group')),
             'plans.group.delete':lambda p:self.plans.delete_group(p.get('id'),p.get('groupId')),
             'plans.items.add':lambda p:self.plans.add_items(p.get('id'),p.get('items'),p.get('groupId','')),
@@ -290,6 +301,8 @@ class Service:
         def work(cancel,progress):
             result=importer.run(self.catalog,plan,options,cancel,progress);self.source_plans.drop(p.get('token'));return result
         return self.task('archive','Внасяне от '+plan['label'],work,'important')
+    def delete_plan(self,p):
+        result=self.plans.delete(p.get('id'),p.get('confirmed'));self.automation.remove(p.get('id'));return result
     def plan_import(self,p):
         paths=self.dialogs.choose('files',title='Добави файлове към плана')
         if not paths:return dict(cancelled=True)

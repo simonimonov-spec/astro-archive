@@ -61,6 +61,7 @@ class Watcher:
         self.detected = {}
         self.pending = {}
         self.busy = set()
+        self.listeners = []  # callables(item) -> truthy when the item should be imported at once
         self.lock = threading.Lock()
         self.stop_event = threading.Event()
         self.thread = None
@@ -121,12 +122,35 @@ class Watcher:
                             seen=time.time(), dismissed=False)
                 with self.lock:
                     self.detected[found['path']] = item
+                if self._automatic(item):
+                    continue
                 self.events.emit('source.detected', **{k: v for k, v in item.items() if k != 'dismissed'})
         if gone:
             with self.lock:
                 for key in [k for k, v in self.detected.items() if v['drive'] in gone]:
                     self.detected.pop(key)
             self.events.emit('source.removed', drives=gone)
+
+    def _automatic(self, item):
+        """Import a connected telescope at once when an automated plan asks for it (no cleanup)."""
+        if not any(self._wants(listener, item) for listener in self.listeners):
+            return False
+        from Backend.Archive.sources import importer
+        item['dismissed'] = True
+        def work(cancel, progress):
+            plan = layouts.detect(item['path'], item['kind'])
+            result = importer.run(self.catalog, plan, dict(preset='materials'), cancel, progress)
+            self.events.emit('source.imported', path=item['path'], imported=result['imported'], duplicates=result['duplicates'], errors=len(result['errors']))
+            return result
+        self.jobs.submit('archive', 'Автоматично внасяне: ' + item['label'], work, 'normal')
+        return True
+
+    @staticmethod
+    def _wants(listener, item):
+        try:
+            return bool(listener(item))
+        except Exception:
+            return False
 
     def check_watched(self):
         seen = {}

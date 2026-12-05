@@ -94,6 +94,9 @@ CREATE TABLE IF NOT EXISTS plan_items(id TEXT PRIMARY KEY, plan TEXT NOT NULL, g
 CREATE INDEX IF NOT EXISTS plan_items_plan ON plan_items(plan,grp);
 CREATE INDEX IF NOT EXISTS plan_items_ref ON plan_items(ref);
 ''',
+'''
+CREATE TABLE IF NOT EXISTS plan_automation(plan TEXT PRIMARY KEY, document TEXT NOT NULL, state TEXT NOT NULL DEFAULT '{}');
+''',
 )
 
 def migrate(db):
