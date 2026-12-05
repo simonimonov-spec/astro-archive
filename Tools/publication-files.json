@@ -635,6 +635,54 @@
         "destination": "tests/test_tags.py"
       },
       {
+        "source": "Backend/Archive/assets.py",
+        "destination": "Backend/Archive/assets.py"
+      },
+      {
+        "source": "Backend/Archive/profiles.py",
+        "destination": "Backend/Archive/profiles.py"
+      },
+      {
+        "source": "Backend/Archive/search.py",
+        "destination": "Backend/Archive/search.py"
+      },
+      {
+        "source": "Backend/Archive/sources/__init__.py",
+        "destination": "Backend/Archive/sources/__init__.py"
+      },
+      {
+        "source": "Backend/Archive/sources/layouts.py",
+        "destination": "Backend/Archive/sources/layouts.py"
+      },
+      {
+        "source": "Backend/Archive/sources/cleanup.py",
+        "destination": "Backend/Archive/sources/cleanup.py"
+      },
+      {
+        "source": "Backend/Archive/sources/importer.py",
+        "destination": "Backend/Archive/sources/importer.py"
+      },
+      {
+        "source": "Backend/Archive/sources/detect.py",
+        "destination": "Backend/Archive/sources/detect.py"
+      },
+      {
+        "source": "UI/Shared/Web/sources.js",
+        "destination": "UI/Shared/Web/sources.js"
+      },
+      {
+        "source": "UI/Shared/Web/sources.css",
+        "destination": "UI/Shared/Web/sources.css"
+      },
+      {
+        "source": "tests/test_archive_database.py",
+        "destination": "tests/test_archive_database.py"
+      },
+      {
+        "source": "docs/ARCHIVE-DATABASE.md",
+        "destination": "docs/ARCHIVE-DATABASE.md"
+      },
+      {
         "source": "tests/test_archive_context.py",
         "destination": "tests/test_archive_context.py"
       }

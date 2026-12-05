@@ -143,7 +143,7 @@
     "archive.shared": "Споделен архив", "archive.chooseFolder": "Избери папка за този архив от настройките.",
     "archive.noFolders": "Няма папки на това ниво. Файловете са вдясно.", "archive.more": "Покажи още…",
     "archive.filteredSearch": "Търси сред резултатите…", "archive.filteredResults": "Резултати от филтриране",
-    "archive.filterOn": "АКТИВЕН ФИЛТЪР", "archive.filterOff": "Изключи", "archive.resultPath": "Резултати от всички папки на „{name}“",
+    "archive.sortView": "Подреди", "archive.sortFolders": "По папки", "archive.filterOn": "АКТИВЕН ФИЛТЪР", "archive.filterOff": "Изключи", "archive.resultPath": "Резултати от всички папки на „{name}“",
     "archive.count": "Архиви: {count}", "type.frame": "Кадър", "type.stack": "Стак",
     "table.sort": "Подреди по тази колона. Натисни пак за обратен ред.",
     "table.date": "Дата", "table.observingNight": "Нощ на наблюдение", "table.modificationDay": "Ден на промяна"
@@ -161,7 +161,7 @@
     "archive.shared": "Shared archive", "archive.chooseFolder": "Choose an archive folder in Settings.",
     "archive.noFolders": "No folders at this level. Files are on the right.", "archive.more": "Show more…",
     "archive.filteredSearch": "Search filtered results…", "archive.filteredResults": "Filtered results",
-    "archive.filterOn": "FILTER ON", "archive.filterOff": "Turn off", "archive.resultPath": "Results from all folders in “{name}”",
+    "archive.sortView": "Sort", "archive.sortFolders": "By folders", "archive.filterOn": "FILTER ON", "archive.filterOff": "Turn off", "archive.resultPath": "Results from all folders in “{name}”",
     "archive.count": "Archives: {count}", "type.frame": "Frame", "type.stack": "Stack",
     "table.sort": "Sort by this column. Click again to reverse the order.",
     "table.date": "Date", "table.observingNight": "Observation night", "table.modificationDay": "Modification day"
