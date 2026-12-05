@@ -34,6 +34,68 @@ CREATE TRIGGER IF NOT EXISTS archive_delete AFTER DELETE ON files BEGIN
  INSERT INTO archive_revision VALUES(old.archive,1) ON CONFLICT(archive) DO UPDATE SET revision=revision+1; END;
 '''
 
+# Searchable text of one catalog row; used by the FTS triggers below.
+def _search_text(row):
+    fields=('object','telescope','filter','night','kind','category','sensor','notes','software')
+    parts=[f"ifnull(json_extract({row}.meta,'$.{key}'),'')" for key in fields]
+    parts+=[f"ifnull(json_extract({row}.meta,'$.tag.label'),'')",f"replace(replace({row}.relative,'/',' '),'_',' ')"]
+    return "||' '||".join(parts)
+
+def _search_triggers(table,source):
+    text=_search_text('new')
+    return f'''
+CREATE TRIGGER IF NOT EXISTS {table}_search_insert AFTER INSERT ON {table} WHEN new.deleted=0 BEGIN
+ INSERT INTO file_search(file,source,text) VALUES(new.id,'{source}',{text}); END;
+CREATE TRIGGER IF NOT EXISTS {table}_search_update AFTER UPDATE OF meta,relative,deleted ON {table} BEGIN
+ DELETE FROM file_search WHERE file=old.id;
+ INSERT INTO file_search(file,source,text) SELECT new.id,'{source}',{text} WHERE new.deleted=0; END;
+CREATE TRIGGER IF NOT EXISTS {table}_search_delete AFTER DELETE ON {table} BEGIN
+ DELETE FROM file_search WHERE file=old.id; END;
+'''
+
+# Ordered, append-only schema steps. PRAGMA user_version records the last one.
+MIGRATIONS=(
+'''
+ALTER TABLE files ADD COLUMN c_object TEXT GENERATED ALWAYS AS (json_extract(meta,'$.object')) VIRTUAL;
+ALTER TABLE files ADD COLUMN c_telescope TEXT GENERATED ALWAYS AS (json_extract(meta,'$.telescope')) VIRTUAL;
+ALTER TABLE files ADD COLUMN c_night TEXT GENERATED ALWAYS AS (json_extract(meta,'$.night')) VIRTUAL;
+ALTER TABLE files ADD COLUMN c_kind TEXT GENERATED ALWAYS AS (json_extract(meta,'$.kind')) VIRTUAL;
+ALTER TABLE files ADD COLUMN c_filter TEXT GENERATED ALWAYS AS (json_extract(meta,'$.filter')) VIRTUAL;
+ALTER TABLE files ADD COLUMN c_exposure REAL GENERATED ALWAYS AS (json_extract(meta,'$.exposure')) VIRTUAL;
+ALTER TABLE files ADD COLUMN c_observed TEXT GENERATED ALWAYS AS (json_extract(meta,'$.observed')) VIRTUAL;
+ALTER TABLE files ADD COLUMN c_tag_kind TEXT GENERATED ALWAYS AS (json_extract(meta,'$.tag.kind')) VIRTUAL;
+ALTER TABLE files ADD COLUMN c_tag_type TEXT GENERATED ALWAYS AS (json_extract(meta,'$.tag.type')) VIRTUAL;
+CREATE INDEX IF NOT EXISTS files_c_object ON files(archive,deleted,c_object,c_night);
+CREATE INDEX IF NOT EXISTS files_c_telescope ON files(archive,deleted,c_telescope,c_filter);
+CREATE INDEX IF NOT EXISTS files_c_night ON files(archive,deleted,c_night);
+CREATE INDEX IF NOT EXISTS files_c_kind ON files(archive,deleted,c_kind);
+CREATE INDEX IF NOT EXISTS files_c_tag ON files(archive,deleted,c_tag_kind,c_tag_type);
+CREATE TABLE IF NOT EXISTS assets(id TEXT PRIMARY KEY, archive TEXT NOT NULL, relative TEXT NOT NULL, category TEXT NOT NULL,
+ size INTEGER, mtime INTEGER, added REAL, fingerprint TEXT, meta TEXT NOT NULL, deleted INTEGER DEFAULT 0, UNIQUE(archive,relative));
+CREATE INDEX IF NOT EXISTS assets_category ON assets(archive,deleted,category);
+CREATE INDEX IF NOT EXISTS assets_object ON assets(deleted,json_extract(meta,'$.object'));
+CREATE INDEX IF NOT EXISTS assets_fingerprint ON assets(fingerprint);
+CREATE TABLE IF NOT EXISTS file_fields(file TEXT NOT NULL, key TEXT NOT NULL, value_text TEXT, value_num REAL, PRIMARY KEY(file,key));
+CREATE INDEX IF NOT EXISTS file_fields_text ON file_fields(key,value_text);
+CREATE INDEX IF NOT EXISTS file_fields_num ON file_fields(key,value_num);
+CREATE VIRTUAL TABLE IF NOT EXISTS file_search USING fts5(file UNINDEXED, source UNINDEXED, text, tokenize='unicode61 remove_diacritics 2');
+CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, kind TEXT NOT NULL, path TEXT NOT NULL, label TEXT, options TEXT NOT NULL DEFAULT '{}', last_seen REAL);
+CREATE TABLE IF NOT EXISTS source_imports(id TEXT PRIMARY KEY, source TEXT, file TEXT, original_path TEXT NOT NULL, signature TEXT NOT NULL, imported REAL, cleaned REAL);
+CREATE INDEX IF NOT EXISTS source_imports_path ON source_imports(original_path);
+CREATE TABLE IF NOT EXISTS views(id TEXT PRIMARY KEY, document TEXT NOT NULL);
+'''+_search_triggers('files','files')+_search_triggers('assets','assets')+f'''
+INSERT INTO file_search(file,source,text) SELECT new.id,'files',{_search_text('new')} FROM files AS new WHERE new.deleted=0;
+''',
+)
+
+def migrate(db):
+    """Apply pending schema steps once; each step commits with its version."""
+    version=db.execute('PRAGMA user_version').fetchone()[0]
+    for number,step in enumerate(MIGRATIONS,1):
+        if number<=version:continue
+        db.executescript('BEGIN;'+step+f'PRAGMA user_version={number};COMMIT;')
+    return len(MIGRATIONS)
+
 def atomic_json(path:Path,value):
     path.parent.mkdir(parents=True,exist_ok=True)
     temp=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
@@ -68,6 +130,7 @@ class Store:
         self.folder=Path(folder);self.folder.mkdir(parents=True,exist_ok=True)
         self.path=self.folder/'catalog.sqlite3';self.local=threading.local();self.write_lock=threading.RLock()
         with self.db() as db:db.executescript(SCHEMA)
+        with self.write_lock,self.db() as db:migrate(db)
     @contextlib.contextmanager
     def db(self):
         db=sqlite3.connect(self.path,timeout=30);db.row_factory=sqlite3.Row

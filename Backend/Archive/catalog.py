@@ -7,6 +7,8 @@ from Backend.Foundation.runtime import atomic_json, read_json, within, digest, p
 from Backend.Fits.images import metadata, IMAGES, FITS, component, finite, missing_fields, METADATA_VERSION, METADATA_FIELDS
 from Backend.Archive.structure import schema,destination,render,FIELDS,preset
 from Backend.Archive.browse import BrowseIndex, blank, accumulate
+from Backend.Archive import assets as asset_model
+from Backend.Archive.search import Search
 
 def inspect_file(path):
     try:return dict(meta=metadata(path))
@@ -16,7 +18,7 @@ class Catalog:
     def __init__(self,store,settings,events):
         self.store,self.settings,self.events=store,settings,events
         self.scan_locks={};self.scan_states={};self.operation_lock=threading.RLock()
-        self.browse=BrowseIndex(self);self.shared_sources=None
+        self.browse=BrowseIndex(self);self.shared_sources=None;self.search=Search(store,settings)
     def index_status(self,archive):
         state=self.scan_states.get(archive)
         if state is None:
@@ -50,7 +52,7 @@ class Catalog:
     def record(self,ident):
         if self.shared_sources and ident.startswith('shared-'):
             return self.shared_sources.record(ident)
-        with self.store.db() as db:row=db.execute('SELECT f.*,d.decision FROM files f LEFT JOIN decisions d ON d.file=f.id WHERE f.id=? AND f.deleted=0',(ident,)).fetchone()
+        with self.store.db() as db:row=db.execute('SELECT f.id,f.archive,f.relative,f.size,f.mtime,f.added,f.fingerprint,f.meta,f.deleted,d.decision FROM files f LEFT JOIN decisions d ON d.file=f.id WHERE f.id=? AND f.deleted=0',(ident,)).fetchone()
         if not row or (self.shared_sources and self.shared_sources.get(row['archive'])):
             raise FileNotFoundError('Кадърът вече не е в активния архив.')
         row=dict(row);row['meta']=json.loads(row['meta']);return row
@@ -136,6 +138,39 @@ class Catalog:
             # one connection instead of opening and configuring one per file.
             if _scan_db is not None:db.commit()
         return ident
+    def put_asset(self,archive,path,meta,added=None,fingerprint=None):
+        """Record a non-image material (video, table, document...) of an archive."""
+        root=self.root(archive);rel=Path(path).resolve().relative_to(root).as_posix();meta=dict(meta)
+        with self.store.db() as db:
+            previous=db.execute('SELECT id,added FROM assets WHERE archive=? AND relative=?',(archive,rel)).fetchone()
+            ident=previous['id'] if previous else uuid.uuid4().hex
+            db.execute('''INSERT INTO assets VALUES(?,?,?,?,?,?,?,?,?,0) ON CONFLICT(archive,relative) DO UPDATE SET
+                category=excluded.category,size=excluded.size,mtime=excluded.mtime,meta=excluded.meta,deleted=0,
+                fingerprint=COALESCE(excluded.fingerprint,CASE WHEN assets.size=excluded.size AND assets.mtime=excluded.mtime THEN assets.fingerprint END)''',
+                (ident,archive,rel,meta.get('category','document'),meta['size'],meta['mtime'],previous['added'] if previous else added or time.time(),fingerprint,json.dumps(meta,ensure_ascii=False)))
+        return ident
+    def asset_hints(self,archive,relative):
+        """Object, night and telescope of the nearest image folder above a material."""
+        parts=Path(relative).parts[:-1]
+        with self.store.db() as db:
+            for depth in range(len(parts),0,-1):
+                prefix='/'.join(parts[:depth])+'/'
+                row=db.execute('SELECT c_object,c_night,c_telescope FROM files WHERE archive=? AND deleted=0 AND substr(relative,1,?)=? LIMIT 1',(archive,len(prefix),prefix)).fetchone()
+                if row:return dict(object=row[0],night=row[1],telescope=row[2])
+        return {}
+    def index_assets(self,archive,found,complete):
+        """Incremental listing of materials; unchanged files are only compared by size and time."""
+        with self.store.db() as db:
+            known={r['relative']:r for r in db.execute('SELECT relative,size,mtime,deleted FROM assets WHERE archive=?',(archive,))}
+        errors=[]
+        for rel,(path,size,mtime) in found.items():
+            row=known.get(rel)
+            if row and not row['deleted'] and (row['size'],row['mtime'])==(size,mtime):continue
+            try:self.put_asset(archive,path,asset_model.inspect(path,self.asset_hints(archive,rel)),added=getattr(path.stat(),'st_birthtime',time.time()))
+            except (OSError,ValueError) as error:errors.append(dict(path=str(path),problem=str(error)))
+        if complete:
+            with self.store.db() as db:db.executemany('UPDATE assets SET deleted=1 WHERE archive=? AND relative=?',[(archive,rel) for rel,row in known.items() if rel not in found and not row['deleted']])
+        return errors
     def scan(self,archive,cancel,progress,verify=False,wait=False):
         lock=self.scan_locks.setdefault(archive,threading.Lock())
         if not lock.acquire(blocking=False):
@@ -149,7 +184,7 @@ class Catalog:
             if force or time.monotonic()-last_notice>=1:
                 self.save_index_status(archive,state);self.events.emit('archive.summary.changed',archiveId=archive);last_notice=time.monotonic()
         try:
-            root=self.root(archive);found={};errors=[];walk_errors=[];state['root']=str(root);publish(True)
+            root=self.root(archive);found={};materials={};errors=[];walk_errors=[];state['root']=str(root);publish(True)
             progress(0,1,'Откриване на кадрите в архива')
             def walk_error(error):walk_errors.append(dict(path=str(error.filename or root),problem=str(error)))
             for parent,dirs,files in os.walk(root,followlinks=False,onerror=walk_error):
@@ -161,6 +196,10 @@ class Catalog:
                         try:
                             p=within(root,p.relative_to(root).as_posix());s=p.stat();found[p.relative_to(root).as_posix()]=(p,s.st_size,s.st_mtime_ns)
                         except (OSError,ValueError) as e:walk_errors.append(dict(path=str(p),problem=str(e)))
+                    elif asset_model.is_asset(p):
+                        try:
+                            p=within(root,p.relative_to(root).as_posix());s=p.stat();materials[p.relative_to(root).as_posix()]=(p,s.st_size,s.st_mtime_ns)
+                        except (OSError,ValueError):pass
             errors.extend(walk_errors)
             fields=' AND '.join("json_type(meta,'$."+key+"') IS NOT NULL" for key in METADATA_FIELDS)
             with self.store.db() as db:known={r['relative']:r for r in db.execute("SELECT relative,size,mtime,deleted,COALESCE(json_extract(meta,'$.companionMtime'),0) AS companion,CASE WHEN json_valid(meta) THEN (json_extract(meta,'$.metadataVersion')=? AND "+fields+" AND json_type(meta,'$.indexProblem') IS NULL) ELSE 0 END AS complete FROM files WHERE archive=?",(METADATA_VERSION,archive))}
@@ -184,6 +223,9 @@ class Catalog:
                     state.update(scannedFiles=len(found)-len(changed)+count,errors=errors[:50]);publish()
                     if count%20==0 or count==len(changed):progress(count,len(changed),'Проверка и допълване на метаданните' if verify else 'Обновяване на записаните метаданни')
             if cancel.is_set():raise InterruptedError()
+            if materials or not walk_errors:
+                progress(0,1,'Обновяване на материалите в базата')
+                errors.extend(self.index_assets(archive,materials,not walk_errors))
             with self.store.db() as db:
                 # An inaccessible subtree is not evidence that its files were deleted.
                 if not walk_errors:db.executemany('UPDATE files SET deleted=1 WHERE archive=? AND relative=?',[(archive,rel) for rel in known if rel not in found])
@@ -209,18 +251,24 @@ class Catalog:
             if value not in (None,''):
                 where.append('f.archive=?' if key=='archive' else f"json_extract(f.meta,'$.{key}')=?");args.append(value)
         if filters.get('since'):where.append('f.added>=?');args.append(float(filters['since']))
+        wanted=filters.get('tag') or ''
+        if wanted:
+            from Backend.Archive import tags as tag_model
+            if wanted not in tag_model.FILTERS:raise ValueError('Невалиден филтър за етикет.')
+            if wanted=='none':where.append('f.c_tag_kind IS NULL')
+            elif wanted in tag_model.KINDS:where.append('f.c_tag_kind=?');args.append(wanted)
+            else:where.append("f.c_tag_kind='photometry' AND f.c_tag_type=?");args.append(wanted)
         if filters.get('relative'):
             prefix=filters['relative'].replace('\\','/').rstrip('/')
             where.append('(f.relative=? OR substr(f.relative,1,?)=?)');args.extend([prefix,len(prefix)+1,prefix+'/'])
-        fields="f.id,f.archive,f.relative,f.size,f.mtime,f.added,f.fingerprint,json_remove(f.meta,'$.headers','$.sourceFiles') AS meta,f.deleted" if slim else 'f.*'
+        fields="f.id,f.archive,f.relative,f.size,f.mtime,f.added,f.fingerprint,json_remove(f.meta,'$.headers','$.sourceFiles') AS meta,f.deleted" if slim else 'f.id,f.archive,f.relative,f.size,f.mtime,f.added,f.fingerprint,f.meta,f.deleted'
         with self.store.db() as db:
             rows=db.execute('SELECT '+fields+',d.decision FROM files f LEFT JOIN decisions d ON d.file=f.id WHERE '+' AND '.join(where)+' ORDER BY f.relative',args).fetchall()
         result=[]
         from Backend.Archive import tags as tag_model
         wanted=filters.get('tag') or ''
         for row in rows:
-            r=dict(row);r['meta']=json.loads(r['meta'])
-            if tag_model.matches(r['meta'].get('tag'),wanted):result.append(r)
+            r=dict(row);r['meta']=json.loads(r['meta']);result.append(r)
         if self.shared_sources:
             for archive in shared:
                 if not filters.get('archive') or filters['archive']==archive:
@@ -347,6 +395,60 @@ class Catalog:
         result=dict(imported=imported,duplicates=duplicates,errors=errors)
         if verified_sources:result['verifiedSourceHashes']=verified_sources
         return result
+    def import_assets(self,items,cancel,progress,forced_archive=None):
+        """Copy materials next to their observation: <image folder>/Материали/<file>.
+
+        ``items`` holds (path, hints) pairs; hints give object/night/telescope from the
+        source layout. Copies are verified by SHA-256 and never replace existing files.
+        """
+        imported=[];duplicates=[];errors=[];archive=forced_archive or 'frames'
+        for index,(source,hints) in enumerate(items,1):
+            if cancel.is_set():raise InterruptedError()
+            source=Path(source)
+            try:
+                if not asset_model.is_asset(source) or source.is_symlink():raise ValueError('Неподдържан файл.')
+                root=self.root(archive);meta=asset_model.inspect(source,hints);fingerprint=digest(source)
+                with self.operation_lock:
+                    with self.store.db() as db:
+                        if db.execute('SELECT 1 FROM assets WHERE archive=? AND deleted=0 AND fingerprint=?',(archive,fingerprint)).fetchone():duplicates.append(str(source));continue
+                    image_meta=dict(meta,kind='frame',headers={})
+                    folder=root/destination(self.settings,archive,image_meta,source.name).parent/'Материали'
+                    target=folder/component(source.name)
+                    if target.exists():target=target.with_name(target.stem+'-'+fingerprint[:10]+target.suffix)
+                    folder.mkdir(parents=True,exist_ok=True)
+                    target=within(root,target.relative_to(root).as_posix(),existing=False)
+                    temporary=target.with_name('.astroarchive-'+uuid.uuid4().hex+'.partial')
+                    try:
+                        shutil.copy2(source,temporary)
+                        if digest(temporary)!=fingerprint:raise OSError('Неуспешна проверка на копието.')
+                        try:os.link(temporary,target)
+                        except FileExistsError:raise
+                        except OSError:
+                            with target.open('xb') as output,temporary.open('rb') as input_:shutil.copyfileobj(input_,output,4*1024*1024)
+                    finally:temporary.unlink(missing_ok=True)
+                    stat=target.stat();meta.update(size=stat.st_size,mtime=stat.st_mtime_ns,sourceName=source.name)
+                    imported.append(self.put_asset(archive,target,meta,fingerprint=fingerprint))
+            except Exception as error:errors.append(dict(path=str(source),problem=str(error)))
+            finally:progress(index,len(items),'Внасяне на материалите')
+        if imported:self.events.emit('archive.changed')
+        self.store.history('import.assets',imported=imported,duplicates=duplicates,errors=errors)
+        return dict(imported=imported,duplicates=duplicates,errors=errors)
+    def archived(self,fingerprint):
+        """Whether an exact copy (same SHA-256) is listed in any local archive."""
+        return self.archived_path(fingerprint) is not None
+    def archived_path(self,fingerprint):
+        with self.store.db() as db:
+            for table in ('files','assets'):
+                for row in db.execute(f'SELECT archive,relative,size FROM {table} WHERE deleted=0 AND fingerprint=?',(fingerprint,)):
+                    try:
+                        path=self.resolve(row['archive'],row['relative'])
+                        if path.stat().st_size==row['size']:return path
+                    except (OSError,ValueError):continue
+        return None
+    @property
+    def source_cleanup(self):
+        from Backend.Archive.sources.cleanup import SourceCleanup
+        return self.__dict__.setdefault('_source_cleanup',SourceCleanup(self))
     def decide(self,ids,decision):
         if decision not in ('approved','excluded','review'):raise ValueError('Невалидно решение.')
         with self.store.db() as db:
@@ -392,6 +494,7 @@ class Catalog:
         with self.operation_lock:
             manifest=next((m for m in self.trash_list() if m['id']==entry),None)
             if not manifest:raise ValueError('Непознат запис в кошчето.')
+            if manifest.get('kind')=='source':return self.source_cleanup.restore(manifest)
             row=manifest['file'];root=self.root(row['archive']);target=within(root,row['relative'],existing=False)
             target.parent.mkdir(parents=True,exist_ok=True)
             archive_path=within(self.store.folder/'Trash',manifest['zip'])
@@ -421,7 +524,8 @@ class Catalog:
         with self.operation_lock:
             for m in self.trash_list():
                 if m['state']!='trashed':continue
-                within(self.store.folder/'Trash',m['zip']).unlink(missing_ok=True)
+                if m.get('kind')=='source':self.source_cleanup.empty(m)
+                else:within(self.store.folder/'Trash',m['zip']).unlink(missing_ok=True)
                 with self.store.db() as db:db.execute('DELETE FROM trash WHERE id=?',(m['id'],))
                 count+=1
         return dict(deleted=count)
@@ -506,14 +610,13 @@ class Catalog:
         t=self.browse.group(archive,relative);state=self.index_status(archive)
         return dict(archiveId=archive,relativePath=relative,frames=t['frames'],files=t['files'],bytes=t['bytes'],totalExposure=t['exposure'] if not t['files'] or t['exposureUnknown']<t['files'] else None,
             exposureSeconds=t['exposure'] if not t['files'] or t['exposureUnknown']<t['files'] else None,unknownExposure=t['exposureUnknown'],minimumFrames=bool(t['framesUnknown']),minimumExposure=bool(t['exposureUnknown']),knownExposureFrames=t['knownExposureFrames'],partial=state['building'] or not state.get('complete',False),building=state['building'],stale=state['stale'],kind=self.settings.archive(archive).get('type',archive),created=t['created'],fromIndex=True,savedUtc=state.get('savedUtc'),problem=state.get('problem'),totalFiles=state.get('totalFiles',t['files']),scannedFiles=state.get('scannedFiles',0),metadataIncomplete=t['metadataIncomplete'],cacheFile=str(self.store.path))
-    def filtered(self,filters,offset=0,search=''):
-        from Backend.Archive import tags as tag_model
-        archive=filters.get('archive','frames');rows=self.browse.get(archive)['rows'];matches=[];total=blank()
-        for row in rows:
-            if any(filters.get(k) and row['meta'].get(k)!=filters[k] for k in ('telescope','object','night','kind')):continue
-            if filters.get('since') and row['added']<float(filters['since']):continue
-            if filters.get('tag') and not tag_model.matches(row['meta'].get('tag'),filters['tag']):continue
-            if search.casefold() not in row['relative'].casefold():continue
-            matches.append(row);accumulate(total,row)
+    def filtered(self,filters,offset=0,search='',sort=None):
+        # Matching and ordering run as indexed SQL; RAM rows only feed the statistics.
+        archive=filters.get('archive','frames');by_rel={r['relative']:r for r in self.browse.get(archive)['rows']};matches=[];total=blank();sort=sort or filters.get('sort')
+        wanted={k:filters[k] for k in ('telescope','object','night','kind','since','tag','filter','category','nightFrom','nightTo','exposureMin','exposureMax','fields') if filters.get(k) not in (None,'')}
+        if search:wanted['text']=search
+        for relative in self.search.relatives(dict(wanted,archive=archive),sort):
+            row=by_rel.get(relative)
+            if row:matches.append(row);accumulate(total,row)
         offset=max(0,int(offset));entries=[self.entry(archive,r['relative']) for r in matches[offset:offset+100]]
         return dict(archiveId=archive,relativePath='',fullPath='Филтриран архив',filtered=True,total=len(matches),offset=offset,pageSize=100,directFiles=len(matches),directFolders=0,entries=entries,columns=self.columns(archive,'',files=True),statistics={k:v for k,v in total.items() if k!='info'},structure=schema(self.settings,archive))

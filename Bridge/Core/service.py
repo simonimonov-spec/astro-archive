@@ -37,6 +37,10 @@ class Service:
         from Bridge.Plugins.downloads import Downloads
         from Backend.Foundation.updates import Updates
         self.downloads=Downloads(self.plugins);self.updates=Updates(self.store.folder/'Updates')
+        from Backend.Archive.sources.detect import Watcher
+        from Backend.Archive.sources.importer import Plans
+        self.source_watcher=Watcher(self.catalog,self.events,self.jobs);self.source_plans=Plans()
+        if desktop_actions:self.source_watcher.start()
         self._register_bridge()
         self.plugin_update_problems = self.downloads.apply_pending() if desktop_actions else []
         self.plugins.scan()
@@ -58,7 +62,7 @@ class Service:
             'ui.appearance.get':lambda p:self.configuration(),
             'ui.appearance.save':lambda p:save_appearance(self,p),
             'viewer.compare':self.compare_viewer,
-            'archive.filtered':lambda p:self.catalog.filtered(p.get('filters',{}),p.get('offset',0),p.get('search','')),
+            'archive.filtered':lambda p:self.catalog.filtered(p.get('filters',{}),p.get('offset',0),p.get('search',''),p.get('sort')),
             'archive.shared.choices':lambda p:self.shared_sources.choices(p['archiveId']),
             'archive.shared.bind':lambda p:self.shared_sources.bind(p['archiveId'],p['sourceId']),
             'archive.structure.sample':lambda p:self.archive_editor.sample(p['archiveId']),
@@ -71,6 +75,19 @@ class Service:
             'archive.entries.delete':lambda p:self.task('archive','Преместване в кошчето',
                 lambda cancel,progress:self.archive_editor.delete_selection(p['archiveId'],p['relativePath'],cancel,progress,p.get('confirmed') is True),'important'),
             'archive.source.nights':lambda p:self.source_nights(p['id']),
+            'archive.search':lambda p:self.catalog.search.search(p.get('filters',{}),p.get('sort'),p.get('limit',200),p.get('offset',0),p.get('group')),
+            'archive.search.facets':lambda p:self.catalog.search.facets(p.get('archiveId')),
+            'archive.views.list':lambda p:self.catalog.search.views(),
+            'archive.views.save':lambda p:self.catalog.search.save_view(p.get('view')),
+            'archive.views.delete':lambda p:self.catalog.search.delete_view(p.get('id')),
+            'archive.profiles.get':lambda p:self.astronomer_profiles(),
+            'archive.profiles.save':lambda p:self.astronomer_profiles(p.get('active')),
+            'archive.sources.list':lambda p:self.source_watcher.list(),
+            'archive.sources.dismiss':lambda p:self.source_watcher.dismiss(str(p.get('path',''))),
+            'archive.sources.open':lambda p:self.open_source(p),
+            'archive.sources.import':lambda p:self.import_source(p),
+            'archive.sources.settings':lambda p:self.source_settings(p),
+            'archive.sources.choose':lambda p:dict(path=self.choose_folder(str(p.get('title') or 'Избери папка')) or None),
             'archive.provenance':lambda p:self.provenance(p['id']),
             'bridge.describe':lambda p:self.bridge.describe(),
             'bridge.invoke':lambda p:self.bridge.invoke(p['command'],p.get('parameters',{})),
@@ -234,6 +251,39 @@ class Service:
             if row['id'] in ids or m.get('night') in nights and m.get('object')==source.get('object') and m.get('telescope') in (source.get('telescopes') or [source.get('telescope')]):
                 relative=str(Path(row['relative']).parent).replace('\\','/');result[relative]=dict(archiveId='frames',relativePath=relative,name=relative)
         return list(result.values())
+    def astronomer_profiles(self,active=None):
+        from Backend.Archive import profiles
+        if active is not None:
+            with self.settings.lock:self.settings.value['astronomerProfiles']=profiles.validate(active);self.settings.save()
+        return profiles.describe(self.settings)
+    def open_source(self,p):
+        """Detect a source folder (chosen now, given, or announced) and keep its plan for import."""
+        from Backend.Archive.sources import layouts,importer
+        path=p.get('path') or self.choose_folder({'seestar':'Папка на Seestar (MyWorks)','dwarf':'Папка на Dwarf','asiair':'Папка на ASIAIR','nina':'Папка с кадри от N.I.N.A.','siril':'Работна папка на Siril','vaonis':'Папка на Vespera / Stellina'}.get(p.get('kind'),'Папка за внасяне'))
+        if not path:return dict(cancelled=True)
+        kind=p.get('kind') or 'auto'
+        def work(cancel,progress):
+            progress(0,1,'Разпознаване на източника')
+            plan=layouts.detect(path,kind)
+            if not plan['groups']:raise ValueError('В папката няма файлове за внасяне.')
+            return importer.summary(plan,self.source_plans.add(plan))
+        return self.task('archive','Преглед на източника',work,'important')
+    def import_source(self,p):
+        from Backend.Archive.sources import importer
+        plan=self.source_plans.get(p.get('token'));options=p.get('options') or {}
+        importer.options_of(options)
+        if options.get('clean') or (importer.PRESETS.get(options.get('preset')) or {}).get('clean'):
+            if p.get('confirmed') is not True:raise ValueError('Почистването на източника изисква потвърждение.')
+        def work(cancel,progress):
+            result=importer.run(self.catalog,plan,options,cancel,progress);self.source_plans.drop(p.get('token'));return result
+        return self.task('archive','Внасяне от '+plan['label'],work,'important')
+    def source_settings(self,p):
+        from Backend.Archive.sources.detect import validate_watch,validate_network
+        with self.settings.lock:
+            if 'watchFolders' in p:self.settings.value['watchFolders']=validate_watch(p['watchFolders'])
+            if 'telescopeShares' in p:self.settings.value['telescopeShares']=validate_network(p['telescopeShares'])
+            self.settings.save()
+        return self.source_watcher.list()
     def task(self,section,title,work,tier='normal',*,on_update_cancel=None):
         return self.jobs.submit(section,title,work,tier,on_update_cancel=on_update_cancel)
     def wait_task(self,started):
@@ -489,6 +539,8 @@ class Service:
             import zipfile
             entry=next((t for t in self.catalog.trash_list() if t['id']==p['id']),None)
             if not entry:raise ValueError('Непознат кадър в кошчето.')
+            if entry.get('kind')=='source':
+                stored=self.store.folder/'Trash'/entry['zip'];os.startfile(stored if stored.is_dir() else self.store.folder/'Trash');return dict(opened=True)
             from Backend.Foundation.runtime import digest
             folder=self.store.folder/'TrashPreview';folder.mkdir(exist_ok=True);target=folder/(entry['id']+Path(entry['originalName']).suffix)
             if not target.exists():

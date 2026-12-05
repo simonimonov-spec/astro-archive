@@ -1,0 +1,177 @@
+"""Background watching: new drives (smart telescopes) and watched capture folders.
+
+* Drives: every few seconds the list of Windows drives is compared with the
+  previous one. A newly connected drive (or a configured network path that
+  became reachable) is checked for a known layout and announced with the event
+  ``source.detected``. Nothing is imported without the user's choice.
+* Watched folders (N.I.N.A., ASIAIR, any capture program): when switched on, new
+  FITS files whose size has stopped changing are imported automatically.
+"""
+from __future__ import annotations
+import os, string, sys, threading, time, uuid
+from pathlib import Path
+from Backend.Archive.sources import layouts
+from Backend.Fits.images import IMAGES
+
+POLL_SECONDS = 3
+WATCH_SECONDS = 10
+
+
+def drives():
+    """Currently mounted drive roots with their type (removable, fixed, remote)."""
+    if sys.platform != 'win32':
+        return {}
+    import ctypes
+    mask = ctypes.windll.kernel32.GetLogicalDrives()
+    names = {2: 'removable', 3: 'fixed', 4: 'remote', 5: 'cdrom', 6: 'ram'}
+    result = {}
+    for index, letter in enumerate(string.ascii_uppercase):
+        if mask & (1 << index):
+            root = letter + ':\\'
+            result[root] = names.get(ctypes.windll.kernel32.GetDriveTypeW(root), 'unknown')
+    return result
+
+
+def validate_watch(value):
+    if not isinstance(value, list) or len(value) > 12:
+        raise ValueError('Най-много 12 наблюдавани папки.')
+    result = []
+    for item in value:
+        if not isinstance(item, dict) or not isinstance(item.get('path'), str) or not item['path'].strip():
+            raise ValueError('Избери папка за наблюдение.')
+        kind = item.get('kind', 'nina')
+        if kind not in ('nina', 'asiair', 'siril', 'folder'):
+            raise ValueError('Непознат вид наблюдавана папка.')
+        result.append(dict(id=str(item.get('id') or 'watch-' + uuid.uuid4().hex)[:60], path=item['path'].strip(), kind=kind,
+                           enabled=bool(item.get('enabled', False)), archiveId=item.get('archiveId') or None))
+    return result
+
+
+def validate_network(value):
+    if not isinstance(value, list) or len(value) > 8 or any(not isinstance(v, str) or not v.strip() for v in value):
+        raise ValueError('Невалидни мрежови пътища на телескопите.')
+    return [v.strip() for v in value]
+
+
+class Watcher:
+    def __init__(self, catalog, events, jobs):
+        self.catalog, self.events, self.jobs = catalog, events, jobs
+        self.known = None
+        self.reachable = set()
+        self.detected = {}
+        self.pending = {}
+        self.busy = set()
+        self.lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.thread = None
+
+    @property
+    def settings(self):
+        return self.catalog.settings
+
+    def start(self):
+        if self.thread is None:
+            self.thread = threading.Thread(target=self._loop, name='AstroArchive-sources', daemon=True)
+            self.thread.start()
+
+    def stop(self):
+        self.stop_event.set()
+
+    def list(self):
+        with self.lock:
+            return dict(detected=list(self.detected.values()), watch=self.settings.value.get('watchFolders', []),
+                        network=self.settings.value.get('telescopeShares', []))
+
+    def dismiss(self, path):
+        with self.lock:
+            item = self.detected.get(path)
+            if item:
+                item['dismissed'] = True
+        return dict(dismissed=bool(item))
+
+    def _loop(self):
+        last_watch = 0
+        while not self.stop_event.wait(POLL_SECONDS):
+            try:
+                self.check_drives()
+            except Exception:
+                pass
+            if time.monotonic() - last_watch >= WATCH_SECONDS:
+                last_watch = time.monotonic()
+                try:
+                    self.check_watched()
+                except Exception:
+                    pass
+
+    def check_drives(self):
+        current = drives()
+        new = [] if self.known is None else [root for root, kind in current.items() if root not in self.known and kind in ('removable', 'fixed', 'remote')]
+        gone = [] if self.known is None else [root for root in self.known if root not in current]
+        self.known = current
+        candidates = list(new)
+        for share in self.settings.value.get('telescopeShares', []):
+            ok = Path(share).is_dir()
+            if ok and share not in self.reachable:
+                candidates.append(share)
+            (self.reachable.add if ok else self.reachable.discard)(share)
+        for root in candidates:
+            found = layouts.recognise(root)
+            if found:
+                item = dict(found, drive=root, label=dict(seestar='ZWO Seestar', dwarf='DWARFLAB Dwarf', asiair='ZWO ASIAIR').get(found['kind'], found['kind']),
+                            seen=time.time(), dismissed=False)
+                with self.lock:
+                    self.detected[found['path']] = item
+                self.events.emit('source.detected', **{k: v for k, v in item.items() if k != 'dismissed'})
+        if gone:
+            with self.lock:
+                for key in [k for k, v in self.detected.items() if v['drive'] in gone]:
+                    self.detected.pop(key)
+            self.events.emit('source.removed', drives=gone)
+
+    def check_watched(self):
+        seen = {}
+        for watch in self.settings.value.get('watchFolders', []):
+            if not watch.get('enabled') or watch['id'] in self.busy:
+                continue
+            folder = Path(watch['path'])
+            if not folder.is_dir():
+                continue
+            ready = []
+            for path in layouts.walk(folder, limit=50_000):
+                if path.suffix.lower() not in IMAGES or 'process' in (p.lower() for p in path.relative_to(folder).parts[:-1]):
+                    continue
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                key = str(path)
+                signature = (stat.st_size, stat.st_mtime_ns)
+                if self.pending.get(key) == signature and not self._imported(key, stat.st_size):
+                    ready.append(key)
+                seen[key] = signature
+            if ready:
+                self.busy.add(watch['id'])
+                self.jobs.submit('archive', 'Автоматично внасяне: ' + folder.name,
+                                 lambda cancel, progress, ready=ready, watch=watch: self._import(ready, watch, cancel, progress), 'ambient')
+        # Only files still present are remembered (bounded memory).
+        self.pending = seen
+
+    def _imported(self, path, size):
+        with self.catalog.store.db() as db:
+            return db.execute('SELECT 1 FROM source_imports WHERE original_path=? AND signature=?', (path, str(size))).fetchone() is not None
+
+    def _import(self, paths, watch, cancel, progress):
+        try:
+            return self._import_ready(paths, watch, cancel, progress)
+        finally:
+            self.busy.discard(watch['id'])
+
+    def _import_ready(self, paths, watch, cancel, progress):
+        from Backend.Archive.sources import importer
+        result = self.catalog.import_files(paths, cancel, progress, forced_archive=watch.get('archiveId'))
+        failed = {e['path'] for e in result['errors']}
+        plan = dict(kind=watch['kind'], root=watch['path'], label=watch['path'])
+        source = importer.register(self.catalog, plan)
+        importer.record(self.catalog, source, [dict(path=p, size=os.stat(p).st_size) for p in paths if p not in failed and os.path.exists(p)])
+        self.events.emit('source.imported', path=watch['path'], imported=len(result['imported']), duplicates=len(result['duplicates']), errors=len(result['errors']))
+        return result
