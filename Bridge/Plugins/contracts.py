@@ -57,7 +57,7 @@ def ui_actions(actions):
         if set(action)-allowed-{'type'}:raise ValueError('Непозволени свойства на UI действие.')
         if kind=='message':text(action.get('text'),500)
         if kind=='copy':text(action.get('text'),100_000)
-        if kind=='navigate' and action.get('route') not in ('archive','analysis','preparation'):raise ValueError('Непознат изглед.')
+        if kind=='navigate' and action.get('route') not in ('archive','plans','analysis','preparation'):raise ValueError('Непознат изглед.')
         if kind in ('open-archive','choose-archive-source'):
             if not isinstance(action.get('archiveId'),str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,120}',action['archiveId']):raise ValueError('Невалиден архив.')
             if kind=='open-archive':text(action.get('relativePath',''),2000)

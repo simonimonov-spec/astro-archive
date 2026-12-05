@@ -65,7 +65,7 @@
 | `tests/test_window_placement.py` | Тестове за горното |
 | `UI/Archive/Web/layout.css` | Нова подредба на Архив: бутони в панела, път в долната лента, иконки, по-нисък надпис |
 | `UI/Archive/Web/sorting.js` | Подреждане по колона с клик върху заглавието |
-| `UI/Shared/Web/shortcuts.js` | Ctrl+1/2/3 за изгледите, Ctrl+, за Настройки |
+| `UI/Shared/Web/shortcuts.js` | Ctrl+1/2/3/4 за изгледите (Архив, Планове, Анализ, Подготовка), Ctrl+, за Настройки |
 | `UI/Shared/Web/fit.css` | Побиране в прозореца за Анализ и Подготовка; горна лента на един ред; скрито „Местене и размер“; скрито заглавие на Анализ |
 | `UI/Shared/Web/buttons.css` | Общ вид и размер на бутоните |
 | `UI/Shared/Web/tabs.css` | Подчертани табове с анимации |
@@ -81,6 +81,8 @@
 | `tests/test_tags.py` | Тестове за етикета |
 | `UI/Shared/Web/sources.js` | Внасяне от телескоп или програма, известие за открит телескоп, профили и наблюдавани папки |
 | `UI/Shared/Web/sources.css` | Вид на прозорците за източниците и на известието |
+| `UI/Plans/Web/plans.js` | Таб „Планове“: списък с планове, Преглед, Файлове, Групи, Пренасяне, редактор на план |
+| `UI/Plans/Web/plans.css` | Подредба на „Планове“ и иконата на таба |
 | `docs/BETA-1.3-UI.md` | Този файл |
 
 ### Промени в съществуващи файлове
@@ -105,7 +107,8 @@
 | `UI/Analysis/Web/analysis.js` | Въпрос за етикет преди „Звезди във времето“ върху вечери без етикет |
 | `UI/Shared/Web/islands.js` | Текстът в Настройки за местата и размерите на панелите (без „Местене и размер“) |
 | `UI/Shared/Web/python/dashboard.js` | Поле „Подреди“ във филтрите на Архив (изгледи от базата данни) |
-| `UI/Shared/Web/app.js` | Подредбата не се показва като отделен знак на филтъра |
+| `UI/Shared/Web/app.js` | Подредбата не се показва като отделен знак на филтъра; „Планове“ е вторият изглед |
+| `UI/Shared/Web/{index.html,functions.js,shortcuts.js,i18n.js,extensions.js}`, `Bridge/Core/session.py`, `Bridge/Plugins/contracts.py`, `Bridge/Desktop/host.py` | Нов изглед „Планове“ между Архив и Анализ; Ctrl+1 Архив, Ctrl+2 Планове, Ctrl+3 Анализ, Ctrl+4 Подготовка |
 
 ## Дневник
 
@@ -148,6 +151,7 @@
 | 2026-11-25 | Диаграмата в Анализ зарежда оценки и измервания от CSV на StackingWizard към текущия отчет. След внасяне са достъпни пресети за внесените показатели. | `Beta 1.3 UI: plot imported StackingWizard measurements` |
 | 2026-11-27 | Директното стартиране показва Beta 1.3. Локалният преглед на стартера показва Beta 1.3 Preview. Официалният пакет подава своя таг. `Backend/Foundation/branding.py`, `Tools/build_launcher.ps1`, `Tools/Launcher/Launcher.cs`. | `Beta 1.3 UI: set version for the Windows release` |
 | 2026-12-05 | Архивът като база данни, част 1: меню „От телескоп или програма“ (Seestar, Dwarf, Vespera/Stellina, ASIAIR, N.I.N.A., Siril) с преглед по обекти и три избора (само кадри / кадри и материали / всичко и почисти в кошчето); известие при свързан телескоп; настройки за профил на астронома, наблюдавани папки и мрежови пътища; поле „Подреди“ във филтрите. Сървърната част е описана в `docs/ARCHIVE-DATABASE.md`. `UI/Shared/Web/{sources.js,sources.css,index.html,app.js,i18n.js}`, `UI/Shared/Web/python/dashboard.js`. | `Beta 1.3 UI: import from telescopes and programs` |
+| 2026-12-05 | Нов изглед „Планове“ (втори по ред): проект за обекти с цели по филтри, всичко от архива за обектите, ръчни групи и групи по филтър, добавяне на файлове към плана и пренасяне в папка или към запазена програма със CSV списък. Клавишите стават Ctrl+1…4. `UI/Plans/Web/{plans.js,plans.css}` и свързаните файлове. | `Beta 1.3 UI: add the Plans workspace` |
 
 ## Следващи стъпки (план)
 

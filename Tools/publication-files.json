@@ -683,6 +683,26 @@
         "destination": "docs/ARCHIVE-DATABASE.md"
       },
       {
+        "source": "Backend/Plans/__init__.py",
+        "destination": "Backend/Plans/__init__.py"
+      },
+      {
+        "source": "Backend/Plans/plans.py",
+        "destination": "Backend/Plans/plans.py"
+      },
+      {
+        "source": "UI/Plans/Web/plans.js",
+        "destination": "UI/Plans/Web/plans.js"
+      },
+      {
+        "source": "UI/Plans/Web/plans.css",
+        "destination": "UI/Plans/Web/plans.css"
+      },
+      {
+        "source": "tests/test_plans.py",
+        "destination": "tests/test_plans.py"
+      },
+      {
         "source": "tests/test_archive_context.py",
         "destination": "tests/test_archive_context.py"
       }

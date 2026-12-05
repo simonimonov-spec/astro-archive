@@ -116,7 +116,7 @@ class Handler(BaseHTTPRequestHandler):
                 ident=route.partition('/')[2];asset=self.server.service.viewer.assets.get(ident)
                 return self.send(200,asset,'image/png') if asset else self.send(404,dict(error='Прегледът е затворен.'))
             route=route or 'index.html'
-            if route.split('/')[0] in ('Archive','Analysis','Processing'):
+            if route.split('/')[0] in ('Archive','Analysis','Processing','Plans'):
                 section,_,tail=route.partition('/');relative=f'{section}/Web/{tail}'
             else:relative='Shared/Web/'+route
             path=within(ROOT/'UI',relative)

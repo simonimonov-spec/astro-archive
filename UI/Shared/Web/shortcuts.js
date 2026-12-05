@@ -1,8 +1,8 @@
 /* Beta 1.3 UI (в разработка, не е издание) · виж docs/BETA-1.3-UI.md */
 "use strict";
-// Keyboard shortcuts: Ctrl+1/2/3 switch workspaces, Ctrl+, opens Settings.
+// Keyboard shortcuts: Ctrl+1/2/3/4 switch workspaces, Ctrl+, opens Settings.
 (() => {
-  const routes = { '1': 'archive', '2': 'analysis', '3': 'preparation' };
+  const routes = { '1': 'archive', '2': 'plans', '3': 'analysis', '4': 'preparation' };
   function hints() {
     for (const [digit, route] of Object.entries(routes)) {
       const button = document.querySelector(`.navigation [data-route="${route}"]`);

@@ -84,7 +84,7 @@
     $, tr, number, time, node, options, table, read, run, error, modal, confirm,
     call: (method, parameters, source) => api.call(method, parameters, source),
     connect(value) { api = value; },
-    async show(section) { if(window.AstroArchiveExtensions?.isActive(section))return; if (section === 'analysis') await window.AstroArchiveAnalysis.show(); if (section === 'preparation') await window.AstroArchivePreparation.show(); },
+    async show(section) { if(window.AstroArchiveExtensions?.isActive(section))return; if (section === 'plans') await window.AstroArchivePlans.show(); if (section === 'analysis') await window.AstroArchiveAnalysis.show(); if (section === 'preparation') await window.AstroArchivePreparation.show(); },
     navigate: route => api.navigate(route),
     preparationChanged() { window.AstroArchivePreparation.changed(); },
     automatic(all) { window.AstroArchivePreparation.automatic(all); },

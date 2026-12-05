@@ -1,0 +1,388 @@
+// Beta 1.3 UI (в разработка, не е издание) · виж docs/BETA-1.3-UI.md
+// Plans: projects for observed objects. The list of plans is on the left; the
+// chosen plan shows Overview, Files, Groups and Transfer as underlined tabs.
+"use strict";
+(() => {
+  const U = window.AstroArchiveFunctions, P = window.AstroArchivePython, i18n = window.AstroArchiveI18n;
+  const { node, number: n, time } = U;
+  const TEXT = {
+    bg: {
+      title: 'Планове', add: 'Нов план', empty: 'Още няма планове', emptyHint: 'Планът събира всичко от архива за избраните обекти: кадри, стакове, снимки и материали. Добави цели по филтри и свои групи.',
+      choose: 'Избери план отляво или създай нов.', overview: 'Преглед', files: 'Файлове', groups: 'Групи', transfer: 'Пренасяне',
+      edit: 'Редактирай', remove: 'Изтрий плана', removeText: 'Планът, групите и списъците му ще бъдат изтрити. Файловете в архива остават.', removeButton: 'Изтрий',
+      name: 'Име', description: 'Описание', targets: 'Обекти', targetsHint: 'Разделени със запетая, напр. M31, NGC 7000', goals: 'Цели', goalFilter: 'Филтър (празно = общо)',
+      goalHours: 'Часове', addGoal: 'Добави цел', status: 'Състояние', active: 'Активен', paused: 'На пауза', done: 'Завършен', notes: 'Бележки', save: 'Запази', cancel: 'Откажи',
+      newPlan: 'Нов план', editPlan: 'Редактиране на плана', filesCount: 'Файлове', size: 'Размер', exposure: 'Експозиция на кадрите', nights: 'Нощи',
+      byFilter: 'По филтри', byType: 'По вид', recentNights: 'Последни нощи', noGoals: 'Няма цели. Добави ги от „Редактирай“.', all: 'Всички', search: 'Търси в плана…',
+      addFiles: 'Добави файлове', addFilesHint: 'Внасят се в архива с обекта на плана.', toGroup: 'Към група', removeFromGroup: 'Махни от групата', selected: 'Избрани: {count}',
+      more: 'Покажи още', noFiles: 'Няма файлове.', newManual: 'Нова ръчна група', newQuery: 'Нова група по филтър', manual: 'Ръчна', query: 'По филтър',
+      groupName: 'Име на групата', category: 'Вид файл', filter: 'Филтър', nightFrom: 'От нощ', nightTo: 'До нощ', text: 'Съдържа текст', openGroup: 'Отвори',
+      deleteGroup: 'Изтрий групата', wholePlan: 'Целият план', selection: 'Избраните файлове ({count})', what: 'Какво да се пренесе?', format: 'Формат на изображенията',
+      original: 'Оригинален', copyFolder: 'Копирай в папка', copyHint: 'Копира файловете и списък с данните им (CSV) в избрана папка. Материалите отиват в подпапка „Материали“.',
+      toProgram: 'Изпрати към програма', programHint: 'Копира файловете в работната папка на програмата (подпапка с името на плана) и я отваря.', noPrograms: 'Няма запазени програми. Добави ги от Настройки → Папки и програми.',
+      sent: 'Пренесени са {count} файла в {folder}.', imported: 'Внесени: {imported} · вече ги има: {duplicates} · грешки: {errors}', target: 'Обект за новите файлове',
+      exp: 'Експ. [s]', object: 'Обект', night: 'Нощ', type: 'Вид', name_: 'Име', back: 'Целият план', groupFiles: 'Група: {name}',
+      cat_frame: 'Кадри', cat_stack: 'Стакове', cat_photo: 'Снимки', cat_calibration: 'Калибрации', cat_video: 'Видео', cat_raw: 'RAW', cat_xisf: 'XISF', cat_spectrum: 'Спектри', cat_data: 'Данни', cat_chart: 'Графики', cat_document: 'Документи', cat_log: 'Логове'
+    },
+    en: {
+      title: 'Plans', add: 'New plan', empty: 'No plans yet', emptyHint: 'A plan gathers everything in the archive for its objects: frames, stacks, images and materials. Add goals per filter and your own groups.',
+      choose: 'Choose a plan on the left or create a new one.', overview: 'Overview', files: 'Files', groups: 'Groups', transfer: 'Transfer',
+      edit: 'Edit', remove: 'Delete plan', removeText: 'The plan, its groups and lists will be deleted. The archive files stay.', removeButton: 'Delete',
+      name: 'Name', description: 'Description', targets: 'Objects', targetsHint: 'Separated by commas, e.g. M31, NGC 7000', goals: 'Goals', goalFilter: 'Filter (empty = total)',
+      goalHours: 'Hours', addGoal: 'Add goal', status: 'Status', active: 'Active', paused: 'Paused', done: 'Done', notes: 'Notes', save: 'Save', cancel: 'Cancel',
+      newPlan: 'New plan', editPlan: 'Edit plan', filesCount: 'Files', size: 'Size', exposure: 'Frame exposure', nights: 'Nights',
+      byFilter: 'By filter', byType: 'By type', recentNights: 'Recent nights', noGoals: 'No goals. Add them with “Edit”.', all: 'All', search: 'Search the plan…',
+      addFiles: 'Add files', addFilesHint: 'They are imported into the archive with the plan object.', toGroup: 'To group', removeFromGroup: 'Remove from group', selected: 'Selected: {count}',
+      more: 'Show more', noFiles: 'No files.', newManual: 'New manual group', newQuery: 'New filter group', manual: 'Manual', query: 'Filter',
+      groupName: 'Group name', category: 'File type', filter: 'Filter', nightFrom: 'From night', nightTo: 'To night', text: 'Contains text', openGroup: 'Open',
+      deleteGroup: 'Delete group', wholePlan: 'Whole plan', selection: 'Selected files ({count})', what: 'What should be transferred?', format: 'Image format',
+      original: 'Original', copyFolder: 'Copy to a folder', copyHint: 'Copies the files and a list of their data (CSV) to a chosen folder. Materials go to a “Материали” subfolder.',
+      toProgram: 'Send to a program', programHint: 'Copies the files to the program working folder (a subfolder named after the plan) and opens it.', noPrograms: 'No saved programs. Add them in Settings → Folders and programs.',
+      sent: '{count} files transferred to {folder}.', imported: 'Imported: {imported} · already present: {duplicates} · errors: {errors}', target: 'Object for the new files',
+      exp: 'Exp. [s]', object: 'Object', night: 'Night', type: 'Type', name_: 'Name', back: 'Whole plan', groupFiles: 'Group: {name}',
+      cat_frame: 'Frames', cat_stack: 'Stacks', cat_photo: 'Images', cat_calibration: 'Calibration', cat_video: 'Video', cat_raw: 'RAW', cat_xisf: 'XISF', cat_spectrum: 'Spectra', cat_data: 'Data', cat_chart: 'Charts', cat_document: 'Documents', cat_log: 'Logs'
+    }
+  };
+  const L = (key, values = {}) => {
+    const table = String(i18n.locale || 'en').toLowerCase().startsWith('bg') ? TEXT.bg : TEXT.en;
+    return String(table[key] ?? TEXT.en[key] ?? key).replace(/\{(\w+)\}/g, (m, name) => values[name] ?? m);
+  };
+  const CATEGORIES = ['frame', 'stack', 'calibration', 'photo', 'video', 'raw', 'xisf', 'spectrum', 'data', 'chart', 'document', 'log'];
+  const $ = id => document.getElementById(id);
+  const size = bytes => bytes >= 1073741824 ? n(bytes / 1073741824) + ' GB' : n(bytes / 1048576) + ' MB';
+  const hours = seconds => n(seconds / 3600) + ' h';
+  const fail = error => U.error('plans', error);
+  const button = (label, action, cls = 'quiet-button') => {
+    const b = node('button', label, cls); b.type = 'button';
+    b.onclick = () => Promise.resolve(action()).catch(fail); return b;
+  };
+  const option = (value, label) => { const o = node('option', label); o.value = value; return o; };
+  const field = (label, input) => { const wrap = node('label', null, 'function-field'); wrap.append(node('span', label), input); return wrap; };
+
+  const state = { plans: [], plan: null, tab: 'overview', group: null, rows: [], total: 0, filters: { category: '', text: '' }, selected: new Map(), programs: [] };
+  let built = false, list, main, detail, empty, body, tabs, head;
+
+  function build() {
+    built = true;
+    const host = $('plans-content');
+    const layout = node('div', null, 'plans-layout');
+    const sidebar = node('aside', null, 'panel plans-sidebar');
+    const top = node('div', null, 'plans-sidebar-head');
+    top.append(node('h2', L('title')), button('+ ' + L('add'), () => edit(null), 'primary-button'));
+    list = node('nav', null, 'plans-list'); list.setAttribute('aria-label', L('title'));
+    sidebar.append(top, list);
+    main = node('section', null, 'panel plans-main');
+    empty = node('div', null, 'plans-empty');
+    detail = node('div', null, 'plans-detail'); detail.hidden = true;
+    head = node('header', null, 'plans-head');
+    tabs = node('div', null, 'function-segmented plans-tabs'); tabs.setAttribute('role', 'group');
+    for (const key of ['overview', 'files', 'groups', 'transfer']) {
+      const b = node('button', L(key)); b.type = 'button'; b.dataset.planTab = key; b.setAttribute('aria-pressed', String(key === state.tab));
+      b.onclick = () => { state.tab = key; for (const other of tabs.querySelectorAll('button')) other.setAttribute('aria-pressed', String(other === b)); renderTab().catch(fail); };
+      tabs.append(b);
+    }
+    body = node('div', null, 'plans-body');
+    detail.append(head, tabs, body);
+    main.append(empty, detail);
+    layout.append(sidebar, main);
+    host.replaceChildren(layout);
+  }
+
+  async function show() {
+    if (!built) build();
+    await refresh();
+  }
+
+  async function refresh() {
+    const [result, settings] = await Promise.all([P.call('plans.list'), P.call('python.settings.get')]);
+    state.plans = result.plans; state.programs = settings.programs || [];
+    renderList();
+    if (state.plan && state.plans.some(p => p.id === state.plan.id)) await open(state.plan.id, false);
+    else { state.plan = null; renderEmpty(); }
+  }
+
+  function renderList() {
+    list.replaceChildren(...state.plans.map(plan => {
+      const item = node('button', null, 'plans-item'); item.type = 'button';
+      item.setAttribute('aria-current', String(state.plan?.id === plan.id));
+      const meta = node('small', [plan.targets.join(', '), plan.files + ' · ' + hours(plan.exposure)].filter(Boolean).join(' · '));
+      const status = node('span', L(plan.status), 'plans-status'); status.dataset.status = plan.status;
+      item.append(node('strong', plan.name), meta, status);
+      item.onclick = () => open(plan.id).catch(fail);
+      return item;
+    }));
+  }
+
+  function renderEmpty() {
+    detail.hidden = true; empty.hidden = false;
+    empty.replaceChildren(node('div', '◎', 'plans-empty-icon'), node('h2', state.plans.length ? L('choose') : L('empty')), node('p', L('emptyHint')));
+    if (!state.plans.length) empty.append(button('+ ' + L('add'), () => edit(null), 'primary-button'));
+  }
+
+  async function open(id, reset = true) {
+    state.plan = await P.call('plans.get', { id });
+    if (reset) { state.group = null; state.selected.clear(); state.filters = { category: '', text: '' }; }
+    renderList(); empty.hidden = true; detail.hidden = false;
+    renderHead();
+    await renderTab();
+  }
+
+  function renderHead() {
+    const plan = state.plan, title = node('div', null, 'plans-title');
+    const chips = node('div', null, 'plans-chips');
+    for (const target of plan.targets) chips.append(node('span', target, 'plans-chip'));
+    const status = node('span', L(plan.status), 'plans-status'); status.dataset.status = plan.status; chips.append(status);
+    title.append(node('h2', plan.name), chips);
+    if (plan.description) title.append(node('p', plan.description, 'function-note'));
+    const actions = node('div', null, 'plans-actions');
+    actions.append(button(L('edit'), () => edit(plan)), button(L('remove'), async () => {
+      if (!await U.confirm(L('remove'), L('removeText'), L('removeButton'))) return;
+      await P.call('plans.delete', { id: plan.id, confirmed: true }); state.plan = null; await refresh();
+    }));
+    head.replaceChildren(title, actions);
+  }
+
+  async function renderTab() {
+    body.dataset.tab = state.tab;
+    if (state.tab === 'overview') return renderOverview();
+    if (state.tab === 'files') return renderFiles(true);
+    if (state.tab === 'groups') return renderGroups();
+    return renderTransfer();
+  }
+
+  // Overview -------------------------------------------------------------------------------
+  function renderOverview() {
+    const o = state.plan.overview;
+    const tiles = node('div', null, 'plans-tiles');
+    for (const [label, value] of [[L('filesCount'), n(o.files, 0)], [L('size'), size(o.bytes)], [L('exposure'), time(o.exposure)], [L('nights'), n(o.nights.length, 0)]]) {
+      const tile = node('div', null, 'plans-tile'); tile.append(node('span', label), node('strong', value)); tiles.append(tile);
+    }
+    const goals = node('section', null, 'plans-card');
+    goals.append(node('h3', L('goals')));
+    if (!o.goals.length) goals.append(node('p', L('noGoals'), 'function-note'));
+    for (const goal of o.goals) {
+      const row = node('div', null, 'plans-goal'), ratio = Math.min(1, goal.doneHours / goal.hours);
+      const bar = node('div', null, 'plans-bar'), fill = node('span'); fill.style.width = (ratio * 100).toFixed(1) + '%'; bar.append(fill);
+      row.dataset.complete = String(ratio >= 1);
+      row.append(node('strong', goal.filter || L('all')), bar, node('small', `${n(goal.doneHours)} / ${n(goal.hours)} h`));
+      goals.append(row);
+    }
+    const filters = node('section', null, 'plans-card');
+    filters.append(node('h3', L('byFilter')));
+    for (const g of o.filters) filters.append(line(g.value || '—', `${n(g.count, 0)} · ${time(g.exposure)}`));
+    const types = node('section', null, 'plans-card');
+    types.append(node('h3', L('byType')));
+    for (const g of o.categories) {
+      const row = line(L('cat_' + g.value), `${n(g.count, 0)} · ${size(g.bytes)}`);
+      row.classList.add('plans-link'); row.onclick = () => { state.filters.category = g.value; switchTab('files'); };
+      types.append(row);
+    }
+    const nights = node('section', null, 'plans-card');
+    nights.append(node('h3', L('recentNights')));
+    for (const g of o.nights.slice(0, 12)) {
+      const row = line(g.value, n(g.count, 0)); row.classList.add('plans-link');
+      row.onclick = () => { state.filters.night = g.value; switchTab('files'); }; nights.append(row);
+    }
+    const grid = node('div', null, 'plans-overview');
+    grid.append(goals, filters, types, nights);
+    const notes = state.plan.notes ? node('section', null, 'plans-card plans-notes') : null;
+    if (notes) notes.append(node('h3', L('notes')), node('p', state.plan.notes));
+    body.replaceChildren(tiles, grid, ...(notes ? [notes] : []));
+  }
+  const line = (label, value) => { const row = node('div', null, 'plans-line'); row.append(node('span', label), node('strong', value)); return row; };
+  function switchTab(key) { state.tab = key; tabs.querySelector(`[data-plan-tab="${key}"]`).click(); }
+
+  // Files --------------------------------------------------------------------------------------
+  async function load(reset) {
+    const filters = Object.fromEntries(Object.entries(state.filters).filter(([, v]) => v));
+    const offset = reset ? 0 : state.rows.length;
+    const page = await P.call('plans.files', { id: state.plan.id, groupId: state.group?.id, filters, offset, limit: 200 });
+    state.rows = reset ? page.rows : state.rows.concat(page.rows); state.total = page.total;
+  }
+
+  async function renderFiles(reset) {
+    if (reset) await load(true);
+    const toolbar = node('div', null, 'plans-toolbar');
+    if (state.group) {
+      toolbar.append(button('← ' + L('back'), () => { state.group = null; state.selected.clear(); return renderFiles(true); }, 'text-button'),
+        node('strong', L('groupFiles', { name: state.group.name })));
+    }
+    const category = node('select');
+    category.append(option('', L('all')), ...CATEGORIES.map(c => option(c, L('cat_' + c))));
+    category.value = state.filters.category || ''; category.onchange = () => { state.filters.category = category.value; renderFiles(true).catch(fail); };
+    const search = node('input'); search.type = 'search'; search.placeholder = L('search'); search.value = state.filters.text || '';
+    let timer; search.oninput = () => { clearTimeout(timer); timer = setTimeout(() => { state.filters.text = search.value; renderFiles(true).catch(fail); }, 280); };
+    toolbar.append(field(L('category'), category), search);
+    if (state.filters.night) toolbar.append(button(L('night') + ': ' + state.filters.night + ' ×', () => { delete state.filters.night; return renderFiles(true); }));
+    const spacer = node('span', null, 'plans-spacer'); toolbar.append(spacer);
+    toolbar.append(button('+ ' + L('addFiles'), addFiles, 'primary-button'));
+    const selectionBar = node('div', null, 'plans-selection');
+    const count = node('span', L('selected', { count: n(state.selected.size, 0) }));
+    const manual = state.plan.groups.filter(g => g.kind === 'manual');
+    const groupSelect = node('select'); groupSelect.append(option('', L('toGroup') + '…'), ...manual.map(g => option(g.id, g.name)));
+    groupSelect.onchange = async () => {
+      if (!groupSelect.value) return;
+      await P.call('plans.items.add', { id: state.plan.id, groupId: groupSelect.value, items: refs() }).catch(fail);
+      groupSelect.value = ''; state.plan = await P.call('plans.get', { id: state.plan.id });
+    };
+    selectionBar.append(count, groupSelect);
+    if (state.group?.kind === 'manual') selectionBar.append(button(L('removeFromGroup'), async () => {
+      await P.call('plans.items.remove', { id: state.plan.id, groupId: state.group.id, items: refs() }); state.selected.clear(); await renderFiles(true);
+    }));
+    selectionBar.hidden = !state.selected.size || (!manual.length && state.group?.kind !== 'manual');
+    const scroll = node('div', null, 'plans-table');
+    const table = node('table'), thead = node('thead'), headRow = node('tr'), tbody = node('tbody');
+    const all = node('input'); all.type = 'checkbox'; all.checked = state.rows.length > 0 && state.rows.every(r => state.selected.has(r.id));
+    all.onchange = () => { for (const r of state.rows) all.checked ? state.selected.set(r.id, r.source) : state.selected.delete(r.id); renderFiles(false).catch(fail); };
+    const first = node('th'); first.append(all); headRow.append(first);
+    for (const key of ['name_', 'object', 'night', 'filter', 'exp', 'type']) headRow.append(node('th', L(key)));
+    thead.append(headRow);
+    for (const row of state.rows) {
+      const tr = node('tr'), box = node('input'); box.type = 'checkbox'; box.checked = state.selected.has(row.id);
+      box.onchange = () => { box.checked ? state.selected.set(row.id, row.source) : state.selected.delete(row.id); count.textContent = L('selected', { count: n(state.selected.size, 0) }); selectionBar.hidden = !state.selected.size || (!manual.length && state.group?.kind !== 'manual'); };
+      const cell = node('td'); cell.append(box);
+      const name = node('td', row.name, 'plans-name'); name.title = row.relative;
+      tr.append(cell, name, node('td', row.object || ''), node('td', row.night || ''), node('td', row.filter || ''),
+        node('td', row.exposure != null ? n(row.exposure) : ''), node('td', L('cat_' + row.category)));
+      tbody.append(tr);
+    }
+    table.append(thead, tbody); scroll.append(table);
+    if (!state.rows.length) scroll.append(node('p', L('noFiles'), 'function-note plans-none'));
+    const footer = node('div', null, 'plans-footer');
+    footer.append(node('span', `${n(state.rows.length, 0)} / ${n(state.total, 0)}`));
+    if (state.rows.length < state.total) footer.append(button(L('more'), async () => { await load(false); await renderFiles(false); }));
+    body.replaceChildren(toolbar, selectionBar, scroll, footer);
+  }
+  const refs = () => [...state.selected].map(([id, source]) => ({ id, source }));
+
+  async function addFiles() {
+    const plan = state.plan;
+    let target = plan.targets[0] || '';
+    if (plan.targets.length > 1) {
+      target = await new Promise(resolve => {
+        let chosen = null;
+        const dialog = U.modal(L('addFiles'), (content, box) => {
+          const select = node('select'); select.append(...plan.targets.map(t => option(t, t)));
+          const actions = node('div', null, 'function-actions');
+          actions.append(button(L('cancel'), () => box.close()), button(L('addFiles'), () => { chosen = select.value; box.close(); }, 'primary-button'));
+          content.append(node('p', L('addFilesHint'), 'function-note'), field(L('target'), select), actions);
+        });
+        dialog.addEventListener('close', () => resolve(chosen));
+      });
+      if (target === null) return;
+    }
+    const report = await P.task('plans.import', { id: plan.id, target, groupId: state.group?.kind === 'manual' ? state.group.id : '' });
+    if (!report || report.cancelled) return;
+    U.modal(L('addFiles'), content => content.append(node('p', L('imported', { imported: n(report.imported, 0), duplicates: n(report.duplicates, 0), errors: n(report.errors.length, 0) }))));
+    await open(plan.id, false);
+  }
+
+  // Groups ---------------------------------------------------------------------------------------
+  function renderGroups() {
+    const toolbar = node('div', null, 'plans-toolbar');
+    toolbar.append(button('+ ' + L('newManual'), () => editGroup({ kind: 'manual' })), button('+ ' + L('newQuery'), () => editGroup({ kind: 'query', filters: {} })));
+    const cards = node('div', null, 'plans-groups');
+    for (const group of state.plan.groups) {
+      const card = node('div', null, 'plans-group');
+      const summary = group.kind === 'manual' ? `${L('manual')} · ${n(group.count, 0)}` : `${L('query')} · ` + Object.entries(group.filters).map(([k, v]) => (k === 'category' ? (Array.isArray(v) ? v : [v]).map(c => L('cat_' + c)).join(', ') : v)).join(' · ');
+      const actions = node('div', null, 'plans-group-actions');
+      actions.append(button(L('openGroup'), () => { state.group = group; state.selected.clear(); switchTab('files'); }, 'primary-button'),
+        button(L('edit'), () => editGroup(group)),
+        button(L('deleteGroup'), async () => { await P.call('plans.group.delete', { id: state.plan.id, groupId: group.id }); await open(state.plan.id, false); }));
+      card.append(node('strong', group.name), node('small', summary), actions);
+      cards.append(card);
+    }
+    body.replaceChildren(toolbar, cards);
+  }
+
+  function editGroup(group) {
+    U.modal(group.id ? L('edit') : (group.kind === 'manual' ? L('newManual') : L('newQuery')), (content, box) => {
+      const name = node('input'); name.value = group.name || '';
+      content.append(field(L('groupName'), name));
+      const inputs = {};
+      if (group.kind === 'query') {
+        const category = node('select'); category.append(option('', L('all')), ...CATEGORIES.map(c => option(c, L('cat_' + c))));
+        category.value = Array.isArray(group.filters.category) ? group.filters.category[0] : group.filters.category || '';
+        inputs.category = category;
+        for (const key of ['filter', 'nightFrom', 'nightTo', 'text']) { const input = node('input'); input.value = group.filters[key] || ''; if (key.startsWith('night')) input.type = 'date'; inputs[key] = input; }
+        const grid = node('div', null, 'plans-form-grid');
+        grid.append(field(L('category'), category), field(L('filter'), inputs.filter), field(L('nightFrom'), inputs.nightFrom), field(L('nightTo'), inputs.nightTo), field(L('text'), inputs.text));
+        content.append(grid);
+      }
+      const actions = node('div', null, 'function-actions');
+      actions.append(button(L('cancel'), () => box.close()), button(L('save'), async () => {
+        const filters = Object.fromEntries(Object.entries(inputs).map(([k, input]) => [k, input.value.trim()]).filter(([, v]) => v));
+        await P.call('plans.group.save', { id: state.plan.id, group: { id: group.id, name: name.value, kind: group.kind, filters } });
+        box.close(); await open(state.plan.id, false);
+      }, 'primary-button'));
+      content.append(actions);
+    });
+  }
+
+  // Transfer -------------------------------------------------------------------------------------
+  function renderTransfer() {
+    const scope = node('select');
+    scope.append(option('', L('wholePlan')), ...state.plan.groups.map(g => option(g.id, g.name)));
+    if (state.selected.size) { scope.append(option('selection', L('selection', { count: n(state.selected.size, 0) }))); scope.value = 'selection'; }
+    const format = node('select');
+    for (const [value, label] of [['original', L('original')], ['fits', 'FITS'], ['tiff', 'TIFF float32'], ['png', 'PNG']]) format.append(option(value, label));
+    const request = extra => ({ id: state.plan.id, format: format.value, ...(scope.value === 'selection' ? { items: refs() } : scope.value ? { groupId: scope.value } : {}), ...extra });
+    const done = result => { if (result && !result.cancelled) U.modal(L('transfer'), c => c.append(node('p', L('sent', { count: n(result.files.length, 0), folder: result.folder })))); };
+    const fields = node('div', null, 'plans-form-grid');
+    fields.append(field(L('what'), scope), field(L('format'), format));
+    const copy = node('section', null, 'plans-card');
+    copy.append(node('h3', L('copyFolder')), node('p', L('copyHint'), 'function-note'), button(L('copyFolder'), async () => done(await P.task('plans.export', request({}))), 'primary-button'));
+    const program = node('section', null, 'plans-card');
+    program.append(node('h3', L('toProgram')), node('p', L('programHint'), 'function-note'));
+    if (state.programs.length) {
+      const select = node('select'); select.append(...state.programs.map(p => option(p.id, p.name)));
+      const row = node('div', null, 'plans-inline'); row.append(select, button(L('toProgram'), async () => done(await P.task('plans.export', request({ programId: select.value }))), 'primary-button'));
+      program.append(row);
+    } else program.append(node('p', L('noPrograms'), 'function-note'));
+    const cards = node('div', null, 'plans-overview'); cards.append(copy, program);
+    body.replaceChildren(fields, cards);
+  }
+
+  // Plan editor ------------------------------------------------------------------------------------
+  async function edit(plan) {
+    const facets = await P.call('archive.search.facets', {}).catch(() => ({ object: [], filter: [] }));
+    U.modal(plan ? L('editPlan') : L('newPlan'), (content, box) => {
+      box.classList.add('plans-dialog');
+      const name = node('input'); name.value = plan?.name || '';
+      const description = node('input'); description.value = plan?.description || '';
+      const targets = node('input'); targets.value = (plan?.targets || []).join(', '); targets.placeholder = L('targetsHint');
+      targets.setAttribute('list', 'plans-objects');
+      const objects = node('datalist'); objects.id = 'plans-objects'; objects.append(...(facets.object || []).map(o => option(o, o)));
+      const status = node('select'); for (const s of ['active', 'paused', 'done']) status.append(option(s, L(s))); status.value = plan?.status || 'active';
+      const notes = node('textarea'); notes.rows = 3; notes.value = plan?.notes || '';
+      const goals = (plan?.goals || []).map(g => ({ ...g }));
+      const goalList = node('div', null, 'plans-goal-editor');
+      const filterList = node('datalist'); filterList.id = 'plans-filters'; filterList.append(...(facets.filter || []).map(f => option(f, f)));
+      const drawGoals = () => goalList.replaceChildren(...goals.map((goal, index) => {
+        const row = node('div', null, 'plans-inline'), filter = node('input'), value = node('input');
+        filter.value = goal.filter || ''; filter.placeholder = L('goalFilter'); filter.setAttribute('list', 'plans-filters'); filter.oninput = () => { goal.filter = filter.value; };
+        value.type = 'number'; value.min = '0.1'; value.step = '0.5'; value.value = goal.hours ?? 1; value.oninput = () => { goal.hours = Number(value.value); };
+        row.append(filter, value, node('span', 'h'), button('×', () => { goals.splice(index, 1); drawGoals(); }));
+        return row;
+      }));
+      drawGoals();
+      const grid = node('div', null, 'plans-form-grid');
+      grid.append(field(L('name'), name), field(L('status'), status), field(L('targets'), targets), field(L('description'), description));
+      const goalsBlock = node('div'); goalsBlock.append(node('h3', L('goals')), goalList, button('+ ' + L('addGoal'), () => { goals.push({ filter: '', hours: 1 }); drawGoals(); }));
+      const actions = node('div', null, 'function-actions');
+      actions.append(button(L('cancel'), () => box.close()), button(L('save'), async () => {
+        const saved = await P.call('plans.save', { plan: { id: plan?.id, name: name.value, description: description.value, status: status.value, notes: notes.value,
+          targets: targets.value.split(',').map(v => v.trim()).filter(Boolean), goals: goals.filter(g => g.hours > 0) } });
+        box.close(); state.plan = saved; await refresh();
+      }, 'primary-button'));
+      content.append(objects, filterList, grid, goalsBlock, field(L('notes'), notes), actions);
+    });
+  }
+
+  window.addEventListener('astroarchive-python-event', event => {
+    const name = event.detail?.name;
+    if (built && (name === 'plans.changed' || name === 'archive.changed') && !$('page-plans').hidden) refresh().catch(() => {});
+  });
+
+  window.AstroArchivePlans = { show, refresh, L };
+})();

@@ -17,7 +17,7 @@
   let date = new Intl.DateTimeFormat("bg", { dateStyle: "short", timeStyle: "short" });
   let requestNumber = 0;
   let searchTimer;
-  const routes = ["archive", "analysis", "preparation"];
+  const routes = ["archive", "plans", "analysis", "preparation"]; // Beta 1.3 UI: Plans is second
   let routeTransition, routeRequest = 0;
 
   function element(tag, className, content) {

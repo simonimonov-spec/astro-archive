@@ -3,7 +3,7 @@
   const installationSuffix = document.title.match(/ · [a-f0-9]{8}$/)?.[0] || "";
   const bg = {
     "app.title": "Astro Archive", "app.brand": "Astro Archive", "app.tagline": "Твоето небе, подредено.",
-    "skip": "Към съдържанието", "nav.label": "Основни функции", "nav.archive": "Архив", "nav.analysis": "Анализ", "nav.preparation": "Подготовка", "nav.settings": "Настройки ⚙",
+    "skip": "Към съдържанието", "nav.label": "Основни функции", "nav.archive": "Архив", "nav.plans": "Планове", "plans.title": "Планове", "nav.analysis": "Анализ", "nav.preparation": "Подготовка", "nav.settings": "Настройки ⚙",
     "foundation": "Нов интерфейс · първа основа", "legacy.link": "Към работещия интерфейс ↗", "legacy.open": "Отвори сегашния интерфейс ↗",
     "archive.eyebrow": "БИБЛИОТЕКА", "archive.title": "Архив", "archive.subtitle": "Кадри, стакове и готови снимки на едно място.", "archive.refresh": "Обнови",
     "archive.roots": "Моите архиви", "archive.select": "Избор на архив", "archive.fast": "БЪРЗО ЗАРЕЖДАНЕ", "archive.lazy": "Отваря се избраната папка. Снимките се прочитат, когато поискаш преглед.",
@@ -25,7 +25,7 @@
   };
   const en = {
     "app.title": "Astro Archive", "app.brand": "Astro Archive", "app.tagline": "Your sky, organised.",
-    "skip": "Skip to content", "nav.label": "Main functions", "nav.archive": "Archive", "nav.analysis": "Analysis", "nav.preparation": "Preparation", "nav.settings": "Settings ⚙",
+    "skip": "Skip to content", "nav.label": "Main functions", "nav.archive": "Archive", "nav.plans": "Plans", "plans.title": "Plans", "nav.analysis": "Analysis", "nav.preparation": "Preparation", "nav.settings": "Settings ⚙",
     "foundation": "Modern interface · foundation", "legacy.link": "Open existing interface ↗", "legacy.open": "Open existing interface ↗",
     "archive.eyebrow": "LIBRARY", "archive.title": "Archive", "archive.subtitle": "Frames, stacks and finished images in one place.", "archive.refresh": "Refresh",
     "archive.roots": "My archives", "archive.select": "Choose archive", "archive.fast": "LOAD ON DEMAND", "archive.lazy": "Only the selected folder is listed. Images are read when you open a preview.",
@@ -168,7 +168,7 @@
   });
   const { languages, messages, pluginEnglish } = window.AstroArchiveLocales;
   const staticText = {
-    ".skip-link":"skip", ".brand strong":"app.brand", "[data-route='archive']":"nav.archive", "[data-route='analysis']":"nav.analysis", "[data-route='preparation']":"nav.preparation", "#settings-open":"nav.settings",
+    ".skip-link":"skip", ".brand strong":"app.brand", "[data-route='archive']":"nav.archive", "[data-route='plans']":"nav.plans", "[data-route='analysis']":"nav.analysis", "[data-route='preparation']":"nav.preparation", "#settings-open":"nav.settings",
     "#page-archive .eyebrow":"archive.eyebrow", "#archive-heading":"archive.title", "#page-archive .subtitle":"archive.subtitle", "#refresh span":"archive.refresh", ".sidebar-note .eyebrow":"archive.fast", ".sidebar-note p":"archive.lazy", "#loading":"folder.loading", "#empty h2":"folder.emptyTitle", "#empty [data-workspace]":"legacy.open",
     "#page-analysis .page-heading .eyebrow":"analysis.eyebrow", "#analysis-heading":"analysis.title", "#page-analysis .subtitle":"analysis.subtitle", "#page-analysis .tag":"analysis.tag", "#page-analysis .migration-card:not(.detail-card) h2":"analysis.measurements", "#page-analysis .migration-card:not(.detail-card) p":"analysis.body", "[data-workspace='analysis']":"analysis.open", "#page-analysis .detail-card .eyebrow":"analysis.migration", "#page-analysis .detail-card h2":"analysis.separation", "#page-analysis .detail-card p:not(.eyebrow)":"analysis.existing", "#page-analysis li:nth-child(1)":"analysis.backend", "#page-analysis li:nth-child(2)":"analysis.frontend", "#page-analysis li:nth-child(3)":"analysis.settings",
     "#page-preparation .page-heading .eyebrow":"preparation.eyebrow", "#preparation-heading":"preparation.title", "#page-preparation .subtitle":"preparation.subtitle", "#page-preparation .tag":"preparation.tag", "#page-preparation .migration-card:not(.detail-card) h2":"preparation.queue", "#page-preparation .migration-card:not(.detail-card) p":"preparation.body", "[data-workspace='preparation']":"preparation.open", "#page-preparation .detail-card .eyebrow":"preparation.foundation", "#page-preparation .detail-card h2":"preparation.separation", "#page-preparation .detail-card p:not(.eyebrow)":"preparation.existing", ".workflow-steps span:nth-child(1)":"preparation.step1", ".workflow-steps span:nth-child(2)":"preparation.step2", ".workflow-steps span:nth-child(3)":"preparation.step3", ".journal h2":"journal.title", "#clear-journal":"journal.clear"

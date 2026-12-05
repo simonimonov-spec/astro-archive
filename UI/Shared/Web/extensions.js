@@ -50,7 +50,7 @@
       if(!item||typeof item!=='object')continue;
       if(item.type==='message'&&typeof item.text==='string')window.dispatchEvent(new CustomEvent('astroarchive-plugin-message',{detail:{plugin:p.id,message:item.text}}));
       else if(item.type==='copy'&&typeof item.text==='string')await navigator.clipboard.writeText(item.text);
-      else if(item.type==='navigate'&&['archive','analysis','preparation'].includes(item.route))window.AstroArchivePython.navigate(item.route);
+      else if(item.type==='navigate'&&['archive','plans','analysis','preparation'].includes(item.route))window.AstroArchivePython.navigate(item.route);
       else if(item.type==='open-archive'&&typeof item.archiveId==='string'){window.AstroArchiveArchiveView.navigate(item.archiveId,typeof item.relativePath==='string'?item.relativePath:'');window.AstroArchivePython.navigate('archive');}
       else if(item.type==='open-settings'&&!window.AstroArchiveRemote)window.AstroArchivePreferences.open(item.tab);
       else if(item.type==='open-contribution'){

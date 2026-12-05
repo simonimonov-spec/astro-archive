@@ -53,7 +53,7 @@ class SharedSession:
         result=copy.deepcopy(value)
         allowed={'route':{'section'},'archive':{'entered','archiveId','path','offset','search','filters'},'analysis':ANALYSIS,'preparation':PREPARATION,'extensions':{'analysis','preparation'},'viewer':{'frameId','transform','panel','controls'}}[channel]
         if set(value)-allowed:raise ValueError('Сесията не приема команди, файлове или непознати полета.')
-        if channel=='route':choice(value.get('section'),('archive','analysis','preparation'))
+        if channel=='route':choice(value.get('section'),('archive','plans','analysis','preparation'))
         if channel=='archive':
             relative=text(value.get('path',''),2000).replace('\\','/')
             if relative.startswith('/') or ':' in relative or '..' in relative.split('/'):raise ValueError('Разрешен е само относителен архивен път.')
