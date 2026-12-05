@@ -40,6 +40,8 @@ class Service:
         from Backend.Archive.sources.detect import Watcher
         from Backend.Archive.sources.importer import Plans
         self.source_watcher=Watcher(self.catalog,self.events,self.jobs);self.source_plans=Plans()
+        from Backend.Plans.plans import Plans as ObservationPlans
+        self.plans=ObservationPlans(self.catalog,self.workflow)
         if desktop_actions:self.source_watcher.start()
         self._register_bridge()
         self.plugin_update_problems = self.downloads.apply_pending() if desktop_actions else []
@@ -87,7 +89,18 @@ class Service:
             'archive.sources.open':lambda p:self.open_source(p),
             'archive.sources.import':lambda p:self.import_source(p),
             'archive.sources.settings':lambda p:self.source_settings(p),
-            'archive.sources.choose':lambda p:dict(path=self.choose_folder(str(p.get('title') or 'Избери папка')) or None),
+            'plans.list':lambda p:self.plans.list(),
+            'plans.get':lambda p:self.plans.get(p.get('id')),
+            'plans.save':lambda p:self.plans.save(p.get('plan')),
+            'plans.delete':lambda p:self.plans.delete(p.get('id'),p.get('confirmed')),
+            'plans.group.save':lambda p:self.plans.save_group(p.get('id'),p.get('group')),
+            'plans.group.delete':lambda p:self.plans.delete_group(p.get('id'),p.get('groupId')),
+            'plans.items.add':lambda p:self.plans.add_items(p.get('id'),p.get('items'),p.get('groupId','')),
+            'plans.items.remove':lambda p:self.plans.remove_items(p.get('id'),p.get('items'),p.get('groupId','')),
+            'plans.files':lambda p:self.plans.files(p.get('id'),p.get('groupId'),p.get('filters'),p.get('sort'),p.get('limit',200),p.get('offset',0)),
+            'plans.import':lambda p:self.plan_import(p),
+            'plans.export':lambda p:self.plan_export(p),
+            'archive.sources.choose':lambda p:dict(path=self.dialogs.choose('folder',title=str(p.get('title') or 'Избери папка')) or None),
             'archive.provenance':lambda p:self.provenance(p['id']),
             'bridge.describe':lambda p:self.bridge.describe(),
             'bridge.invoke':lambda p:self.bridge.invoke(p['command'],p.get('parameters',{})),
@@ -259,7 +272,7 @@ class Service:
     def open_source(self,p):
         """Detect a source folder (chosen now, given, or announced) and keep its plan for import."""
         from Backend.Archive.sources import layouts,importer
-        path=p.get('path') or self.choose_folder({'seestar':'Папка на Seestar (MyWorks)','dwarf':'Папка на Dwarf','asiair':'Папка на ASIAIR','nina':'Папка с кадри от N.I.N.A.','siril':'Работна папка на Siril','vaonis':'Папка на Vespera / Stellina'}.get(p.get('kind'),'Папка за внасяне'))
+        path=p.get('path') or self.dialogs.choose('folder',title={'seestar':'Папка на Seestar (MyWorks)','dwarf':'Папка на Dwarf','asiair':'Папка на ASIAIR','nina':'Папка с кадри от N.I.N.A.','siril':'Работна папка на Siril','vaonis':'Папка на Vespera / Stellina'}.get(p.get('kind'),'Папка за внасяне'))
         if not path:return dict(cancelled=True)
         kind=p.get('kind') or 'auto'
         def work(cancel,progress):
@@ -277,6 +290,25 @@ class Service:
         def work(cancel,progress):
             result=importer.run(self.catalog,plan,options,cancel,progress);self.source_plans.drop(p.get('token'));return result
         return self.task('archive','Внасяне от '+plan['label'],work,'important')
+    def plan_import(self,p):
+        paths=self.dialogs.choose('files',title='Добави файлове към плана')
+        if not paths:return dict(cancelled=True)
+        return self.task('archive','Внасяне в плана',lambda c,r:self.plans.import_files(p.get('id'),list(paths),p.get('target'),c,r,p.get('groupId','')),'important')
+    def plan_export(self,p):
+        """Copy plan files to a chosen folder, or to a saved program's folder and open it."""
+        program=None
+        if p.get('programId'):
+            program=next((x for x in self.settings.value['programs'] if x['id']==p['programId']),None)
+            if not program:raise ValueError('Избери запазена програма от настройките.')
+            folder=self.plans.program_folder(p.get('id'),program)
+        else:
+            folder=p.get('folder') or self.dialogs.choose('folder',title='Избери папка за пренасяне')
+            if not folder:return dict(cancelled=True)
+        def work(cancel,progress):
+            result=self.plans.export(p.get('id'),folder,cancel,progress,p.get('items'),p.get('groupId'),p.get('format','original'))
+            if program:self.open_program(program['id']);result['program']=program['name']
+            return result
+        return self.task('archive','Пренасяне от плана',work,'important')
     def source_settings(self,p):
         from Backend.Archive.sources.detect import validate_watch,validate_network
         with self.settings.lock:

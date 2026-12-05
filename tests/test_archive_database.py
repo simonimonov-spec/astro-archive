@@ -87,7 +87,7 @@ class SearchTests(Fixture):
         self.assertEqual(result['total'], 5)  # four frames and the curve material
         images = [r for r in result['rows'] if r['source'] == 'files']
         self.assertEqual([r['exposure'] for r in images], [13.0, 12.0, 11.0, 10.0])
-        self.assertEqual(result['groups'], [{'value': 'M31', 'count': 5, 'bytes': result['groups'][0]['bytes']}])
+        self.assertEqual([(g['value'], g['count'], g['exposure']) for g in result['groups']], [('M31', 5, 46.0)])
 
     def test_material_is_indexed_but_hidden_from_images(self):
         material = self.catalog.search.search({'category': 'data'})['rows']

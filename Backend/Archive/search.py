@@ -77,6 +77,22 @@ def _where(filters, args):
         value = filters.get(key)
         if value not in (None, ''):
             where.append(f'{FIELDS[key]}=?'); args.append(str(value))
+    objects = filters.get('objects')
+    if objects:
+        if not isinstance(objects, list) or len(objects) > 50:
+            raise ValueError('Невалиден списък с обекти.')
+        condition = 'object COLLATE NOCASE IN (' + ','.join('?' for _ in objects) + ')'
+        args.extend(map(str, objects))
+        extra = filters.get('extraIds') or []
+        if extra:
+            # Files added to a plan by hand belong to it whatever their object.
+            condition = f'({condition} OR id IN (SELECT value FROM json_each(?)))'; args.append(json.dumps([str(i) for i in extra][:20000]))
+        where.append(condition)
+    ids = filters.get('ids')
+    if ids is not None:
+        if not isinstance(ids, list) or len(ids) > 20000:
+            raise ValueError('Невалиден списък с файлове.')
+        where.append("id IN (SELECT value FROM json_each(?))"); args.append(json.dumps([str(i) for i in ids]))
     categories = filters.get('category')
     if categories:
         categories = [categories] if isinstance(categories, str) else list(categories)[:20]
@@ -171,8 +187,8 @@ class Search:
                 if group not in GROUPABLE:
                     raise ValueError('Непознато поле за групиране.')
                 column = FIELDS[group]
-                groups = [dict(value=r[0] or '', count=r[1], bytes=r[2] or 0) for r in db.execute(
-                    base + f'SELECT {column}, count(*), sum(size) FROM items {condition} GROUP BY {column} '
+                groups = [dict(value=r[0] or '', count=r[1], bytes=r[2] or 0, exposure=r[3] or 0, nights=r[4]) for r in db.execute(
+                    base + f'SELECT {column}, count(*), sum(size), sum(exposure), count(DISTINCT night) FROM items {condition} GROUP BY {column} '
                            f'ORDER BY ({column} IS NULL OR {column}=\'\'), {column} COLLATE NOCASE LIMIT 500', args + where_args)]
         return dict(rows=rows, total=total, offset=offset, limit=limit, groups=groups)
 
