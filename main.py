@@ -58,7 +58,7 @@ class Controller:
         for name,action in [('prepare',self.prepare),('resume',self.resume),('finish',self.abandon),('abandon',self.abandon),('configure',self.configure),
                             ('start',self.start),('back',self.back),('select',self.select),('review',self.review),('accept',self.accept),('repeat',self.repeat),
                             ('reconfigure',self.reconfigure),('retry',self.retry),('merge',self.merge),('slot',self.slot),('visual',self.visual),
-                            ('preview',self.preview),('graph',self.graph),('navigate',self.navigate),('status',self.snapshot_status),
+                            ('preview',self.preview),('graph',self.graph),('navigate',self.navigate),('status',self.snapshot_status),('automation',self.automation),
                             ('choose-executable',lambda p:self.choose('executable')),('choose-dark',lambda p:self.choose('dark')),
                             ('choose-flat',lambda p:self.choose('flat')),('choose-bias',lambda p:self.choose('bias'))]:self.ctx.command(name,action)
 
@@ -263,10 +263,38 @@ class Controller:
             for row in rows:
                 row['state']='pending' if not row.get('parts') else 'running';row['problem']='';row['attempt']=row.get('attempt',0)+1
         self.save();self.publish()
-        try:return self.ctx.task('Siril · автоматично стакване',lambda cancel,progress:self.work(rows,cancel,progress),'preparation')
+        title = 'Siril · автоматично стакване'
+        def work(cancel, progress):
+            return self.work(rows, cancel, progress)
+        try:
+            with_cleanup = getattr(self.ctx, 'task_with_update_cleanup', None)
+            if with_cleanup is None:
+                return self.ctx.task(title, work, 'preparation')
+            attempts = [(row, row['attempt']) for row in rows]
+            return with_cleanup(title, work, lambda:self.cleanup_update_batch(attempts), 'preparation')
         except BaseException:
             with self.lock:self.busy=False
             self.publish();raise
+    def cleanup_update_batch(self, attempts):
+        problems = []
+        for row, attempt in attempts:
+            if row.get('attempt') != attempt or row['state'] == 'approved':
+                continue
+            session = row.get('session')
+            if session:
+                problem = self.discard(session)
+                if problem:
+                    problems.append(problem)
+                    continue
+                orphans = self.state.get('orphanSessions', [])
+                if session in orphans:
+                    orphans.remove(session)
+            for key in RESET_KEYS:
+                row.pop(key, None)
+            row.update(state='pending', repeat=False, problem='')
+        self.save();self.publish()
+        if problems:
+            raise OSError(problems[0])
     def stopped(self,cancel):return cancel.is_set() or self.local_cancel.is_set() or self.closed
     def work(self,rows,cancel,progress):
         queue=Queue(rows);preps=[r for r in rows if not r.get('parts')];fractions={}
@@ -480,6 +508,45 @@ class Controller:
         with self.lock:
             working=sum(s['status']!='red' for s in self.state['slots'])
             return dict(busy=self.busy,status='green' if working else 'red',message=f'Siril процеси: {working}/{len(self.state["slots"])}',parallel=self.options['parallel'],running=working)
+
+    # ---------- automation capability (processing.siril.auto.v1) ----------
+    def automation(self,p):
+        """Start, follow and accept a stacking batch for the host's automatic workflow.
+
+        The batch is the same as one started by hand from Preparation: the same settings,
+        parts, parallel Siril processes and review step. Results are accepted only when the
+        caller asks with operation "accept"."""
+        op=p.get('operation')
+        if op=='available':
+            executable=self.options.get('executable') or ''
+            return dict(ok=bool(executable) and Path(executable).is_file(),busy=self.busy)
+        batch=set((self.state.get('automation') or {}).get('ids',[]))
+        if op=='start':
+            ids=p.get('ids')
+            if not isinstance(ids,list) or not 1<=len(ids)<=20000 or any(not isinstance(i,str) or not i or len(i)>80 for i in ids):raise ValueError('Подай от 1 до 20000 ID на кадри.')
+            if self.busy:raise ValueError('Siril вече работи.')
+            if any(g['state'] not in ('approved','skipped') for g in self.state['groups']):raise ValueError('Има незавършена Siril работа. Продължи я или я откажи от Подготовка.')
+            result=self.prepare(dict(context=dict(ids=list(dict.fromkeys(ids)))))
+            if not any(g['state']=='pending' for g in self.state['groups']):raise ValueError(result.get('message') or 'Няма нови кадри за стакване.')
+            with self.lock:self.state['automation']=dict(ids=[g['id'] for g in self.state['groups']],started=time.time())
+            self.save();task=self.start({})
+            return dict(started=True,days=len(self.state['groups']),**(task if isinstance(task,dict) else {}))
+        if op=='status':
+            with self.lock:
+                days=[dict(id=g['id'],object=g['object'],night=g['night'],filter=g.get('filter',''),state=g['state'],problem=g.get('problem',''),accepted=g.get('accepted')) for g in self.state['groups'] if g['id'] in batch]
+            states={d['state'] for d in days}
+            overall=('idle' if not days else 'running' if self.busy or states&{'pending','running','merging'} else
+                     'error' if states&{'error','paused'} else 'review' if 'review' in states else 'done')
+            return dict(state=overall,busy=self.busy,days=days)
+        if op=='accept':
+            accepted=[];problems=[]
+            for row in list(self.state['groups']):
+                if row['id'] in batch and row['state']=='review' and not row.get('repeat'):
+                    with self.lock:self.state['selected']=row['id']
+                    try:self.accept({});accepted.append(row['accepted'])
+                    except (OSError,ValueError) as error:problems.append(str(error))
+            return dict(accepted=accepted,problems=problems)
+        raise ValueError('Непозната операция за автоматично стакване.')
 
     # ---------- publishing ----------
     def budget_text(self):

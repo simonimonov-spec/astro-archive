@@ -38,6 +38,11 @@
       "id": "processing.siril",
       "command": "status",
       "name": "Състояние на външния Siril процес"
+    },
+    {
+      "id": "processing.siril.auto.v1",
+      "command": "automation",
+      "name": "Автоматично стакване за автоматизацията на плановете"
     }
   ]
 }
