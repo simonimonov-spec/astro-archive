@@ -47,6 +47,10 @@
         "destination": "Backend/Analysis/timeseries.py"
       },
       {
+        "source": "Backend/Archive/archives.py",
+        "destination": "Backend/Archive/archives.py"
+      },
+      {
         "source": "Backend/Archive/browse.py",
         "destination": "Backend/Archive/browse.py"
       },
@@ -73,6 +77,10 @@
       {
         "source": "Backend/Foundation/branding.py",
         "destination": "Backend/Foundation/branding.py"
+      },
+      {
+        "source": "Backend/Foundation/datalocation.py",
+        "destination": "Backend/Foundation/datalocation.py"
       },
       {
         "source": "Backend/Foundation/resources.py",
@@ -465,6 +473,14 @@
       {
         "source": "start.pyw",
         "destination": "start.pyw"
+      },
+      {
+        "source": "tests/test_custom_archives.py",
+        "destination": "tests/test_custom_archives.py"
+      },
+      {
+        "source": "tests/test_data_location.py",
+        "destination": "tests/test_data_location.py"
       },
       {
         "source": "tests/test_plugins.py",

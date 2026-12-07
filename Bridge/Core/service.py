@@ -4,6 +4,7 @@ from Backend.Foundation.branding import marker as archive_marker
 import copy, csv, io, json, os, shutil, threading, time, uuid
 from pathlib import Path
 from Backend.Foundation.runtime import ROOT,CACHE,Store,Settings,Events,Jobs,read_json,atomic_json,within
+from Backend.Archive import archives as archive_model
 from Backend.Archive.catalog import Catalog
 from Backend.Archive.editing import ArchiveEditor
 from Backend.Archive.structure import schema,validate,FIELDS
@@ -432,6 +433,15 @@ class Service:
             url='data:image/jpeg;base64,'+base64.b64encode(output.getvalue()).decode();self.settings.value['backgroundDataUrl']=url;self.settings.save()
             return dict(fileName=Path(path).name,dataUrl=url)
         if method=='python.settings.get':return self.settings.value
+        if method=='data.location.get':
+            from Backend.Foundation import datalocation
+            return dict(folder=str(self.store.folder),pending=datalocation.pending())
+        if method=='data.location.choose':
+            from Backend.Foundation import datalocation
+            try:path=self.choose_folder('Избери папка за базата данни')
+            except InterruptedError:return dict(cancelled=True)
+            if not path:return dict(cancelled=True)
+            return datalocation.request_move(path,self.settings.value['archives'],default=self.store.folder)
         if method=='python.settings.choose':
             kind=p['kind'];value=str(self.choose_folder('Избери папка')) if kind!='executable' else self.dialogs.choose('file',title='Избери програма',filetypes=[('Програма','*.exe')])
             return dict(path=value)
@@ -744,22 +754,24 @@ class Service:
         for a in archives:
             if not isinstance(a.get('id'),str) or a['id'] in ids:raise ValueError('Повторен или невалиден архив.')
             ids.add(a['id'])
-            a['type']=a.get('type',a['id'] if a['id'] in ('frames','stacks','photos') else 'frames')
-            if a['type'] not in ('frames','stacks','photos'):raise ValueError('Избери готов тип на архива.')
+            archive_model.validate_storage(archive_model.normalize(a))
+            if a['type'] not in archive_model.TYPES:raise ValueError('Избери готов тип на архива.')
             a['structure']=validate(a.get('structure'),a['type'])
             previous=next((old for old in self.settings.value['archives'] if old['id']==a['id']),None)
             self.shared_sources.validate(a,previous)
             if a.get('path'):
                 root=Path(a['path']).resolve()
                 if not root.is_dir():raise ValueError('Папката на архива не съществува: '+str(root))
-                if root.is_relative_to(ROOT) or ROOT.is_relative_to(root) or root==Path(root.anchor):raise ValueError('Избери архивна папка извън програмата.')
+                program_owned=a['storage']=='program' and root!=Path(archive_model.PROGRAM_ARCHIVES).resolve() and root.is_relative_to(Path(archive_model.PROGRAM_ARCHIVES).resolve())
+                if not program_owned and (root.is_relative_to(ROOT) or ROOT.is_relative_to(root) or root==Path(root.anchor)):raise ValueError('Избери архивна папка извън програмата.')
+                data=self.store.folder.resolve()
+                if root.is_relative_to(data) or data.is_relative_to(root):raise ValueError('Архивът не може да е в папката с базата данни.')
                 if any(root.is_relative_to(r) or r.is_relative_to(root) for r in roots):raise ValueError('Архивите трябва да са в отделни папки, които не са вложени една в друга.')
                 roots.append(root)
                 marker=read_json(archive_marker(root,'archive'),{})
                 a['identity']=marker.get('id') or a.get('identity') or uuid.uuid4().hex
                 markers.append((archive_marker(root,'archive'),dict(id=a['identity'],version=1)))
                 a['path']=str(root)
-        if not {'frames','stacks','photos'}.issubset(ids):raise ValueError('Трите основни архива трябва да останат в настройките.')
         ids=set()
         for program in programs:
             if not program.get('id'):program['id']=uuid.uuid4().hex

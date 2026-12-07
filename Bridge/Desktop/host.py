@@ -205,6 +205,9 @@ def run():
                 if not activate(window_title(ROOT)):open_browser(prior['url'])
                 release(instance);signal_ready(ROOT);return
         except (OSError,ValueError):pass
+    # Only this single running instance may move the database folder, once, before any Store exists.
+    from Backend.Foundation import datalocation
+    datalocation.apply_pending()
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler);server.daemon_threads=True
     server.service=Service(desktop_actions={'show':lambda:open_browser(server.url),'quit':server.shutdown});server.key=secrets.token_urlsafe(32);server.prefix='/s/'+server.key+'/'
     server.url=f'http://127.0.0.1:{server.server_port}'+server.prefix;server.last_seen=time.monotonic()

@@ -137,8 +137,11 @@ def within(root:Path,relative:str,existing=True):
     return path
 
 class Store:
-    def __init__(self,folder=CACHE):
-        self.folder=Path(folder);self.folder.mkdir(parents=True,exist_ok=True)
+    def __init__(self,folder=None):
+        from Backend.Foundation import datalocation
+        # Read-only lookup: constructing a Store never moves data (the host applies a pending move once at start).
+        # current_folder raises instead of returning a missing non-default folder, so mkdir only creates the default.
+        self.folder=Path(folder) if folder else datalocation.current_folder();self.folder.mkdir(parents=True,exist_ok=True)
         self.path=self.folder/'catalog.sqlite3';self.local=threading.local();self.write_lock=threading.RLock()
         with self.db() as db:db.executescript(SCHEMA)
         with self.write_lock,self.db() as db:migrate(db)
@@ -160,12 +163,14 @@ class Settings:
              programs=[],aliases={},preferences=dict(themeId='builtin.night',languageId='en',backgroundMode='theme',backgroundColor='#0c111a',animations=True),
              workers=max(1,min(8,(os.cpu_count() or 2)-1)),memoryMb=1024,cloudPolicy='review',approvedPluginPermissions={}))
         self.value.setdefault('preferences', {}).setdefault('languageId', 'en')
+        from Backend.Archive import archives
+        self.value['archives']=[archives.normalize(a) for a in self.value['archives']]
     def save(self):
         with self.lock:atomic_json(self.path,self.value)
     def archive(self,ident):
         result=next((a for a in self.value['archives'] if a['id']==ident),None)
         if not result:raise ValueError('Непознат архив.')
-        if not result['path']:raise ValueError('Избери папка за този архив от Настройки.')
+        if not result['path'] and result.get('storage')!='reference':raise ValueError('Избери папка за този архив от Настройки.')
         return result
 
 class Events:

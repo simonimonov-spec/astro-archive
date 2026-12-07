@@ -281,8 +281,8 @@ class Quality:
         result=self.results[result_id];saved=Path(result.get('coveragePath',''))
         if not saved.is_file() or saved.parent!=self.store.folder/'Coverage':raise ValueError('Първо създай маска на покритието.')
         row=self.catalog.record(stack_id)
-        if row['archive']!='stacks' or row['meta']['kind']!='stack':raise ValueError('Избери стак от архива на стакове.')
-        stack=self.catalog.path(stack_id);root=self.catalog.root('stacks')
+        if self.catalog.settings.archive(row['archive']).get('type')!='stacks' or row['meta']['kind']!='stack':raise ValueError('Избери стак от архива на стакове.')
+        stack=self.catalog.path(stack_id);root=self.catalog.root(row['archive'])
         target=within(root,(stack.parent/(stack.stem+'.'+result_id[:8]+'.coverage.fits')).relative_to(root).as_posix(),existing=False)
         owned=False
         try:

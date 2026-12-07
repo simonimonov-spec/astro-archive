@@ -9,6 +9,7 @@ from Backend.Archive.structure import schema,destination,render,FIELDS,preset
 from Backend.Archive.browse import BrowseIndex, blank, accumulate
 from Backend.Archive import assets as asset_model
 from Backend.Archive.search import Search
+from Backend.Archive.archives import archive_for
 
 def inspect_file(path):
     try:return dict(meta=metadata(path))
@@ -32,8 +33,13 @@ class Catalog:
     def save_index_status(self,archive,state):
         self.scan_states[archive]=dict(state)
         with self.store.db() as db:db.execute('INSERT OR REPLACE INTO archive_index VALUES(?,?)',(archive,json.dumps(state,ensure_ascii=False)))
+    def copy_root(self,ident):
+        if self.settings.archive(ident).get('storage')=='reference':raise ValueError('Вносът в архив без преместване идва в следващ етап.')
+        return self.root(ident)
     def root(self,ident):
-        a=self.settings.archive(ident);root=Path(a['path'])
+        a=self.settings.archive(ident)
+        if not a.get('path'):raise ValueError('Архивът няма папка.')
+        root=Path(a['path'])
         if not root.is_dir():
             # First try the same path on changed drive letters, using identity.
             identity=a.get('identity')
@@ -330,7 +336,7 @@ class Catalog:
             try:
                 if source.suffix.lower() not in IMAGES or source.is_symlink():raise ValueError('Неподдържан файл.')
                 m=metadata(source);fingerprint=digest(source)
-                archive=forced_archive or ('stacks' if m['kind']=='stack' else 'photos' if m['kind']=='photo' else 'frames')
+                archive=forced_archive or archive_for(self.settings.value['archives'],m['kind'])
                 if self.shared_sources and (sources.get(archive) or self.shared_sources.get(archive)):
                     remote_ids,duplicate=self.shared_sources.import_file(archive,source,fingerprint,context,sources.get(archive))
                     imported.extend(remote_ids)
@@ -338,7 +344,7 @@ class Catalog:
                     verified_sources[str(source)]=fingerprint
                     if duplicate:duplicates.append(str(source))
                     continue
-                root=self.root(archive)
+                root=self.copy_root(archive)
                 with self.operation_lock:
                     if self.duplicate(archive,source,fingerprint):duplicates.append(str(source));continue
                     for key in ('object','telescope','night'):
@@ -401,13 +407,13 @@ class Catalog:
         ``items`` holds (path, hints) pairs; hints give object/night/telescope from the
         source layout. Copies are verified by SHA-256 and never replace existing files.
         """
-        imported=[];duplicates=[];errors=[];archive=forced_archive or 'frames'
+        imported=[];duplicates=[];errors=[]
         for index,(source,hints) in enumerate(items,1):
             if cancel.is_set():raise InterruptedError()
             source=Path(source)
             try:
                 if not asset_model.is_asset(source) or source.is_symlink():raise ValueError('Неподдържан файл.')
-                root=self.root(archive);meta=asset_model.inspect(source,hints);fingerprint=digest(source)
+                archive=forced_archive or archive_for(self.settings.value['archives'],'frame');root=self.copy_root(archive);meta=asset_model.inspect(source,hints);fingerprint=digest(source)
                 with self.operation_lock:
                     with self.store.db() as db:
                         if db.execute('SELECT 1 FROM assets WHERE archive=? AND deleted=0 AND fingerprint=?',(archive,fingerprint)).fetchone():duplicates.append(str(source));continue
@@ -612,7 +618,7 @@ class Catalog:
             exposureSeconds=t['exposure'] if not t['files'] or t['exposureUnknown']<t['files'] else None,unknownExposure=t['exposureUnknown'],minimumFrames=bool(t['framesUnknown']),minimumExposure=bool(t['exposureUnknown']),knownExposureFrames=t['knownExposureFrames'],partial=state['building'] or not state.get('complete',False),building=state['building'],stale=state['stale'],kind=self.settings.archive(archive).get('type',archive),created=t['created'],fromIndex=True,savedUtc=state.get('savedUtc'),problem=state.get('problem'),totalFiles=state.get('totalFiles',t['files']),scannedFiles=state.get('scannedFiles',0),metadataIncomplete=t['metadataIncomplete'],cacheFile=str(self.store.path))
     def filtered(self,filters,offset=0,search='',sort=None):
         # Matching and ordering run as indexed SQL; RAM rows only feed the statistics.
-        archive=filters.get('archive','frames');by_rel={r['relative']:r for r in self.browse.get(archive)['rows']};matches=[];total=blank();sort=sort or filters.get('sort')
+        archive=filters.get('archive') or archive_for(self.settings.value['archives'],'frame');by_rel={r['relative']:r for r in self.browse.get(archive)['rows']};matches=[];total=blank();sort=sort or filters.get('sort')
         wanted={k:filters[k] for k in ('telescope','object','night','kind','since','tag','filter','category','nightFrom','nightTo','exposureMin','exposureMax','fields') if filters.get(k) not in (None,'')}
         if search:wanted['text']=search
         for relative in self.search.relatives(dict(wanted,archive=archive),sort):

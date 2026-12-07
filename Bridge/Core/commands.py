@@ -17,6 +17,8 @@ CORE_ROUTES = {
         'ui.save',
         'ui.background.choose',
         'python.settings.get',
+        'data.location.get',
+        'data.location.choose',
         'python.settings.choose',
         'python.settings.save',
         'python.settings.import',
