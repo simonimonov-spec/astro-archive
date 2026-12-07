@@ -10,6 +10,7 @@ from Backend.Archive.browse import BrowseIndex, blank, accumulate
 from Backend.Archive import assets as asset_model
 from Backend.Archive.search import Search
 from Backend.Archive.archives import archive_for
+from Backend.Archive import formats
 
 def inspect_file(path):
     try:return dict(meta=metadata(path))
@@ -327,6 +328,16 @@ class Catalog:
             db.executemany('INSERT OR REPLACE INTO prefixes VALUES(?,?,?,?)',prefixes)
             db.executemany('UPDATE files SET fingerprint=? WHERE id=?',hashes)
         return duplicate
+    @staticmethod
+    def accepts_file(archive,path):
+        """Shared and plugin archives keep their own rules; the others take only their chosen formats."""
+        ident=str(archive.get('id') or '')
+        if archive.get('sharedSource') or archive.get('ownerPlugin') or ident.startswith(('shared-','plugin-')):return True
+        return formats.accepts(archive,path)
+    def check_format(self,archive,path):
+        if self.shared_sources and self.shared_sources.get(archive):return
+        row=next((r for r in self.settings.value['archives'] if r.get('id')==archive),None) or {'id':archive}
+        if not self.accepts_file(row,path):raise ValueError('Архивът не приема този формат.')
     def import_files(self,paths,cancel,progress,forced_archive=None,context=None,tags=None):
         from Backend.Archive import tags as tag_model
         imported=[];duplicates=[];errors=[];context=context or {};tags={str(Path(k)):v for k,v in (tags or {}).items()};touched=set();shared_touched=set();verified_sources={}
@@ -337,6 +348,7 @@ class Catalog:
                 if source.suffix.lower() not in IMAGES or source.is_symlink():raise ValueError('Неподдържан файл.')
                 m=metadata(source);fingerprint=digest(source)
                 archive=forced_archive or archive_for(self.settings.value['archives'],m['kind'])
+                self.check_format(archive,source)
                 if self.shared_sources and (sources.get(archive) or self.shared_sources.get(archive)):
                     remote_ids,duplicate=self.shared_sources.import_file(archive,source,fingerprint,context,sources.get(archive))
                     imported.extend(remote_ids)
@@ -413,7 +425,7 @@ class Catalog:
             source=Path(source)
             try:
                 if not asset_model.is_asset(source) or source.is_symlink():raise ValueError('Неподдържан файл.')
-                archive=forced_archive or archive_for(self.settings.value['archives'],'frame');root=self.copy_root(archive);meta=asset_model.inspect(source,hints);fingerprint=digest(source)
+                archive=forced_archive or archive_for(self.settings.value['archives'],'frame');self.check_format(archive,source);root=self.copy_root(archive);meta=asset_model.inspect(source,hints);fingerprint=digest(source)
                 with self.operation_lock:
                     with self.store.db() as db:
                         if db.execute('SELECT 1 FROM assets WHERE archive=? AND deleted=0 AND fingerprint=?',(archive,fingerprint)).fetchone():duplicates.append(str(source));continue

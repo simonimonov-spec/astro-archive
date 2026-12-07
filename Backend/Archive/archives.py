@@ -16,6 +16,11 @@ def normalize(archive:dict)->dict:
     archive.setdefault('type',ident if ident in TYPES else 'frames')
     archive.setdefault('storage','folder')
     archive.setdefault('importDefault','copy')
+    foreign=archive.get('sharedSource') or archive.get('ownerPlugin') or str(ident or '').startswith(('shared-','plugin-'))
+    if 'accepts' not in archive and archive.get('template') and not foreign:
+        from Backend.Archive import templates
+        built=templates.TEMPLATES.get(archive['template'])
+        archive['accepts']=list(built['accepts']) if built else None
     archive.setdefault('accepts',None)
     return archive
 

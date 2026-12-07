@@ -22,7 +22,9 @@ CATEGORIES = {
     'data': (('.csv', '.tsv', '.txt', '.json', '.xml', '.aavso'), 'Данни и фотометрия'),
     'chart': (('.svg', '.webp', '.gif'), 'Графики'),
     'document': (('.pdf', '.md', '.docx', '.odt', '.html'), 'Документи'),
-    'log': (('.log', '.ssf', '.seq'), 'Логове и скриптове'),
+    'log': (('.log', '.ssf', '.seq', '.xpsm'), 'Логове и скриптове'),
+    'processed': (('.psd',), 'Обработени файлове'),
+    'solve': (('.wcs', '.apm', '.ini'), 'Решения на полето'),
 }
 SUFFIXES = {suffix: category for category, (suffixes, _) in CATEGORIES.items() for suffix in suffixes}
 ASSET_CATEGORIES = tuple(k for k in CATEGORIES if k not in ('frame', 'photo'))
@@ -35,7 +37,7 @@ def category(path) -> str | None:
     """Category of a supported file, or None when the archive ignores it."""
     path = Path(path)
     name = path.name.lower()
-    if name.endswith('.coverage.fits') or name.endswith('.astroarchive.json') or name.startswith('.'):
+    if name.endswith('.coverage.fits') or name.endswith('.astroarchive.json') or name.startswith('.') or name == 'desktop.ini':
         return None
     suffix = path.suffix.lower()
     if suffix in IMAGES:

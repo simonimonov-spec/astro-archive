@@ -8,6 +8,7 @@ from Backend.Archive import archives as archive_model
 from Backend.Archive.catalog import Catalog
 from Backend.Archive.editing import ArchiveEditor
 from Backend.Archive.structure import schema,validate,FIELDS
+from Backend.Archive import formats, templates
 from Backend.Analysis.quality import Quality
 from Backend.Analysis.timeseries import TimeSeries
 from Backend.Imaging.viewer import Viewer
@@ -77,6 +78,10 @@ class Service:
             'archive.shared.bind':lambda p:self.shared_sources.bind(p['archiveId'],p['sourceId']),
             'archive.structure.sample':lambda p:self.archive_editor.sample(p['archiveId']),
             'archive.structure.preview':lambda p:self.structure_preview(p),
+            'archive.templates.list':lambda p:templates.list_templates(self.settings),
+            'archive.templates.save':lambda p:templates.save_user_template(self.settings,p.get('name'),p.get('archive')),
+            'archive.templates.delete':lambda p:templates.delete_user_template(self.settings,p.get('id')),
+            'archive.structure.support':lambda p:{f:[dict(id=g,label=formats.GROUPS[g]['label']) for g in ids] for f,ids in formats.unsupported(p.get('accepts'),p.get('fields') or []).items()},
             'archive.metadata.describe':lambda p:self.archive_editor.describe(p['archiveId'],p.get('relativePath','')),
             'archive.metadata.preview':lambda p:self.archive_editor.preview(p['archiveId'],p.get('relativePath',''),p.get('values'),p.get('restructure',False)),
             'archive.metadata.commit':lambda p:self.commit_archive_edit(p),
@@ -755,6 +760,10 @@ class Service:
             if not isinstance(a.get('id'),str) or a['id'] in ids:raise ValueError('Повторен или невалиден архив.')
             ids.add(a['id'])
             archive_model.validate_storage(archive_model.normalize(a))
+            allowed=a.get('accepts')
+            if allowed is not None and (not isinstance(allowed,list) or any(not isinstance(g,str) or g not in formats.GROUPS for g in allowed)):raise ValueError('Непозната група формати.')
+            if allowed==[]:raise ValueError('Избери поне един формат.')
+            if 'template' in a and not (isinstance(a['template'],str) and (a['template'] in templates.TEMPLATES or a['template'].startswith('user-'))):raise ValueError('Непознат шаблон.')
             if a['type'] not in archive_model.TYPES:raise ValueError('Избери готов тип на архива.')
             a['structure']=validate(a.get('structure'),a['type'])
             previous=next((old for old in self.settings.value['archives'] if old['id']==a['id']),None)

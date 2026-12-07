@@ -104,6 +104,20 @@ class CustomArchiveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             service.save_settings(dict(archives=[dict(id='u3', name='X', storage='cloud')]))
 
+    def test_save_settings_validates_accepts_and_template(self):
+        service = self.service()
+        for extra in (dict(accepts=[]), dict(accepts='fits'), dict(accepts=['nope']), dict(accepts=[5]),
+                      dict(template='nope'), dict(template=5)):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                service.save_settings(dict(archives=[dict(id='u9', name='X', storage='program', **extra)]))
+        result = service.save_settings(dict(archives=[dict(id='u9', name='X', storage='program', accepts=['fits', 'xisf'], template='planetary')]))
+        self.assertEqual(result['archives'][0]['accepts'], ['fits', 'xisf'])
+        result = service.save_settings(dict(archives=[dict(id='u9', name='X', storage='program', accepts=None, template='user-ab12')]))
+        self.assertIsNone(result['archives'][0]['accepts'])
+        with self.assertRaises(ValueError) as caught:
+            service.save_settings(dict(archives=[dict(id='u9', name='X', storage='program', accepts=[])]))
+        self.assertIn('поне един формат', str(caught.exception))
+
     def test_hostile_program_names_are_rejected(self):
         for name in (r'x\..\..\evil', r'..\..', r'\evil', '..', '.', '../evil'):
             with self.subTest(name=name):
@@ -249,6 +263,90 @@ class ImportRoutingTests(unittest.TestCase):
         result = self.run_assets(catalog)
         self.assertEqual(len(result['errors']), 1)
         self.assertIn('Няма архив', result['errors'][0]['problem'])
+
+    def png(self):
+        from PIL import Image
+        source = self.tmp / 'src' / 'm31.png'
+        source.parent.mkdir(exist_ok=True)
+        Image.new('L', (4, 4)).save(source)
+        return str(source)
+
+    def accepting(self, accepts, type_='photos'):
+        folder = self.tmp / 'u'
+        folder.mkdir(exist_ok=True)
+        return self.catalog([archives.normalize(dict(id='u1', name='U', type=type_, path=str(folder), accepts=accepts))])
+
+    def count(self, table):
+        with self.store.db() as db:
+            return db.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
+
+    def test_import_rejects_unaccepted_format(self):
+        catalog = self.accepting(['fits'])
+        result = self.run_import(catalog, self.png(), forced_archive='u1')
+        self.assertEqual(len(result['errors']), 1)
+        self.assertIn('не приема', result['errors'][0]['problem'])
+        self.assertEqual(self.count('files'), 0)
+
+    def test_import_rejection_does_not_stop_the_batch(self):
+        import threading
+        from tests.test_archive_database import write_fits
+        catalog = self.accepting(['fits'], 'frames')
+        result = catalog.import_files([self.png(), write_fits(self.tmp / 'src' / 'a.fits')], threading.Event(), lambda *a: None, forced_archive='u1')
+        self.assertEqual(len(result['errors']), 1)
+        self.assertEqual(self.count('files'), 1)
+
+    def test_import_accepts_none_takes_all(self):
+        catalog = self.accepting(None)
+        result = self.run_import(catalog, self.png())
+        self.assertEqual(result['errors'], [])
+        self.assertEqual(self.count('files'), 1)
+
+    def test_assets_respect_accepts(self):
+        import threading
+        source = self.tmp / 'src' / 'p.csv'
+        source.parent.mkdir(exist_ok=True)
+        source.write_text('a,b' + chr(10) + '1,2' + chr(10))
+        run = lambda catalog: catalog.import_assets([(source, {})], threading.Event(), lambda *a: None)
+        result = run(self.accepting(['fits'], 'frames'))
+        self.assertEqual(len(result['errors']), 1)
+        self.assertIn('не приема', result['errors'][0]['problem'])
+        self.assertEqual(self.count('assets'), 0)
+        result = run(self.accepting(['fits', 'photometry'], 'frames'))
+        self.assertEqual(result['errors'], [])
+        self.assertEqual(self.count('assets'), 1)
+
+    def test_shared_only_in_shared_sources_is_not_refused(self):
+        import threading
+        catalog = self.accepting(['fits'])
+        catalog.shared_sources = mock.Mock()
+        catalog.shared_sources.get.return_value = {'a': 1}
+        catalog.shared_sources.import_file.return_value = (['r1'], False)
+        result = catalog.import_files([self.png()], threading.Event(), lambda *a: None, forced_archive='remote')
+        self.assertEqual(result['errors'], [])
+        catalog.shared_sources.import_file.assert_called_once()
+
+    def test_plugin_archive_with_restricted_accepts_is_not_refused(self):
+        folder = self.tmp / 'pl'
+        folder.mkdir()
+        catalog = self.catalog([archives.normalize(dict(id='plugin-p', name='P', type='photos', path=str(folder), ownerPlugin='p', accepts=['fits']))])
+        result = self.run_import(catalog, self.png(), forced_archive='plugin-p')
+        self.assertEqual(result['errors'], [])
+        self.assertEqual(self.count('files'), 1)
+
+    def test_unknown_archive_keeps_later_error(self):
+        catalog = self.accepting(['fits'])
+        result = self.run_import(catalog, self.png(), forced_archive='nope')
+        self.assertEqual(len(result['errors']), 1)
+        self.assertNotIn('не приема', result['errors'][0]['problem'])
+
+    def test_shared_and_plugin_archives_skip_accepts_check(self):
+        from Backend.Archive.catalog import Catalog
+        for archive, expected in ((dict(id='shared-x', accepts=['fits']), True), (dict(id='plugin-p', accepts=['fits']), True),
+                                  (dict(id='p', ownerPlugin='p', accepts=['fits']), True),
+                                  (dict(id='s', sharedSource={'a': 1}, accepts=['fits']), True),
+                                  (dict(id='u', accepts=['fits']), False)):
+            with self.subTest(archive=archive['id']):
+                self.assertEqual(Catalog.accepts_file(archive, 'a.png'), expected)
 
 
 if __name__ == '__main__':

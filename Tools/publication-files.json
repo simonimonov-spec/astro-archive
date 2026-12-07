@@ -655,6 +655,14 @@
         "destination": "Backend/Archive/assets.py"
       },
       {
+        "source": "Backend/Archive/formats.py",
+        "destination": "Backend/Archive/formats.py"
+      },
+      {
+        "source": "Backend/Archive/templates.py",
+        "destination": "Backend/Archive/templates.py"
+      },
+      {
         "source": "Backend/Archive/profiles.py",
         "destination": "Backend/Archive/profiles.py"
       },
@@ -693,6 +701,18 @@
       {
         "source": "tests/test_archive_database.py",
         "destination": "tests/test_archive_database.py"
+      },
+      {
+        "source": "tests/test_formats.py",
+        "destination": "tests/test_formats.py"
+      },
+      {
+        "source": "tests/test_templates.py",
+        "destination": "tests/test_templates.py"
+      },
+      {
+        "source": "tests/test_structure_fields.py",
+        "destination": "tests/test_structure_fields.py"
       },
       {
         "source": "docs/ARCHIVE-DATABASE.md",
