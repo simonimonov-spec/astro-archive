@@ -78,6 +78,7 @@ class Service:
             'archive.shared.bind':lambda p:self.shared_sources.bind(p['archiveId'],p['sourceId']),
             'archive.structure.sample':lambda p:self.archive_editor.sample(p['archiveId']),
             'archive.structure.preview':lambda p:self.structure_preview(p),
+            'archive.remove':lambda p:self.remove_archive(p),
             'archive.templates.list':lambda p:templates.list_templates(self.settings),
             'archive.templates.save':lambda p:templates.save_user_template(self.settings,p.get('name'),p.get('archive')),
             'archive.templates.delete':lambda p:templates.delete_user_template(self.settings,p.get('id')),
@@ -259,6 +260,26 @@ class Service:
             if target!=archive:result['targetIndex']=self.catalog.scan(target,cancel,progress,wait=True)
             return result
         return self.task('archive','Записване на информацията и подреждане на архива',work,'important')
+    def remove_archive(self,p):
+        """Explicit removal: forgets the archive and its records. Files on disk are never touched."""
+        ident=p.get('archiveId')
+        if not isinstance(ident,str) or not any(a.get('id')==ident for a in self.settings.value['archives']):raise ValueError('Непознат архив.')
+        archive=next(a for a in self.settings.value['archives'] if a['id']==ident)
+        if ident.startswith(('shared-','plugin-')) or archive.get('ownerPlugin') or archive.get('sharedSource'):raise ValueError('Управлява се от плъгина.')
+        if p.get('confirmed') is not True:raise ValueError('Потвърди премахването на архива.')
+        with self.catalog.operation_lock,self.catalog.scan_locks.setdefault(ident,threading.Lock()),self.store.db() as db:
+            ids=[r[0] for t in ('files','assets') for r in db.execute(f'SELECT id FROM {t} WHERE archive=?',(ident,))]
+            for start in range(0,len(ids),500):
+                chunk=ids[start:start+500];marks=','.join('?'*len(chunk))
+                for table,column in (('file_fields','file'),('decisions','file'),('prefixes','file'),('measurements','file')):
+                    db.execute(f'DELETE FROM {table} WHERE {column} IN ({marks})',chunk)
+            removed=db.execute('SELECT (SELECT COUNT(*) FROM files WHERE archive=?)+(SELECT COUNT(*) FROM assets WHERE archive=?)',(ident,ident)).fetchone()[0]
+            db.execute('DELETE FROM files WHERE archive=?',(ident,));db.execute('DELETE FROM assets WHERE archive=?',(ident,))
+            db.execute('DELETE FROM archive_index WHERE archive=?',(ident,));db.execute('DELETE FROM archive_revision WHERE archive=?',(ident,))
+        self.settings.value['archives']=[a for a in self.settings.value['archives'] if a['id']!=ident]
+        self.settings.save();self.catalog.browse.cache.pop(ident,None)
+        self.events.emit('archive.changed');self.events.emit('archive.summary.changed',archiveId=ident)
+        return dict(removed=removed)
     def structure_preview(self,p):
         from Backend.Archive.structure import render
         sample=self.archive_editor.sample(p['archiveId']);layout=validate(p['structure'])
@@ -465,7 +486,8 @@ class Service:
     def _archive_command(self, method, p):
         if method=='archive.list':
             if self.shared_sources.get(p['archiveId']):return self.shared_sources.listing(p['archiveId'],p)
-            self.catalog.root(p['archiveId']);self.ensure_index(p['archiveId'])
+            if not self.catalog.is_reference(p['archiveId']):self.catalog.root(p['archiveId'])
+            self.ensure_index(p['archiveId'])
             return self.catalog.listing(p['archiveId'],p.get('relativePath',''),int(p.get('offset',0)),p.get('search',''))
         if method=='archive.navigation':
             if self.shared_sources.get(p['archiveId']):
@@ -536,7 +558,7 @@ class Service:
                 if not isinstance(raw,dict):raise ValueError('Невалидни етикети за внасяне.')
                 entry=previews.take(p['token']);paths=entry['paths']
                 chosen={paths[int(i)]:t for i,t in raw.items() if re.fullmatch(r'\d+',str(i)) and int(i)<len(paths) and t}
-                try:return self.task('archive','Внасяне в архива',lambda c,r:self.catalog.import_files(paths,c,r,forced_archive=entry['archiveId'],tags=chosen),'important')
+                try:return self.task('archive','Внасяне в архива',lambda c,r:self.catalog.import_files(paths,c,r,forced_archive=entry['archiveId'],tags=chosen,mode=p.get('mode')),'important')
                 except Exception:previews.put_back(p['token'],entry);raise
             if method=='archive.import.preview':
                 if p.get('folder'):
@@ -571,11 +593,11 @@ class Service:
                         dirs[:]=[d for d in dirs if not d.startswith('.') and not (Path(parent)/d).is_symlink() and not getattr(Path(parent)/d,'is_junction',lambda:False)()]
                         paths.extend(str(within(folder,(Path(parent)/n).relative_to(folder).as_posix())) for n in files if Path(n).suffix.lower() in IMAGES and not (Path(parent)/n).is_symlink() and not n.endswith('.coverage.fits'))
                         progress(len(paths),max(1,len(paths)),'Откриване на файловете за внасяне')
-                    return self.catalog.import_files(paths,cancel,progress,forced_archive=p.get('archiveId'))
+                    return self.catalog.import_files(paths,cancel,progress,forced_archive=p.get('archiveId'),mode=p.get('mode'))
                 return self.task('archive','Внасяне на папка в архива',import_folder,'important')
             paths=self.dialogs.choose('files',title='Внеси кадри',filetypes=[('Астрономически изображения','*.fit *.fits *.fts *.png *.jpg *.jpeg *.tif *.tiff')])
             if not paths:return dict(cancelled=True)
-            return self.task('archive','Внасяне в архива',lambda c,r:self.catalog.import_files(list(paths),c,r,forced_archive=p.get('archiveId')),'important')
+            return self.task('archive','Внасяне в архива',lambda c,r:self.catalog.import_files(list(paths),c,r,forced_archive=p.get('archiveId'),mode=p.get('mode')),'important')
         if method=='python.archive.query':
             rows=self.catalog.query(p.get('filters',{}),slim=True);return dict(rows=[self.row(r) for r in rows],statistics=self.catalog.totals(rows))
         if method=='python.archive.facets':
@@ -839,6 +861,7 @@ class Service:
             groups = self.shared_sources.folder_groups(archive, source["id"])
             return dict(disk, archiveBytes=groups[""]["bytes"] if groups is not None else None,
                         reading=False, skipped=False, problem=None)
+        if self.catalog.is_reference(archive):return None  # its files may lie on many drives
         try:
             root=self.catalog.root(archive);usage=shutil.disk_usage(root)
             return dict(name=root.anchor,volume=root.anchor,totalBytes=usage.total,freeBytes=usage.free,archiveBytes=self.catalog.browse.group(archive)['bytes'],reading=False,skipped=False,problem=None)

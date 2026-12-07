@@ -67,6 +67,10 @@
         "destination": "Backend/Archive/formulas.py"
       },
       {
+        "source": "Backend/Archive/locate.py",
+        "destination": "Backend/Archive/locate.py"
+      },
+      {
         "source": "Backend/Archive/structure.py",
         "destination": "Backend/Archive/structure.py"
       },
@@ -485,6 +489,18 @@
       {
         "source": "tests/test_plugins.py",
         "destination": "tests/test_plugins.py"
+      },
+      {
+        "source": "tests/test_reference_archives.py",
+        "destination": "tests/test_reference_archives.py"
+      },
+      {
+        "source": "tests/test_import_modes.py",
+        "destination": "tests/test_import_modes.py"
+      },
+      {
+        "source": "tests/test_locate.py",
+        "destination": "tests/test_locate.py"
       },
       {
         "source": "tests/test_publication.py",

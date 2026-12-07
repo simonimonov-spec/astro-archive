@@ -209,8 +209,10 @@ class ImportRoutingTests(unittest.TestCase):
         from tests.test_archive_database import write_fits
         catalog = self.catalog([archives.normalize(dict(id='r1', name='R', type='frames', storage='reference', path=''))])
         source = write_fits(self.tmp / 'src' / 'a.fits')
-        # A reference archive is never chosen automatically in Stage 1; forcing it is refused.
-        for kw, text in (({}, 'Няма архив'), (dict(forced_archive='r1'), 'следващ етап')):
+        # A reference archive is never chosen automatically; forced imports are covered in test_reference_archives.
+        with self.assertRaises(ValueError):
+            catalog.copy_root('r1')
+        for kw, text in (({}, 'Няма архив'),):
             before = set(Path.cwd().iterdir())
             result = self.run_import(catalog, source, **kw)
             self.assertEqual(len(result['errors']), 1)
@@ -242,7 +244,7 @@ class ImportRoutingTests(unittest.TestCase):
 
     def test_assets_into_reference_archive_are_refused(self):
         catalog = self.catalog([archives.normalize(dict(id='r1', name='R', type='frames', storage='reference', path=''))])
-        for kw, text in (({}, 'Няма архив'), (dict(forced_archive='r1'), 'следващ етап')):
+        for kw, text in (({}, 'Няма архив'),):
             before = set(Path.cwd().iterdir())
             result = self.run_assets(catalog, **kw)
             self.assertEqual(len(result['errors']), 1)

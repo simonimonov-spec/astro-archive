@@ -102,6 +102,39 @@ def route_to_prefix(settings, archive, meta, name, prefix, neighbors):
         raise ValueError(f'Папка „{folder}“ не определя еднозначно нужните метаданни за „{name}“.')
     return result
 
+
+MATERIALS='Материали'
+
+def reference_assets(db,archive,targets):
+    """New virtual paths of a reference archive's materials after its images get
+    ``targets`` (id -> new relative): each material follows the images of its folder
+    to <new image folder>/Материали/<name>, so no orphan folder is left behind.
+    A folder whose images split goes with most of them. Returns asset id -> relative."""
+    from collections import Counter
+    from pathlib import PurePosixPath
+    follow={}
+    for ident,relative in db.execute('SELECT id,relative FROM files WHERE archive=? AND deleted=0',(archive,)):
+        old=PurePosixPath(relative).parent.as_posix();new=PurePosixPath(targets.get(ident,relative)).parent.as_posix()
+        follow.setdefault(old,Counter())[new]+=1
+    rows=[(ident,relative,deleted) for ident,relative,deleted in db.execute('SELECT id,relative,deleted FROM assets WHERE archive=?',(archive,))]
+    planned={}
+    for ident,relative,deleted in rows:
+        if deleted:continue
+        path=PurePosixPath(relative);inside=path.parent.name==MATERIALS
+        folder=(path.parent.parent if inside else path.parent).as_posix()
+        if folder not in follow:continue
+        new=PurePosixPath(follow[folder].most_common(1)[0][0])
+        if new.as_posix()==folder:continue
+        planned[ident]=((new/MATERIALS/path.name) if inside else (new/path.name))
+    taken={relative.casefold() for ident,relative,deleted in rows if ident not in planned}
+    moved={}
+    for ident,target in planned.items():
+        candidate=target;number=0
+        while candidate.as_posix().casefold() in taken:
+            number+=1;candidate=target.with_name(f'{target.stem} ({number}){target.suffix}')
+        taken.add(candidate.as_posix().casefold());moved[ident]=candidate.as_posix()
+    return moved
+
 class ArchiveEditor:
     def __init__(self,catalog):self.catalog=catalog;self.plans={}
     def local_path(self,archive,relative):
@@ -252,9 +285,11 @@ class ArchiveEditor:
         fields.extend(dict(key=k,title='FITS · '+k,value=v) for k,v in meta.get('headers',{}).items() if k not in FIELDS)
         return dict(structure=layout,presets={k:preset(k) for k in ('frames','stacks','photos')},fields=fields,sampleName=Path(rows[0]['relative']).name if rows else 'example.fit',sample=meta,hasSample=bool(rows))
     def preview(self,archive,relative='',values=None,restructure=False):
-        updates=changes(values or {});rows=self.catalog.query(dict(archive=archive,relative=relative));root=self.catalog.root(archive)
+        updates=changes(values or {});rows=self.catalog.query(dict(archive=archive,relative=relative))
+        reference=self.catalog.is_reference(archive);root=Path('') if reference else self.catalog.root(archive)
         if not rows:raise ValueError('В избраната група няма индексирани изображения.')
         if not updates and not restructure:raise ValueError('Избери поне едно поле за промяна.')
+        if reference:return self.preview_reference(archive,rows,updates)
         planned=[];targets=set();old_paths={r['relative'].casefold() for r in rows};merges=set()
         for row in rows:
             meta=amended(row['meta'],updates)
@@ -268,11 +303,36 @@ class ArchiveEditor:
             if rel.casefold() in targets or target.exists() and rel.casefold() not in old_paths:raise FileExistsError('Името се повтаря: '+rel)
             targets.add(rel.casefold());planned.append(dict(row=row,target=rel,meta=meta))
         return self.register_plan(archive,archive,root,root,planned,updates,merges)
+    def preview_reference(self,archive,rows,updates):
+        """Re-sorting a reference archive only plans new virtual paths; the files stay where they are."""
+        if updates:raise ValueError('Файловете на архив с препратки не се променят. Може само да се пренареди.')
+        with self.catalog.store.db() as db:taken={r[0].casefold() for r in db.execute('SELECT relative FROM files WHERE archive=?',(archive,))}
+        old_paths={r['relative'].casefold() for r in rows};targets=set();planned=[]
+        for row in rows:
+            rel=destination(self.catalog.settings,archive,row['meta'],Path(row['relative']).name).as_posix()
+            if (rel.casefold() in taken and rel.casefold() not in old_paths) or rel.casefold() in targets:
+                path=Path(rel);rel=path.with_name(path.stem+'-'+row['id'][:8]+path.suffix).as_posix()
+            targets.add(rel.casefold());planned.append(dict(row=row,target=rel,meta=row['meta']))
+        if all(item['target']==item['row']['relative'] for item in planned):raise ValueError('Изображенията вече са на това място с тези имена.')
+        return self.register_plan(archive,archive,Path(''),Path(''),planned,{},set())
+    def commit_reference(self,plan,archive,cancel,progress):
+        """Only the database changes: every file keeps its real place on disk."""
+        if schema(self.catalog.settings,archive)!=plan['structures'][archive]:raise ValueError('Архивът или структурата са променени; направи нов преглед.')
+        with acquire(self.catalog.operation_lock,cancel,progress),acquire(self.catalog.scan_locks.setdefault(archive,threading.Lock()),cancel,progress),self.catalog.store.db() as db:
+            moved=reference_assets(db,archive,{item['row']['id']:item['target'] for item in plan['files']})
+            for item in plan['files']:db.execute('UPDATE files SET relative=? WHERE id=?',('.astroarchive-staged/'+item['row']['id'],item['row']['id']))
+            for ident in moved:db.execute('UPDATE assets SET relative=? WHERE id=?',('.astroarchive-staged/'+ident,ident))
+            for item in plan['files']:db.execute('UPDATE files SET relative=? WHERE id=?',(item['target'],item['row']['id']))
+            for ident,target in moved.items():db.execute('UPDATE assets SET relative=? WHERE id=?',(target,ident))
+        self.catalog.browse.cache.pop(archive,None)
+        self.catalog.events.emit('archive.changed');self.catalog.events.emit('archive.summary.changed',archiveId=archive)
+        return dict(updated=len(plan['files']),materials=len(moved))
     def commit(self,token,cancel,progress,confirmed=False):
         if not confirmed:raise ValueError('Потвърди предварителния преглед.')
         plan=self.plans.pop(token,None)
         if not plan or time.time()-plan['created']>900:raise ValueError('Прегледът е изтекъл; направи нов.')
         archive,target_archive=plan['archive'],plan['targetArchive']
+        if self.catalog.is_reference(archive):return self.commit_reference(plan,archive,cancel,progress)
         root,target_root=self.catalog.root(archive),self.catalog.root(target_archive)
         batch=within(root,'.astroarchive-edits/'+token,existing=False)
         with acquire(self.catalog.operation_lock,cancel,progress),contextlib.ExitStack() as locks:

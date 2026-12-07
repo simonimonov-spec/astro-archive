@@ -130,7 +130,7 @@ def clean_group(catalog, item, wanted, failed, report, cancel, step):
             for index, f in enumerate(inside, 1):
                 step(index, len(inside), 'Проверка на копията преди почистване')
                 try:
-                    if not catalog.archived(digest(Path(f['path']))):
+                    if not catalog.archived(digest(Path(f['path'])), outside=root, owned=True):
                         problem = 'няма проверено копие на ' + f['relative']
                         break
                 except OSError as error:
