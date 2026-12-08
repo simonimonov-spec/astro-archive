@@ -45,7 +45,7 @@
     const details=node('details',null,'archive-schema-options'),summary=node('summary',t('archive.structure')),body=node('div');details.append(summary,body);card.append(details);
     async function load(){status.textContent=t('archive.indexLoading');sample=await call('archive.structure.sample',{archiveId:archive.id}).catch(()=>null);
       if(!sample){sample=await call('archive.structure.sample',{archiveId:'frames'});sample.sample={};sample.hasSample=false;sample.fields=sample.fields.filter(f=>Object.hasOwn(titleKeys,f.key)||['filename','basename','extension'].includes(f.key)).map(f=>({...f,value:null}));sample.structure=sample.presets[archive.type||'frames'];}
-      archive.structure ||= clone(sample.structure);archive.type=kind;sample.fields=sample.fields.filter(f=>!Object.hasOwn(titleKeys,f.key)||common.includes(f.key)||scoped[kind].includes(f.key));draw();status.textContent=sample.hasSample?t('archive.indexSample',{name:sample.sampleName}):t('archive.noSample');
+      archive.structure ||= clone(sample.structure);if(archive.type!=null&&archive.type!==kind)archive.type=kind;sample.fields=sample.fields.filter(f=>!Object.hasOwn(titleKeys,f.key)||common.includes(f.key)||scoped[kind].includes(f.key));draw();status.textContent=sample.hasSample?t('archive.indexSample',{name:sample.sampleName}):t('archive.noSample');
     }
     details.addEventListener('toggle',()=>{if(details.open&&!sample)load().catch(e=>status.textContent=e.message);});
     function draw(){body.replaceChildren();const layout=archive.structure;fileFormula.e.disabled=false;fileFormula.e.value=layout.fileFormula;body.append(node('p',t('archive.customStructure',{archive:t('archive.'+kind)}),'schema-info'),button(t('archive.restoreStructure'),()=>{archive.structure=clone(sample.presets[kind]);changed();draw();}));
@@ -69,7 +69,7 @@
     return U.modal(title,(body,dialog)=>{
       body.append(node('p',data.backup?t('archive.moveSummary',{files:format(data.count),moves:format(data.moves)}):t('archive.moveEmpty'),'schema-preview'));
       if(data.merges.length)body.append(node('p',t('archive.mergeWith',{names:data.merges.join(', ')}),'schema-merge'));
-      if(data.backup)body.append(node('p',t('archive.originalBackup'),'function-note'));
+      if(data.backup&&!data.copy)body.append(node('p',t('archive.originalBackup'),'function-note'));
       if(data.examples.length<data.count)body.append(node('p',t('archive.showingExamples',{count:format(data.examples.length)}),'function-note'));
       const rows=node('div');
       body.append(rows);

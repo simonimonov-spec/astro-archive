@@ -34,10 +34,14 @@
     const id = String(++requestNumber);
     const stoppingForPluginUpdate = method === 'ui.plugins.update' && params.cancelWork === true;
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
+      // Beta 1.3 UI: while a Windows dialog waits for the user, the deadline waits too.
+      const expire = () => {
+        const entry = pending.get(id);
+        if (entry && window.AstroArchiveDialogs?.waiting) { entry.timeout = setTimeout(expire, 5000); return; }
         pending.delete(id);
         reject(new Error(t("error.timeout")));
-      }, stoppingForPluginUpdate || ['plugin.call','archive.summary','archive.summary.refresh','archive.audit','image.open','function.image','viewer.render','viewer.neighbor','viewer.compare'].includes(method) ? 86_400_000 : /^(analysis\.(run|stack\.run|noise|photometry|coverage)|preparation\.(start|finish|auto|add|cancel)|analysis\.(trash\.|toqueue|redo))/.test(method) ? 86_400_000 : 60_000);
+      };
+      const timeout = setTimeout(expire, stoppingForPluginUpdate || ['plugin.call','archive.summary','archive.summary.refresh','archive.audit','image.open','function.image','viewer.render','viewer.neighbor','viewer.compare'].includes(method) ? 86_400_000 : /^(analysis\.(run|stack\.run|noise|photometry|coverage)|preparation\.(start|finish|auto|add|cancel)|analysis\.(trash\.|toqueue|redo))/.test(method) ? 86_400_000 : 60_000);
       pending.set(id, { resolve, reject, timeout });
       try { webview.postMessage({ version: 1, id, method, params }); }
       catch (error) { clearTimeout(timeout); pending.delete(id); reject(error); }
@@ -153,6 +157,7 @@
     window.AstroArchiveMonitoring.translate();
     window.AstroArchiveViewer.languageChanged();
     window.AstroArchiveExtensions.translate();
+    window.AstroArchiveCustomization?.languageChanged?.(); // Beta 1.3 UI: rows of Settings → Архиви
     archiveNavigation?.translate(); drawBreadcrumbs();
     if (!state.entered && state.folder) { loadFolder(); return; }
     if (state.folder) drawFiles(state.folder);
@@ -258,6 +263,7 @@ const chip=element('span','archive-filter-chip'),copy=element('span','');chip.ap
     const headings = document.querySelector('#page-archive .content-panel thead tr');
     const sorting = window.AstroArchiveArchiveSort, redraw = () => drawFiles(folder);
     headings.replaceChildren(...columns.map(c=>sorting.heading(c,window.AstroArchiveArchiveRows.columnTitle(c,folder.entries,folder),redraw)),element('th','',''));
+    window.AstroArchiveSelection.reset(folder.archiveId, state.entered ? state.path : ''); // Beta 1.3 UI: Explorer-like selection
     for (const entry of sorting.apply(folder.entries, columns, folder)) {
       const row = element("tr");
       row.tabIndex = 0;
@@ -291,6 +297,7 @@ const chip=element('span','archive-filter-chip'),copy=element('span','');chip.ap
         if(entry.details?.kind==='stack'&&entry.id){const source=element('button','row-action',t('archive.sourceNights'));source.type='button';source.onclick=event=>{event.stopPropagation();window.AstroArchiveArchiveSchema.sourceNights(entry.id).catch(problem);};actionCell.append(source);}
       }
       row.append(actionCell);
+      window.AstroArchiveSelection.row(row,entry,folder.archiveId);
       attachArchiveMenu(row,entry.archiveId||folder.archiveId,entry);
       window.AstroArchiveRemote?.decorateEntry(actionCell,folder,entry);
       row.addEventListener("dblclick", () => activateEntry(folder.archiveId, entry, name.querySelector(".archive-icon")));
@@ -300,9 +307,11 @@ const chip=element('span','archive-filter-chip'),copy=element('span','');chip.ap
       fragment.append(row);
     }
     $("files").replaceChildren(fragment);
+    window.AstroArchiveSelection.buttons();
     $("empty").hidden = folder.entries.length !== 0;
     document.querySelector('#empty h2').textContent=folder.filtered?t('archive.noResults'):t('folder.emptyTitle');
     $("empty-message").textContent = folder.filtered?t('archive.noFilterMatches'):t(state.search ? "folder.noMatches" : "folder.empty");
+    if (noArchives() && !state.entered && !folder.filtered && !state.search) { $("empty").hidden = $("empty-create-archive").hidden = false; document.querySelector('#empty h2').textContent = t('create.emptyTitle'); $("empty-message").textContent = t('create.emptyMessage'); } // Beta 1.3 UI: home view under the empty slots offers "Създай архив"
     $("folder-counts").textContent = folder.filtered?t('archive.filterCount',{count:number.format(folder.total)}):t("folder.counts", { files: number.format(folder.directFiles), folders: number.format(folder.directFolders) });
     $("page-label").textContent = folder.total ? t("folder.page", { first: number.format(folder.offset + 1), last: number.format(folder.offset + folder.entries.length), total: number.format(folder.total) }) : "";
     $("previous").disabled = folder.offset === 0;
@@ -313,8 +322,11 @@ const chip=element('span','archive-filter-chip'),copy=element('span','');chip.ap
   }
 
   function refreshRows(){const version=state.version;if(webview&&state.folder&&!state.folder.shared)window.AstroArchiveArchiveRows.watch(state.folder,call,()=>version===state.version,()=>drawFiles(state.folder));}
+  // Beta 1.3 UI: with no usable archive (archive-create.js needsFirstArchive) the empty state offers "Създай архив".
+  function noArchives() { return !!webview && !!window.AstroArchiveCreate?.needsFirstArchive(state.archives); }
   async function loadFolder(refresh = false) {
     const version = ++state.version;
+    $("empty-create-archive").hidden = !noArchives();
     window.AstroArchiveArchiveRows.stop();
     const selected = state.archives.find(item => item.id === state.archiveId);
     state.locationUnavailable = false;
@@ -407,7 +419,7 @@ const chip=element('span','archive-filter-chip'),copy=element('span','');chip.ap
       if (webview) {
         const data = await call("app.bootstrap");
         if (data.protocol !== 1) throw new Error(t("error.protocol"));
-        state.archives = data.archives;
+        state.archives = data.archives; state.firstArchive = data.firstArchive === true; // Beta 1.3 UI
         window.AstroArchivePreferences.initialize(data.ui);
         activity.update(data.activity);
         if (data.problem) log(data.problem, "warning");
@@ -418,6 +430,7 @@ const chip=element('span','archive-filter-chip'),copy=element('span','');chip.ap
       }
       await loadFolder();
       if(webview)await window.AstroArchiveSession.start();
+      if (webview && state.firstArchive) window.AstroArchiveCreate?.firstRun().catch(problem); // Beta 1.3 UI: first start without a usable archive
     } catch (error) { problem(error); }
   }
 
@@ -453,6 +466,7 @@ const chip=element('span','archive-filter-chip'),copy=element('span','');chip.ap
       window.AstroArchiveCustomization.locationsSaved(result.archives);
     });}catch(error){problem(error);}
   };
+  $("empty-create-archive").onclick = () => window.AstroArchiveCreate.open({}).catch(problem); // Beta 1.3 UI: create archive
   for (const button of document.querySelectorAll("[data-storage-settings]")) { button.disabled = !webview; button.addEventListener("click", openStorage); }
   $("archive-import").disabled = !webview;
   window.AstroArchiveFunctions.connect({ call, log, desktop: !!webview, navigate: showRoute });

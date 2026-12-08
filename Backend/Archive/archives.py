@@ -10,12 +10,18 @@ TYPES=('frames','stacks','photos')
 KINDS=dict(frame='frames',stack='stacks',photo='photos')
 PROGRAM_ARCHIVES=ROOT/'Archives'
 
-def normalize(archive:dict)->dict:
-    """Fill defaults on an archive record. Plugin fields are never touched."""
+def normalize(archive:dict,strict:bool=False)->dict:
+    """Fill defaults on an archive record. Plugin fields are never touched.
+    Loading (``strict`` False) never raises: an invalid template is dropped.
+    Saving (``strict`` True) refuses it."""
     ident=archive.get('id')
     archive.setdefault('type',ident if ident in TYPES else 'frames')
     archive.setdefault('storage','folder')
     archive.setdefault('importDefault','copy')
+    if archive.get('template') in (None,''):archive.pop('template',None)  # no template chosen
+    elif not isinstance(archive['template'],str):
+        if strict:raise ValueError('Непознат шаблон.')
+        archive.pop('template',None)
     foreign=archive.get('sharedSource') or archive.get('ownerPlugin') or str(ident or '').startswith(('shared-','plugin-'))
     if 'accepts' not in archive and archive.get('template') and not foreign:
         from Backend.Archive import templates
@@ -51,6 +57,17 @@ def validate_storage(archive:dict)->dict:
     elif archive['storage']=='reference':
         archive['path']=archive.get('path') or ''
     return archive
+
+def needs_first_archive(archives:list)->bool:
+    """First start: no usable archive yet. Hidden, plugin and shared archives are ignored; the rest
+    must all be empty slots (no path, storage neither 'program' nor 'reference'). The UI mirrors this
+    rule in archive-create.js (needsFirstArchive)."""
+    for a in archives or []:
+        if not isinstance(a,dict):continue
+        ident=str(a.get('id') or '')
+        if a.get('hidden') or a.get('ownerPlugin') or a.get('sharedSource') or ident.startswith(('plugin-','shared-')):continue
+        if a.get('path') or a.get('storage') in ('program','reference'):return False
+    return True
 
 def archive_for(archives:list,kind:str)->str:
     """Default archive for a kind. Plugin, shared and (Stage 1) reference archives are never chosen

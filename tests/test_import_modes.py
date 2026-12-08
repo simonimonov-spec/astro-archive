@@ -249,6 +249,67 @@ class ImportModeTests(unittest.TestCase):
         self.assertEqual(result['moved'], 0)
         self.assertTrue(csv.is_file())
 
+    # --- Stage 4 follow-ups ---
+    def test_move_refuse_reads_references_once(self):
+        files = [write_fits(self.source / f'{n}.fits', obj=f'M{n}') for n in range(3)]
+        cleanup = self.catalog.source_cleanup
+        with mock.patch.object(cleanup, 'referenced', wraps=cleanup.referenced) as counted:
+            result = self.run_import(files, mode='move')
+        self.assertEqual(result['errors'], [])
+        self.assertEqual(result['moved'], 3)
+        self.assertLessEqual(counted.call_count, 2)  # once for the batch, once before the trash
+
+    def test_move_assets_reads_references_once(self):
+        self.source.mkdir()
+        items = []
+        for n in range(3):
+            csv = self.source / f'p{n}.csv'
+            csv.write_text(f'a,b\n{n},2\n')
+            items.append((csv, {}))
+        cleanup = self.catalog.source_cleanup
+        with mock.patch.object(cleanup, 'referenced', wraps=cleanup.referenced) as counted:
+            result = self.catalog.import_assets(items, threading.Event(), lambda *a: None, forced_archive='f1', mode='move')
+        self.assertEqual((result['errors'], result['moved']), ([], 3))
+        self.assertLessEqual(counted.call_count, 2)  # once for the batch, once before the trash
+
+    def test_detect_offers_only_accepted_formats(self):
+        from Backend.Archive.sources import detect, importer
+        self.settings.value['archives'][0]['accepts'] = ['fits']
+        watched = self.tmp / 'watched'
+        fits = write_fits(watched / 'a.fits')
+        picture = watched / 'b.jpg'
+        picture.write_bytes(b'not really a picture')
+        self.settings.value['watchFolders'] = [dict(id='w1', path=str(watched), kind='folder', enabled=True, archiveId='f1')]
+        jobs = mock.Mock()
+        jobs.submit.side_effect = lambda kind, label, work, priority: work(threading.Event(), lambda *a: None)
+        watcher = detect.Watcher(self.catalog, Events(), jobs)
+        offered = []
+        watcher._import = lambda paths, watch, cancel, progress: offered.extend(paths)
+        watcher.check_watched()
+        watcher.check_watched()
+        self.assertEqual(offered, [str(fits)])
+        # A detected source imported into the same archive offers only the accepted files too.
+        plan = dict(kind='folder', root=str(watched), label='W', groups=[dict(
+            object='M31', telescope='S50', nights=[], roots=[str(watched)], cleanRoots=[],
+            files=[dict(path=str(fits), relative='a.fits', role='frame', size=fits.stat().st_size),
+                   dict(path=str(picture), relative='b.jpg', role='frame', size=picture.stat().st_size)])])
+        report = importer.run(self.catalog, plan, dict(preset='frames', archiveId='f1'), threading.Event(), lambda *a: None)
+        self.assertEqual(report['imported'], 1)
+        self.assertEqual(report['errors'], [dict(path=str(picture), problem='Архивът не приема този формат.')])
+        with self.store.db() as db:
+            recorded = [r[0] for r in db.execute('SELECT original_path FROM source_imports')]
+        self.assertEqual(recorded, [str(fits)])
+
+    def test_detect_offers_everything_to_shared_archive(self):
+        from Backend.Archive.sources import detect
+        self.settings.value['archives'][0]['accepts'] = ['fits']
+        shared = mock.Mock()
+        shared.get.side_effect = lambda ident: {'a': 1} if ident == 'f1' else None
+        self.catalog.shared_sources = shared
+        self.assertTrue(detect.accepted(self.catalog, 'f1', self.tmp / 'b.jpg'))
+        self.catalog.shared_sources = None
+        self.assertFalse(detect.accepted(self.catalog, 'f1', self.tmp / 'b.jpg'))
+
 
 if __name__ == '__main__':
     unittest.main()

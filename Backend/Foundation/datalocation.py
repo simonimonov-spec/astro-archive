@@ -52,6 +52,11 @@ def pending(pointer:Path=None)->str|None:
     pointer,_=_paths(pointer,None)
     return _text(_read(pointer).get('pending'))
 
+def last_error(pointer:Path=None)->str|None:
+    """Read-only: why the last recorded move failed at start, or None."""
+    pointer,_=_paths(pointer,None)
+    return _text(_read(pointer).get('lastError'))
+
 def _is_network(path:Path):
     text=str(path)
     if text.startswith('\\\\') or text.startswith('//'):return True
@@ -79,10 +84,29 @@ def _is_cloud(path:Path):
 def _overlap(a:Path,b:Path):
     return a==b or a.is_relative_to(b) or b.is_relative_to(a)
 
-def check_target(target:Path,archives:list,current:Path=None)->Path:
-    """The target must be an existing, empty, local folder outside the program and every archive."""
+def _check_default(default:Path,archives:list,current:Path=None)->Path:
+    """Moving back to the default folder inside the program. It may already hold
+    launcher and browser files, but none of the files that travel with the database."""
+    resolved=Path(default).resolve()
+    if resolved.exists() and not resolved.is_dir():raise ValueError('На мястото на папката има файл.')
+    for archive in archives or []:
+        path=archive.get('path') if isinstance(archive,dict) else None
+        if not _text(path):continue
+        if _overlap(resolved,Path(path).resolve()):raise ValueError('Папката не може да е вътре в архив или да съдържа архив.')
+    if current is not None and _overlap(resolved,Path(current).resolve()):raise ValueError('Базата данни вече е в папката по подразбиране.')
+    if resolved.is_dir() and any(_exists(resolved/name) for name in DATABASE_FILES+OWNED_FILES+OWNED_DIRS):
+        raise ValueError('Папката по подразбиране още съдържа файлове на базата данни.')
+    return resolved
+
+def _exists(path:Path):
+    return path.exists() or path.is_symlink()
+
+def check_target(target:Path,archives:list,current:Path=None,default:Path=None)->Path:
+    """The target must be an existing, empty, local folder outside the program and every archive.
+    The only exception is ``default``, the default folder: see _check_default."""
     from Backend.Archive import archives as archive_model
     raw=Path(target)
+    if default is not None and _same(raw,default):return _check_default(raw,archives,current)
     if _is_network(raw) or _is_cloud(raw):raise ValueError('Папката не може да е на мрежов или облачен диск.')
     if not raw.is_dir():raise ValueError('Папката не съществува.')
     resolved=raw.resolve()
@@ -102,10 +126,19 @@ def request_move(target:Path,archives:list,pointer:Path=None,default:Path=None)-
     """Validate and record the move for the next start. Reads the pointer only; never copies or deletes."""
     pointer,default=_paths(pointer,default)
     current=current_folder(pointer,default)
-    resolved=check_target(target,archives,current)
+    resolved=check_target(target,archives,current,default)
     folder=_text(_read(pointer).get('folder'))
-    _write(pointer,dict(version=1,folder=folder,pending=str(resolved)))
+    _write(pointer,dict(version=1,folder=folder,pending=str(resolved),lastError=None))
     return dict(pending=str(resolved),restartRequired=True)
+
+def request_default(archives:list,pointer:Path=None,default:Path=None)->dict:
+    """Return to the default folder at next start. When the database is already
+    there, only a waiting move is dropped. Never copies or deletes."""
+    pointer,default=_paths(pointer,default)
+    if _same(current_folder(pointer,default),default):
+        _write(pointer,dict(version=1,folder=None,pending=None,lastError=None))
+        return dict(pending=None,restartRequired=False)
+    return request_move(default,archives,pointer,default)
 
 def _count(path:Path):
     db=sqlite3.connect(path)
@@ -190,12 +223,15 @@ def apply_pending(pointer:Path=None,default:Path=None)->Path:
     created=[]
     try:
         if not (current/DATABASE).is_file():raise OSError('Няма база данни за преместване.')
-        resolved=check_target(Path(target),_archives(current),current)
+        home=_same(Path(target),default)
+        resolved=check_target(Path(target),_archives(current),current,default)
+        if home:resolved.mkdir(parents=True,exist_ok=True)
         copied=_copy(current,resolved,created)
-        _write(pointer,dict(version=1,folder=str(resolved),pending=None))
-    except Exception:
+        # Back home the pointer names no folder, like before the first move.
+        _write(pointer,dict(version=1,folder=None if home else str(resolved),pending=None,lastError=None))
+    except Exception as error:
         _cleanup(created)
-        try:_write(pointer,dict(version=1,folder=folder,pending=None))
+        try:_write(pointer,dict(version=1,folder=folder,pending=None,lastError=str(error) or type(error).__name__))
         except Exception:pass
         return current
     # The pointer now names the new folder: only now remove the old copies.

@@ -598,9 +598,9 @@ class LocateTests(unittest.TestCase):
         return idents
 
     def test_access_without_fingerprint_never_walks(self):
-        from Backend.Archive import locate
+        from Backend.Archive import catalog as catalog_module, locate
         idents = self.lost_records(50, fingerprint=False)
-        with mock.patch.object(locate, '_images', wraps=locate._images) as walked, \
+        with mock.patch.object(catalog_module, 'listing', wraps=catalog_module.listing) as walked, \
                 mock.patch.object(locate, '_known_present', wraps=locate._known_present) as swept:
             for ident in idents:
                 with self.assertRaises(FileNotFoundError):
@@ -609,9 +609,9 @@ class LocateTests(unittest.TestCase):
         self.assertEqual(self.count('f1'), 50)
 
     def test_access_failed_heal_rests_the_archive(self):
-        from Backend.Archive import locate
+        from Backend.Archive import catalog as catalog_module, locate
         first, second = self.lost_records(2, fingerprint=True)
-        with mock.patch.object(locate, '_images', wraps=locate._images) as walked, \
+        with mock.patch.object(catalog_module, 'listing', wraps=catalog_module.listing) as walked, \
                 mock.patch.object(locate, '_known_present', wraps=locate._known_present) as swept:
             for ident in (first, second):
                 with self.assertRaises(FileNotFoundError):
@@ -620,7 +620,7 @@ class LocateTests(unittest.TestCase):
         self.assertEqual(self.count('f1'), 2)
         # After the rest a missing file is looked for again.
         self.catalog.heal_cooldowns['f1'] -= self.catalog.HEAL_COOLDOWN_SECONDS + 1
-        with mock.patch.object(locate, '_images', wraps=locate._images) as walked:
+        with mock.patch.object(catalog_module, 'listing', wraps=catalog_module.listing) as walked:
             with self.assertRaises(FileNotFoundError):
                 self.catalog.path(second)
         self.assertEqual(walked.call_count, 1)
@@ -680,6 +680,40 @@ class LocateTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 self.catalog.path(ident)
         self.assertFalse([c for c in hashed.call_args_list if Path(c.args[0]).name == 'b.fits'])
+        self.assertEqual(self.row(ident)['deleted'], 0)
+
+    def test_placeholder_same_size_keeps_record(self):
+        from Backend.Archive import locate
+        fits = write_fits(self.source / 'a.fits')
+        ident = self.reference(fits)
+        placeholder = self.source / 'b.fits'
+        os.rename(fits, placeholder)  # the cloud keeps it online only: it may be the lost file
+        flags = lambda entry: locate.RECALL_ON_DATA_ACCESS if entry.name == 'b.fits' else 0
+        with mock.patch.object(locate, 'attributes', side_effect=flags), \
+                mock.patch.object(locate, 'digest', wraps=locate.digest) as hashed:
+            self.scan('r1')
+        self.assertFalse([c for c in hashed.call_args_list if Path(c.args[0]).name == 'b.fits'])
+        self.assertEqual(self.row(ident)['deleted'], 0)
+        self.assertEqual(self.row(ident)['meta']['location'], str(fits.resolve()))
+
+    def test_placeholder_other_size_is_no_reason_to_keep(self):
+        from Backend.Archive import locate
+        fits = write_fits(self.source / 'a.fits')
+        ident = self.reference(fits)
+        fits.unlink()
+        (self.source / 'b.fits').write_bytes(b'x' * 7)
+        flags = lambda entry: locate.RECALL_ON_DATA_ACCESS if entry.name == 'b.fits' else 0
+        with mock.patch.object(locate, 'attributes', side_effect=flags):
+            self.scan('r1')
+        self.assertEqual(self.row(ident)['deleted'], 1)
+
+    def test_no_identity_missing_file_message(self):
+        self.legacy()
+        ident = self.add('A/a.fits')
+        (self.root / 'A/a.fits').unlink()
+        with self.assertRaises(FileNotFoundError) as caught:
+            self.catalog.path(ident)
+        self.assertEqual(str(caught.exception), 'Файлът липсва.')
         self.assertEqual(self.row(ident)['deleted'], 0)
 
     def test_reference_scan_budget_leaves_records(self):
@@ -744,10 +778,9 @@ class LocateTests(unittest.TestCase):
         self.assertTrue(archive_marker(self.root, 'archive').exists())
         self.assertTrue(self.settings.archive('f1').get('identity'))
         self.assertEqual((self.count('f1'), self.count('f1', deleted=1)), (3, 0))
-        touched = self.root / names[0]  # a changed date is read again; nothing is removed
+        touched = self.root / names[0]  # a FITS date alone is not compared
         os.utime(touched, ns=(touched.stat().st_atime_ns, touched.stat().st_mtime_ns + 5_000_000_000))
-        self.assertEqual(self.scan()['read'], 1)
-        self.assertEqual((self.count('f1'), self.count('f1', deleted=1)), (3, 0))
+        self.assertEqual(self.scan()['read'], 0)
 
 
 if __name__ == '__main__':

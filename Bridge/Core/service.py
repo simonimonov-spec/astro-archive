@@ -22,6 +22,7 @@ from Bridge.Core.viewer_state import ViewerState
 from Bridge.Plugins.manager import PluginManager
 from Bridge.Plugins.host_services import HostServices
 from Bridge.Plugins.shared_sources import SharedSources
+from Bridge.Desktop import clipboard
 
 class Service:
     def __init__(self,store=None,plugin_folder=None,desktop_actions=None):
@@ -82,12 +83,19 @@ class Service:
             'archive.templates.list':lambda p:templates.list_templates(self.settings),
             'archive.templates.save':lambda p:templates.save_user_template(self.settings,p.get('name'),p.get('archive')),
             'archive.templates.delete':lambda p:templates.delete_user_template(self.settings,p.get('id')),
+            'archive.structure.example':lambda p:self.structure_example(p),
+            'archive.formats.list':lambda p:[dict(id=key,label=group['label']) for key,group in formats.GROUPS.items()],
+            'archive.structure.values':lambda p:self.catalog.level_values(str(p.get('archiveId') or ''),p.get('level')),
             'archive.structure.support':lambda p:{f:[dict(id=g,label=formats.GROUPS[g]['label']) for g in ids] for f,ids in formats.unsupported(p.get('accepts'),p.get('fields') or []).items()},
             'archive.metadata.describe':lambda p:self.archive_editor.describe(p['archiveId'],p.get('relativePath','')),
             'archive.metadata.preview':lambda p:self.archive_editor.preview(p['archiveId'],p.get('relativePath',''),p.get('values'),p.get('restructure',False)),
             'archive.metadata.commit':lambda p:self.commit_archive_edit(p),
             'archive.entries.renamePreview':lambda p:self.preview_archive_entries(p,move=False),
             'archive.entries.movePreview':lambda p:self.preview_archive_entries(p,move=True),
+            'archive.folder.create':lambda p:self.archive_editor.create_folder(p['archiveId'],p.get('relativePath',''),p.get('name')),
+            'archive.paste.setting':lambda p:self.preference('pasteAsk',p.get('ask'),True),
+            'clipboard.files.put':lambda p:self.put_clipboard_files(p),
+            'clipboard.files.get':lambda p:dict(clipboard.read_files()),
             'archive.entries.delete':lambda p:self.task('archive','Преместване в кошчето',
                 lambda cancel,progress:self.archive_editor.delete_selection(p['archiveId'],p['relativePath'],cancel,progress,p.get('confirmed') is True),'important'),
             'archive.source.nights':lambda p:self.source_nights(p['id']),
@@ -103,6 +111,8 @@ class Service:
             'archive.sources.open':lambda p:self.open_source(p),
             'archive.sources.import':lambda p:self.import_source(p),
             'archive.sources.settings':lambda p:self.source_settings(p),
+            'archive.sources.watch.answer':lambda p:self.source_watcher.answer(str(p.get('id','')),p.get('accept') is True),
+            'archive.import.history':lambda p:self.import_history(),
             'plans.list':lambda p:self.plans.list(),
             'plans.get':lambda p:self.plans.get(p.get('id')),
             'plans.save':lambda p:self.plans.save(p.get('plan')),
@@ -118,6 +128,13 @@ class Service:
             'plans.files':lambda p:self.plans.files(p.get('id'),p.get('groupId'),p.get('filters'),p.get('sort'),p.get('limit',200),p.get('offset',0)),
             'plans.import':lambda p:self.plan_import(p),
             'plans.export':lambda p:self.plan_export(p),
+            'dialog.focus':lambda p:self.dialogs.focus(),
+            'diagnostics.database':lambda p:self.database_diagnostics.summary(),
+            'diagnostics.database.find':lambda p:self.database_diagnostics.find(p.get('name'),p.get('limit',20)),
+            'diagnostics.database.check':lambda p:self.database_diagnostics.check(),
+            'diagnostics.database.compact':lambda p:self.compact_database(p),
+            'archive.folders.quick':lambda p:dict(recent=[f for f in self.settings.value.get('recentFolders',[]) if Path(f).is_dir()],detected=[d for d in self.source_watcher.list()['detected'] if Path(d['path']).is_dir()]),
+            'dialog.cancel':lambda p:self.dialogs.cancel(),
             'archive.sources.choose':lambda p:dict(path=self.dialogs.choose('folder',title=str(p.get('title') or 'Избери папка')) or None),
             'archive.provenance':lambda p:self.provenance(p['id']),
             'bridge.describe':lambda p:self.bridge.describe(),
@@ -237,7 +254,10 @@ class Service:
     def dialogs(self):
         if self._dialogs is None:
             from Bridge.Desktop.dialogs import Dialogs
-            self._dialogs=Dialogs()
+            from Bridge.Desktop.identity import installation_id
+            from Backend.Foundation.runtime import ROOT
+            # The application window title ends with " · <installation id>"; the dialog opens over it.
+            self._dialogs=Dialogs(self.events,' · '+installation_id(ROOT)[:8])
         return self._dialogs
     def configuration(self):
         preferences=copy.deepcopy(self.settings.value['preferences'])
@@ -245,10 +265,11 @@ class Service:
             languages=[dict(id='bg',locale='bg',name='Български',messages={}),dict(id='en',locale='en',name='English',messages={})],
             plugins=self.plugins.list(),pluginCatalog=self.downloads.list(),catalogProblem=self.downloads.problem,updates=dict(self.updates.value),problems=[*self.plugin_update_problems,*self.plugins.problems],pluginUpdateProblems=self.plugin_update_problems,pluginUpdateNotices=self.downloads.update_notices,backgroundDataUrl=self.settings.value.get('backgroundDataUrl'),pluginsFolder=str(self.plugins.folder),icons=self.settings.value.get('icons',[]))
     def bootstrap(self):
-        return dict(protocol=1,archives=[dict(a,structure=schema(self.settings,a['id'])) for a in self.settings.value['archives'] if not a.get('hidden') and (not a.get('ownerPlugin') or a['ownerPlugin'] in self.plugins.live)],ui=self.configuration(),activity=self.jobs.snapshot(),problem=None)
+        return dict(protocol=1,archives=[dict(a,structure=schema(self.settings,a['id'])) for a in self.settings.value['archives'] if not a.get('hidden') and (not a.get('ownerPlugin') or a['ownerPlugin'] in self.plugins.live)],ui=self.configuration(),activity=self.jobs.snapshot(),problem=None,
+            firstArchive=archive_model.needs_first_archive(self.settings.value['archives']))
     def preview_archive_entries(self,p,move):
         with self.catalog.operation_lock:
-            if move:return self.archive_editor.move_preview(p['archiveId'],p['relativePath'],p['targetArchiveId'],p['targetRelativePath'])
+            if move:return self.archive_editor.move_preview(p['archiveId'],p.get('relativePaths') or p['relativePath'],p['targetArchiveId'],p['targetRelativePath'],p.get('copy') is True)
             return self.archive_editor.rename_preview(p['archiveId'],p['relativePath'],p['formulas'],p['fileFormula'])
     def commit_archive_edit(self,p):
         def work(cancel,progress):
@@ -260,6 +281,11 @@ class Service:
             if target!=archive:result['targetIndex']=self.catalog.scan(target,cancel,progress,wait=True)
             return result
         return self.task('archive','Записване на информацията и подреждане на архива',work,'important')
+    def archive_state(self,ident):
+        """A short index state for the Settings list: unavailable, needsReview, unproven or ok."""
+        state=self.catalog.index_status(ident)
+        if state.get('state') in ('unavailable','needsReview'):return state['state']
+        return 'unproven' if state.get('unproven') else 'ok'
     def remove_archive(self,p):
         """Explicit removal: forgets the archive and its records. Files on disk are never touched."""
         ident=p.get('archiveId')
@@ -280,6 +306,11 @@ class Service:
         self.settings.save();self.catalog.browse.cache.pop(ident,None)
         self.events.emit('archive.changed');self.events.emit('archive.summary.changed',archiveId=ident)
         return dict(removed=removed)
+    def structure_example(self,p):
+        from Backend.Archive.structure import example
+        result=example(p.get('structure'),p.get('accepts'))
+        result['unsupported']={f:[dict(id=g,label=formats.GROUPS[g]['label']) for g in ids] for f,ids in result['unsupported'].items()}
+        return result
     def structure_preview(self,p):
         from Backend.Archive.structure import render
         sample=self.archive_editor.sample(p['archiveId']);layout=validate(p['structure'])
@@ -307,15 +338,112 @@ class Service:
         if active is not None:
             with self.settings.lock:self.settings.value['astronomerProfiles']=profiles.validate(active);self.settings.save()
         return profiles.describe(self.settings)
+    @staticmethod
+    def known_folder(path):
+        folder=Path(str(path))
+        if not folder.is_absolute() or not folder.is_dir():raise ValueError('Папката не е достъпна: '+str(path))
+        return folder
+    def foreign_archive(self,ident):
+        """Shared, plugin or shared-source archives: they keep their own rules (no move, no manual placement)."""
+        row=next((a for a in self.settings.value['archives'] if a.get('id')==ident),None)
+        if row is None or row.get('sharedSource') or row.get('ownerPlugin') or str(ident).startswith(('shared-','plugin-')):return True
+        return bool(self.catalog.shared_sources and self.catalog.shared_sources.get(ident))
+    def import_route(self,forced,kind,cache):
+        """(archiveId, layout) for one previewed file, routed like the import; None when it cannot be
+        routed (the import reports that error). Foreign archives get no layout, so nothing is missing."""
+        if kind not in cache:
+            try:ident=forced or archive_model.archive_for(self.settings.value['archives'],kind)
+            except ValueError:ident=None
+            known=ident and any(a.get('id')==ident for a in self.settings.value['archives'])
+            cache[kind]=(ident,schema(self.settings,ident) if known and not self.foreign_archive(ident) else None) if ident else None
+        return cache[kind]
+    @staticmethod
+    def image_files(folder,cancel):
+        """Images in a folder and its subfolders, without hidden folders and links."""
+        from Backend.Fits.images import IMAGES
+        found=[]
+        for parent,dirs,files in os.walk(folder,followlinks=False):
+            if cancel.is_set():raise InterruptedError()
+            dirs[:]=[d for d in dirs if not d.startswith('.') and not (Path(parent)/d).is_symlink() and not getattr(Path(parent)/d,'is_junction',lambda:False)()]
+            found.extend(str(within(folder,(Path(parent)/n).relative_to(folder).as_posix())) for n in files if Path(n).suffix.lower() in IMAGES and not (Path(parent)/n).is_symlink() and not n.endswith('.coverage.fits'))
+        return found
+    def paste_mismatches(self,archive,target,found):
+        """Files whose own information would sort them outside ``target`` and what would
+        change if they stay there. A file that already belongs under it is not listed."""
+        from Backend.Archive.editing import route_to_prefix,ROUTING_FIELDS
+        from Backend.Archive.structure import destination
+        from Backend.Fits.images import metadata
+        if self.catalog.is_reference(archive) or self.foreign_archive(archive):return []
+        prefix=tuple(target.split('/'))
+        neighbors=[r['meta'] for r in self.catalog.query(dict(archive=archive,relative=target))][:200]
+        result=[]
+        for path in found:
+            name=Path(path).name
+            try:meta=metadata(Path(path))
+            except (OSError,ValueError):continue
+            routed=destination(self.settings,archive,meta,name).parts
+            if tuple(x.casefold() for x in routed[:len(prefix)])==tuple(x.casefold() for x in prefix):continue
+            try:changed=route_to_prefix(self.settings,archive,meta,name,prefix,neighbors)
+            except ValueError as error:result.append(dict(name=name,problem=str(error),fields=[]));continue
+            result.append(dict(name=name,fields=[dict(name=FIELDS[k],before=meta.get(k),after=changed.get(k)) for k in ROUTING_FIELDS if changed.get(k)!=meta.get(k)]))
+        return result
+    def clear_drops(self,paths):
+        """Files dropped onto the archive wait in Drop/<session>; their import is over, so they go."""
+        drops=(Path(self.store.folder)/'Drop').resolve()
+        for session in {Path(p).resolve().relative_to(drops).parts[0] for p in paths if Path(p).resolve().is_relative_to(drops)}:
+            shutil.rmtree(drops/session,ignore_errors=True)
+    def place_imported(self,archive,target,ids,cancel,progress):
+        """Move freshly imported files into the folder they were pasted into."""
+        with self.catalog.store.db() as db:
+            relatives=[r[0] for r in db.execute(f'SELECT relative FROM files WHERE archive=? AND deleted=0 AND id IN ({",".join("?"*len(ids))})',(archive,*ids))]
+        try:
+            with self.catalog.operation_lock:plan=self.archive_editor.move_preview(archive,relatives,archive,target)
+        except ValueError as error:
+            if 'вече са на това място' in str(error):return 0
+            raise
+        result=self.archive_editor.commit(plan['token'],cancel,progress,True)
+        self.catalog.scan(archive,cancel,progress,wait=True)
+        return result['updated']
+    def preference(self,key,value,default):
+        """A simple on/off choice kept in the profile; ``value`` None only reads it."""
+        with self.settings.lock:
+            if value is not None:self.settings.value[key]=value is True;self.settings.save()
+            return dict(ask=self.settings.value.get(key,default))
+    def put_clipboard_files(self,p):
+        """Archive files/folders onto the Windows clipboard. A cut takes the companion files along,
+        so nothing of the file stays behind when another program moves it."""
+        from Backend.Foundation.branding import companion as companion_path
+        paths=[]
+        for relative in p.get('relativePaths') or []:
+            path=self.catalog.resolve(p['archiveId'],relative)
+            if not path.exists():raise FileNotFoundError('Липсва: '+str(relative))
+            paths.append(path)
+            if p.get('cut') and path.is_file() and companion_path(path).exists():paths.append(companion_path(path))
+        if not paths:raise ValueError('Избери файлове или папки.')
+        return dict(clipboard.write_files(paths,p.get('cut') is True),paths=[str(x) for x in paths])
+    def remember_folder(self,folder,kind='folder'):
+        """The last six folders used for an import, newest first, for the quick choice, and the
+        import history (Beta 1.3 UI): each folder with the program or telescope it came from."""
+        with self.settings.lock:
+            recent=[str(folder)]+[f for f in self.settings.value.get('recentFolders',[]) if f.casefold()!=str(folder).casefold()]
+            self.settings.value['recentFolders']=recent[:6]
+            history=[dict(path=str(folder),kind=str(kind or 'folder')[:20],time=time.time())]
+            history+=[h for h in self.settings.value.get('importHistory',[]) if isinstance(h,dict) and str(h.get('path','')).casefold()!=str(folder).casefold()]
+            self.settings.value['importHistory']=history[:6];self.settings.save()
+    def import_history(self):
+        """The import history for "Внеси файлове ▾ → История"; folders that are gone are left out."""
+        return [h for h in self.settings.value.get('importHistory',[]) if isinstance(h,dict) and Path(str(h.get('path',''))).is_dir()]
     def open_source(self,p):
         """Detect a source folder (chosen now, given, or announced) and keep its plan for import."""
         from Backend.Archive.sources import layouts,importer
         path=p.get('path') or self.dialogs.choose('folder',title={'seestar':'Папка на Seestar (MyWorks)','dwarf':'Папка на Dwarf','asiair':'Папка на ASIAIR','nina':'Папка с кадри от N.I.N.A.','siril':'Работна папка на Siril','vaonis':'Папка на Vespera / Stellina'}.get(p.get('kind'),'Папка за внасяне'))
         if not path:return dict(cancelled=True)
         kind=p.get('kind') or 'auto'
+        path=self.known_folder(path);self.remember_folder(path,kind)
         def work(cancel,progress):
             progress(0,1,'Разпознаване на източника')
             plan=layouts.detect(path,kind)
+            if plan.get('kind') and plan['kind']!=kind:self.remember_folder(path,plan['kind'])
             if not plan['groups']:raise ValueError('В папката няма файлове за внасяне.')
             return importer.summary(plan,self.source_plans.add(plan))
         return self.task('archive','Преглед на източника',work,'important')
@@ -328,6 +456,13 @@ class Service:
         def work(cancel,progress):
             result=importer.run(self.catalog,plan,options,cancel,progress);self.source_plans.drop(p.get('token'));return result
         return self.task('archive','Внасяне от '+plan['label'],work,'important')
+    @property
+    def database_diagnostics(self):
+        from Backend.Archive.diagnostics import DatabaseDiagnostics
+        return self.__dict__.setdefault('_database_diagnostics',DatabaseDiagnostics(self.catalog))
+    def compact_database(self,p):
+        if p.get('confirmed') is not True:raise ValueError('Свиването на базата изисква потвърждение.')
+        return self.task('archive','Свиване на базата данни',lambda c,r:self.database_diagnostics.compact(c,r),'important')
     def delete_plan(self,p):
         result=self.plans.delete(p.get('id'),p.get('confirmed'));self.automation.remove(p.get('id'));return result
     def plan_import(self,p):
@@ -461,20 +596,23 @@ class Service:
         if method=='python.settings.get':return self.settings.value
         if method=='data.location.get':
             from Backend.Foundation import datalocation
-            return dict(folder=str(self.store.folder),pending=datalocation.pending())
+            return dict(folder=str(self.store.folder),pending=datalocation.pending(),lastError=datalocation.last_error())
         if method=='data.location.choose':
             from Backend.Foundation import datalocation
             try:path=self.choose_folder('Избери папка за базата данни')
             except InterruptedError:return dict(cancelled=True)
             if not path:return dict(cancelled=True)
-            return datalocation.request_move(path,self.settings.value['archives'],default=self.store.folder)
+            return datalocation.request_move(path,self.settings.value['archives'])
+        if method=='data.location.default':
+            from Backend.Foundation import datalocation
+            return datalocation.request_default(self.settings.value['archives'])
         if method=='python.settings.choose':
             kind=p['kind'];value=str(self.choose_folder('Избери папка')) if kind!='executable' else self.dialogs.choose('file',title='Избери програма',filetypes=[('Програма','*.exe')])
             return dict(path=value)
         if method=='python.settings.save':return self.save_settings(p)
         if method=='python.settings.import':return self.import_settings()
         if method in ('ui.storage','debug.open'):return dict(openSettings=True,archives=self.bootstrap()['archives'])
-        if method=='customization.catalog':return dict(archives=self.bootstrap()['archives'],telescopes=sorted({r['meta']['telescope'] for a in self.settings.value['archives'] for r in self.catalog.browse.get(a['id'])['rows']}),problem=None)
+        if method=='customization.catalog':return dict(archives=self.bootstrap()['archives'],telescopes=sorted({r['meta']['telescope'] for a in self.settings.value['archives'] for r in self.catalog.browse.get(a['id'])['rows']}),states={a['id']:self.archive_state(a['id']) for a in self.settings.value['archives']},problem=None)
         if method=='customization.folder.choose':return dict(path=str(self.choose_folder('Избери архив')))
         if method=='customization.locations.save':self.save_settings(dict(archives=p['archives']));return dict(archives=self.bootstrap()['archives'])
         if method=='customization.formula.preview':
@@ -522,7 +660,7 @@ class Service:
                     return dict(self.shared_sources.summary(archive,p),shared=True)
                 started=self.task('archive','Обновяване на споделения архив',refresh_shared,'ambient')
                 return self.wait_task(started) if method=='archive.summary.refresh' else started
-            started=self.start_index(archive,verify=True)
+            started=self.start_index(archive)  # a refresh looks for new files; headers are read only for those
             if method=='archive.summary.refresh':self.wait_task(started);return self.catalog.summary(archive,p.get('relativePath',''))
             return started
         if method=='archive.audit':
@@ -556,23 +694,46 @@ class Service:
                 import re
                 raw=p.get('tags') or {}
                 if not isinstance(raw,dict):raise ValueError('Невалидни етикети за внасяне.')
+                raw_places=p.get('placements') or {}
+                if not isinstance(raw_places,dict):raise ValueError('Невалидни ръчни стойности.')
                 entry=previews.take(p['token']);paths=entry['paths']
                 chosen={paths[int(i)]:t for i,t in raw.items() if re.fullmatch(r'\d+',str(i)) and int(i)<len(paths) and t}
-                try:return self.task('archive','Внасяне в архива',lambda c,r:self.catalog.import_files(paths,c,r,forced_archive=entry['archiveId'],tags=chosen,mode=p.get('mode')),'important')
+                # "Къде да отиде?": placements come by file index, like the tags; values are checked per file.
+                places={paths[int(i)]:v for i,v in raw_places.items() if re.fullmatch(r'\d+',str(i)) and int(i)<len(paths) and v}
+                def run(c,r):
+                    try:result=self.catalog.import_files(paths,c,r,forced_archive=entry['archiveId'],context=entry.get('context') or None,tags=chosen,mode=p.get('mode'),placements=places)
+                    finally:self.clear_drops(paths)
+                    # Pasted into a folder and "Остави тук": move the new files there; their headers follow the folder.
+                    if p.get('keepHere') is True and entry.get('target') and result['imported']:
+                        # The import itself succeeded; a folder that cannot take them is only reported.
+                        try:result['placed']=self.place_imported(entry['archiveId'],entry['target'],result['imported'],c,r)
+                        except ValueError as error:result['placeProblem']=str(error)
+                    # "Какво внасяш?" → Проект: the new files join a project that takes files by hand.
+                    if p.get('planId') and result['imported']:
+                        self.plans.add_items(str(p['planId']),[dict(source='files',id=i) for i in result['imported'] if isinstance(i,str) and len(i)==32])
+                    return result
+                try:return self.task('archive','Внасяне в архива',run,'important')
                 except Exception:previews.put_back(p['token'],entry);raise
             if method=='archive.import.preview':
-                if p.get('folder'):
-                    from Backend.Fits.images import IMAGES
-                    folder=self.choose_folder('Внеси папка с изображения (включително подпапките)')
-                    if not folder:return dict(cancelled=True)
+                if p.get('paths'):
+                    # Files and folders pasted from Explorer or dropped onto the archive.
+                    from Backend.Fits.images import IMAGES as IMAGES_
+                    given=[Path(str(x)) for x in p['paths'] if str(x)][:10000]
+                    if not given or not all(x.is_absolute() and x.exists() for x in given):raise ValueError('Някои от поставените файлове липсват.')
                     def collect(cancel,progress):
                         found=[]
-                        for parent,dirs,files in os.walk(folder,followlinks=False):
-                            if cancel.is_set():raise InterruptedError()
-                            dirs[:]=[d for d in dirs if not d.startswith('.') and not (Path(parent)/d).is_symlink() and not getattr(Path(parent)/d,'is_junction',lambda:False)()]
-                            found.extend(str(within(folder,(Path(parent)/n).relative_to(folder).as_posix())) for n in files if Path(n).suffix.lower() in IMAGES and not (Path(parent)/n).is_symlink() and not n.endswith('.coverage.fits'))
+                        for item in given:
+                            found.extend(self.image_files(item,cancel) if item.is_dir() else [str(item)] if item.suffix.lower() in IMAGES_ else [])
                             progress(len(found),max(1,len(found)),'Откриване на файловете за внасяне')
-                        return found,Path(folder).name
+                        return found,given[0].parent.name if len(given)>1 else given[0].name
+                elif p.get('folder'):
+                    from Backend.Fits.images import IMAGES
+                    folder=self.known_folder(p.get('path')) if p.get('path') else self.choose_folder('Внеси папка с изображения (включително подпапките)')
+                    if not folder:return dict(cancelled=True)
+                    self.remember_folder(folder)
+                    def collect(cancel,progress):
+                        progress(0,1,'Откриване на файловете за внасяне')
+                        return self.image_files(Path(folder),cancel),Path(folder).name
                 else:
                     chosen_paths=self.dialogs.choose('files',title='Внеси кадри',filetypes=[('Астрономически изображения','*.fit *.fits *.fts *.png *.jpg *.jpeg *.tif *.tiff')])
                     if not chosen_paths:return dict(cancelled=True)
@@ -580,8 +741,16 @@ class Service:
                 def preview(cancel,progress):
                     found,source=collect(cancel,progress)
                     if not found:raise ValueError('Няма изображения за внасяне.')
-                    progress(0,1,'Преглед на кадрите');groups=tag_model.preview_groups(found)
-                    return dict(token=previews.add(found,p.get('archiveId')),source=source,count=len(found),groups=groups)
+                    context=tag_model.clean_context(p.get('context'))
+                    progress(0,1,'Преглед на кадрите');routes={}
+                    groups=tag_model.preview_groups(found,context=context,route=lambda kind:self.import_route(p.get('archiveId'),kind,routes))
+                    # What the UI may offer per reached archive: copy/move. Manual placement follows `missing`
+                    # per file, which foreign archives never report.
+                    targets={ident:dict(move=self.catalog.import_mode(ident,'move')=='move' and not self.foreign_archive(ident)) for ident in {r[0] for r in routes.values() if r}}
+                    target=str(p.get('targetRelativePath') or '').replace('\\','/').strip('/') if p.get('archiveId') else ''
+                    mismatches=self.paste_mismatches(p['archiveId'],target,found) if target else []
+                    return dict(token=previews.add(found,p.get('archiveId'),context,target or None),source=source,count=len(found),groups=groups,targets=targets,
+                                target=target,mismatches=mismatches[:100],mismatchCount=len(mismatches))
                 return self.task('archive','Преглед на файловете за внасяне',preview,'important')
             if p.get('folder'):
                 from Backend.Fits.images import IMAGES
@@ -781,7 +950,7 @@ class Service:
         for a in archives:
             if not isinstance(a.get('id'),str) or a['id'] in ids:raise ValueError('Повторен или невалиден архив.')
             ids.add(a['id'])
-            archive_model.validate_storage(archive_model.normalize(a))
+            archive_model.validate_storage(archive_model.normalize(a,strict=True))
             allowed=a.get('accepts')
             if allowed is not None and (not isinstance(allowed,list) or any(not isinstance(g,str) or g not in formats.GROUPS for g in allowed)):raise ValueError('Непозната група формати.')
             if allowed==[]:raise ValueError('Избери поне един формат.')

@@ -113,6 +113,44 @@ class TemplateTests(unittest.TestCase):
         templates.delete_user_template(self.settings, 'user-zz')
         self.assertEqual(self.settings.value['archiveTemplates'], [])
 
+    def test_template_none_or_empty_is_absent(self):
+        from Bridge.Core.service import Service
+        service = Service(self.store, plugin_folder=self.tmp / 'Plugins')
+        self.addCleanup(service.jobs.pool.shutdown, cancel_futures=True)
+        folder = self.tmp / 'arch'
+        folder.mkdir()
+        base = dict(id='n1', name='Нов', type='frames', storage='folder', path=str(folder))
+        for empty in (None, ''):
+            with self.subTest(template=empty):
+                service.save_settings(dict(archives=[dict(base, template=empty)]))
+                saved = self.settings.__class__(self.store).value['archives'][0]
+                self.assertNotIn('template', saved)
+                self.assertIsNone(saved['accepts'])
+        for wrong in (['frames'], {'a': 1}, 5):
+            with self.subTest(template=wrong):
+                with self.assertRaises(ValueError) as caught:
+                    service.save_settings(dict(archives=[dict(base, template=wrong)]))
+                self.assertEqual(str(caught.exception), 'Непознат шаблон.')
+                with self.assertRaises(ValueError) as caught:
+                    archives.normalize(dict(id='n2', template=wrong), strict=True)
+                self.assertEqual(str(caught.exception), 'Непознат шаблон.')
+        self.assertNotIn('template', archives.normalize(dict(id='n3', template=None)))
+        self.assertNotIn('template', archives.normalize(dict(id='n4', template='')))
+
+    def test_invalid_template_in_profile_loads(self):
+        import json
+        profile = dict(version=1, archives=[
+            dict(id='a1', name='A', path='', identity=None, template=1),
+            dict(id='a2', name='B', path='', identity=None, template=['x']),
+            dict(id='plugin-p-c', name='P', path='', ownerPlugin='p', template=1),
+            dict(id='shared-1', name='S', path='', sharedSource={'a': 1}, template=['x']),
+            dict(id='a3', name='C', path='', identity=None, template={'a': 1})])
+        (self.store.folder / 'profile.json').write_text(json.dumps(profile), encoding='utf-8')
+        loaded = Settings(self.store).value['archives']
+        self.assertEqual([a['id'] for a in loaded], ['a1', 'a2', 'plugin-p-c', 'shared-1', 'a3'])
+        self.assertTrue(all('template' not in a for a in loaded))
+        self.assertTrue(all(a['accepts'] is None for a in loaded))
+
     def test_routes(self):
         from Bridge.Core.service import Service
         service = Service(self.store, plugin_folder=self.tmp / 'Plugins')
@@ -126,6 +164,15 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(len(service.call('archive.templates.list', {})), 10)
         service.call('archive.templates.delete', dict(id=saved['id']))
         self.assertEqual(len(service.call('archive.templates.list', {})), 9)
+
+    def test_formats_route(self):
+        from Bridge.Core.service import Service
+        service = Service(self.store, plugin_folder=self.tmp / 'Plugins')
+        self.addCleanup(service.jobs.pool.shutdown, cancel_futures=True)
+        result = service.call('archive.formats.list', {})
+        self.assertEqual([g['id'] for g in result], list(formats.GROUPS))
+        self.assertEqual(len(result), 14)
+        self.assertEqual(result[0], dict(id='fits', label='FITS'))
 
 
 if __name__ == '__main__':

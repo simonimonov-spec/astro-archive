@@ -134,6 +134,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             if not self.allowed(True):return self.send(403,dict(error='Неразрешена заявка.'))
+            if urlsplit(self.path).path[len(self.server.prefix):]=='api/upload':return self.send(200,receive_drop(self))
             if urlsplit(self.path).path[len(self.server.prefix):]!='api/rpc':return self.send(404,dict(error='Непозната команда.'))
             length=int(self.headers.get('Content-Length','0'))
             if not 0<length<=4_000_000:raise ValueError('Заявката е твърде голяма.')
@@ -168,6 +169,33 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200,dict(type='response',id=ident,ok=False,**error_payload(error)))
         except (BrokenPipeError,ConnectionResetError,ConnectionAbortedError):pass
         except Exception as error:self.send(400,dict(error=str(error)))
+
+def receive_drop(handler):
+    """Beta 1.3 UI: one file dropped from Explorer onto the archive. A browser does not
+    reveal the real path, so the file is written to Drop/<session>/<path> and imported from there."""
+    import re, shutil
+    q=parse_qs(urlsplit(handler.path).query)
+    session=q.get('session',[''])[0];name=q.get('name',[''])[0]
+    if not re.fullmatch(r'[0-9a-f]{32}',session) or not name:raise ValueError('Невалидно пуснат файл.')
+    length=int(handler.headers.get('Content-Length','0'))
+    if not 0<=length<=64*1024**3:raise ValueError('Файлът е твърде голям.')
+    drops=Path(handler.server.service.store.folder)/'Drop';drops.mkdir(exist_ok=True)
+    folder=drops/session
+    if not folder.exists():
+        # A finished import removes its own drop; this clears drops left by a cancelled one.
+        # Recent ones may still wait in "Какво внасяш?".
+        for old in drops.iterdir():
+            if time.time()-old.stat().st_mtime>3600:shutil.rmtree(old,ignore_errors=True)
+        folder.mkdir()
+    target=within(folder,name.replace('\\','/'),existing=False)
+    target.parent.mkdir(parents=True,exist_ok=True)
+    with target.open('xb') as output:
+        left=length
+        while left:
+            chunk=handler.rfile.read(min(left,4*1024*1024))
+            if not chunk:raise ConnectionAbortedError()
+            output.write(chunk);left-=len(chunk)
+    return dict(folder=str(folder))
 
 def open_browser(url):
     edge=Path(os.environ.get('ProgramFiles(x86)',r'C:\Program Files (x86)'))/'Microsoft/Edge/Application/msedge.exe'

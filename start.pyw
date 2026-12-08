@@ -5,13 +5,29 @@ import json, os, sys, traceback
 ROOT = Path(__file__).resolve().parent
 
 
-def startup_text(key, fallback, *arguments):
+def data_folder(root=ROOT):
+    """The database folder named by Backend/Cache/data-location.json, or the default."""
+    default = root / 'Backend' / 'Cache' / 'data'
     try:
-        path = ROOT / 'Backend' / 'Cache' / 'data' / 'profile.json'
-        with path.open(encoding='utf-8-sig') as stream:
-            language = json.load(stream)['preferences']['languageId']
+        with (root / 'Backend' / 'Cache' / 'data-location.json').open(encoding='utf-8-sig') as stream:
+            folder = json.load(stream).get('folder')
+        if isinstance(folder, str) and folder.strip() and Path(folder).is_dir():
+            return Path(folder)
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return default
+
+
+def startup_language(root=ROOT):
+    try:
+        with (data_folder(root) / 'profile.json').open(encoding='utf-8-sig') as stream:
+            return json.load(stream)['preferences']['languageId']
     except (OSError, ValueError, KeyError, TypeError):
-        language = 'en'
+        return 'en'
+
+
+def startup_text(key, fallback, *arguments):
+    language = startup_language()
     try:
         path = ROOT / 'Bridge' / 'Desktop' / 'startup-locales.json'
         with path.open(encoding='utf-8') as stream:

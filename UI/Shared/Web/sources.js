@@ -29,7 +29,12 @@
       watch: 'Наблюдавани папки', watchHint: 'Нови кадри от N.I.N.A., ASIAIR или друга програма се внасят сами, когато файлът е готов.',
       watchAdd: 'Добави папка', watchOn: 'Автоматично внасяне', remove: 'Премахни', shares: 'Мрежови пътища на телескопи',
       sharesHint: 'Например \\\\seestar.local\\EMMC Images. Когато пътят стане достъпен, програмата предлага внасяне.',
-      shareAdd: 'Добави път', save: 'Запази', saved: 'Запазено.', sort: 'Подреди', sortFolders: 'По папки'
+      shareAdd: 'Добави път', save: 'Запази', saved: 'Запазено.', sort: 'Подреди', sortFolders: 'По папки',
+      whereFrom: 'Откъде внасяш?', detectedNow: 'открит сега', recentlyUsed: 'последно', browse: 'Разгледай…', browseHint: 'прозорец на Windows',
+      waiting: 'Чака избор', waitingHint: 'Избери в отворения прозорец на Windows.', showWindow: 'Покажи прозореца',
+      history: 'История', historyHint: 'Последните папки и откъде са', historyEmpty: 'Още няма внасяния от папки.',
+      kind_folder: 'Папка', kind_auto: 'Разпознаване',
+      watchAuto: 'Внасяй без питане', watchAsk: 'Първо питай', watchReady: 'Нови файлове в {folder}: {count}', skip: 'Пропусни'
     },
     en: {
       menu: 'From a telescope or program', menuHint: 'Seestar, Dwarf, Vespera, ASIAIR, N.I.N.A., Siril',
@@ -54,7 +59,12 @@
       watch: 'Watched folders', watchHint: 'New frames from N.I.N.A., ASIAIR or another program are imported once the file is complete.',
       watchAdd: 'Add folder', watchOn: 'Automatic import', remove: 'Remove', shares: 'Telescope network paths',
       sharesHint: 'For example \\\\seestar.local\\EMMC Images. When the path becomes reachable, the program offers an import.',
-      shareAdd: 'Add path', save: 'Save', saved: 'Saved.', sort: 'Sort', sortFolders: 'By folders'
+      shareAdd: 'Add path', save: 'Save', saved: 'Saved.', sort: 'Sort', sortFolders: 'By folders',
+      whereFrom: 'Where are you importing from?', detectedNow: 'detected now', recentlyUsed: 'recent', browse: 'Browse…', browseHint: 'Windows window',
+      waiting: 'Waiting for your choice', waitingHint: 'Choose in the open Windows window.', showWindow: 'Show the window',
+      history: 'History', historyHint: 'Recent folders and where they came from', historyEmpty: 'No imports from folders yet.',
+      kind_folder: 'Folder', kind_auto: 'Detection',
+      watchAuto: 'Import without asking', watchAsk: 'Ask first', watchReady: 'New files in {folder}: {count}', skip: 'Skip'
     }
   };
   const L = (key, values = {}) => {
@@ -87,7 +97,11 @@
       const cards = node('div', null, 'flow-cards source-kinds');
       for (const [kind, icon, title, hint] of KINDS) {
         const item = card(icon, TEXT.en[title] || TEXT.bg[title] ? L(title) : title, L(hint));
-        item.onclick = () => { dialog.close(); open(kind).catch(error => U.error('archive', error)); };
+        item.onclick = async () => {
+          dialog.close();
+          try { const target = await pickFolder(); if (target) await open(kind, target.path); }
+          catch (error) { U.error('archive', error); }
+        };
         cards.append(item);
       }
       const actions = node('div', null, 'function-actions');
@@ -156,6 +170,50 @@
     window.dispatchEvent(new CustomEvent('astroarchive-python-index-changed'));
   }
 
+  // Quick choice of a folder (variant C): detected telescopes, recent folders, or Windows.
+  // Resolves to {path} for a quick choice, {} for "Browse…" (the server opens Windows), or null.
+  async function pickFolder() {
+    const quick = await P.call('archive.folders.quick').catch(() => ({ recent: [], detected: [] }));
+    if (!quick.recent.length && !quick.detected.length) return {};
+    return new Promise(resolve => {
+      let chosen = null;
+      const dialog = U.modal(L('whereFrom'), (body, box) => {
+        box.classList.add('source-quick-dialog');
+        const cards = node('div', null, 'flow-cards source-quick');
+        const place = (icon, title, hint, value) => {
+          const item = card(icon, title, hint); item.title = value.path || '';
+          item.onclick = () => { chosen = value; box.close(); }; cards.append(item);
+        };
+        for (const item of quick.detected) place('◉', item.label + ' · ' + (item.drive || ''), L('detectedNow'), { path: item.path });
+        for (const path of quick.recent) place('↺', path.split(/[\\/]/).filter(Boolean).slice(-2).join('\\'), L('recentlyUsed'), { path });
+        place('⌕', L('browse'), L('browseHint'), {});
+        const actions = node('div', null, 'function-actions'); actions.append(button(L('cancel'), () => box.close()));
+        body.append(cards, actions);
+      });
+      dialog.addEventListener('close', () => resolve(chosen));
+    });
+  }
+
+  // While a Windows dialog waits, show where it is and let the user bring it back or cancel it.
+  const dialogs = { waiting: false };
+  window.AstroArchiveDialogs = dialogs;
+  let waitCard = null;
+  window.addEventListener('astroarchive-python-event', event => {
+    const detail = event.detail || {};
+    if (detail.name === 'dialog.opened') {
+      dialogs.waiting = true;
+      waitCard?.remove();
+      waitCard = node('div', null, 'source-notice source-waiting'); waitCard.setAttribute('role', 'status');
+      waitCard.append(node('strong', '⌛ ' + L('waiting')), node('small', L('waitingHint')),
+        button(L('showWindow'), () => P.call('dialog.focus'), 'primary-button'), button(L('cancel'), () => P.call('dialog.cancel')));
+      document.body.append(waitCard);
+    }
+    if (detail.name === 'dialog.closed') {
+      dialogs.waiting = false;
+      waitCard?.remove(); waitCard = null;
+    }
+  });
+
   // Settings: profiles, watched folders and network paths ---------------------------
   async function settings() {
     const [profiles, sources] = await Promise.all([P.call('archive.profiles.get'), P.call('archive.sources.list')]);
@@ -179,7 +237,10 @@
           const select = node('select'); for (const kind of ['nina', 'asiair', 'siril', 'folder']) { const o = node('option', kind === 'folder' ? L('folder') : KINDS.find(k => k[0] === kind)[2]); o.value = kind; select.append(o); }
           select.value = item.kind; select.onchange = () => { item.kind = select.value; };
           const toggle = node('label', null, 'checkbox-field'); toggle.append(on, node('span', L('watchOn')));
-          row.append(node('code', item.path), select, toggle, button(L('remove'), () => { watch.splice(index, 1); renderWatch(); }));
+          // Beta 1.3 UI: import at once or ask with a notice first.
+          const ask = node('select'); for (const [value, label] of [['', 'watchAuto'], ['ask', 'watchAsk']]) { const o = node('option', L(label)); o.value = value; ask.append(o); }
+          ask.value = item.ask ? 'ask' : ''; ask.onchange = () => { item.ask = ask.value === 'ask'; };
+          row.append(node('code', item.path), select, toggle, ask, button(L('remove'), () => { watch.splice(index, 1); renderWatch(); }));
           return row;
         }));
       };
@@ -219,12 +280,24 @@
       button(L('noticeLater'), () => { close(); return P.call('archive.sources.dismiss', { path: item.path }); }));
     document.body.append(box);
   }
+  // Beta 1.3 UI: a watched folder that asks first.
+  const asked = new Set();
+  function ready(item) {
+    if (!item?.id || asked.has(item.id)) return;
+    asked.add(item.id);
+    const box = node('div', null, 'source-notice'); box.setAttribute('role', 'status');
+    const answer = accept => { box.classList.add('closing'); setTimeout(() => box.remove(), 260); asked.delete(item.id); return P.call('archive.sources.watch.answer', { id: item.id, accept }); };
+    box.append(node('strong', L('watchReady', { folder: item.path.split(/[\\/]/).filter(Boolean).at(-1) || item.path, count: n(item.count, 0) })), node('small', item.path),
+      button(L('noticeImport'), () => answer(true), 'primary-button'), button(L('skip'), () => answer(false)));
+    document.body.append(box);
+  }
   window.addEventListener('astroarchive-python-event', event => {
     const detail = event.detail || {};
+    if (detail.name === 'source.watch.ready') ready(detail);
     if (detail.name === 'source.detected') notice(detail);
     if (detail.name === 'source.imported') window.dispatchEvent(new CustomEvent('astroarchive-python-index-changed'));
   });
-  P.call('archive.sources.list').then(state => { for (const item of state.detected || []) notice(item); }).catch(() => {});
+  P.call('archive.sources.list').then(state => { for (const item of state.detected || []) notice(item); for (const item of state.waiting || []) ready(item); }).catch(() => {});
 
   // Import menu item -----------------------------------------------------------------------
   const menu = document.getElementById('archive-import-menu');
@@ -233,9 +306,40 @@
       menu.hidden = true; document.getElementById('archive-import')?.setAttribute('aria-expanded', 'false'); choose();
     });
     item.setAttribute('role', 'menuitem');
-    item.append(window.AstroArchiveArchiveIcons.create('telescope'), node('span', L('menu')), node('small', L('menuHint')));
+    const label = node('span', L('menu')), hint = node('small', L('menuHint'));
+    item.append(window.AstroArchiveArchiveIcons.create('telescope'), label, hint);
     menu.append(item);
+    // The language is applied after this script runs; refresh the text whenever the menu opens.
+    // Beta 1.3 UI: 4th item, the import history (folder and its program or telescope).
+    const past = button('', () => { menu.hidden = true; document.getElementById('archive-import')?.setAttribute('aria-expanded', 'false'); return history(); });
+    past.setAttribute('role', 'menuitem');
+    const pastLabel = node('span', L('history')), pastHint = node('small', L('historyHint'));
+    const pastIcon = node('span', null, 'archive-icon'); pastIcon.innerHTML = window.AstroArchiveIcons.markup('history');
+    past.append(pastIcon, pastLabel, pastHint); menu.append(past);
+    document.getElementById('archive-import')?.addEventListener('click', () => { label.textContent = L('menu'); hint.textContent = L('menuHint'); pastLabel.textContent = L('history'); pastHint.textContent = L('historyHint'); });
+  }
+  const kindName = kind => (KINDS.find(k => k[0] === kind) && !['auto', 'folder'].includes(kind) ? KINDS.find(k => k[0] === kind)[2] : L('kind_' + kind));
+  async function history() {
+    const list = await P.call('archive.import.history');
+    U.modal(L('history'), (body, box) => {
+      box.classList.add('source-quick-dialog');
+      if (!list.length) { body.append(node('p', L('historyEmpty'), 'function-note')); return; }
+      const cards = node('div', null, 'flow-cards source-quick');
+      for (const item of list) {
+        const entry = card('↺', item.path.split(/[\\/]/).filter(Boolean).slice(-2).join('\\'), kindName(item.kind) + ' · ' + new Date(item.time * 1000).toLocaleDateString(i18n.locale));
+        entry.title = item.path;
+        entry.onclick = async () => {
+          box.close();
+          try {
+            if (item.kind === 'folder') await window.AstroArchiveTags.importWithTags({ folder: true, path: item.path });
+            else await open(item.kind, item.path);
+          } catch (error) { U.error('archive', error); }
+        };
+        cards.append(entry);
+      }
+      body.append(cards);
+    });
   }
 
-  window.AstroArchiveSources = { choose, open, settings, L };
+  window.AstroArchiveSources = { choose, open, settings, pickFolder, L };
 })();

@@ -15,7 +15,13 @@ from Backend.Foundation.runtime import digest
 
 STATUSES = ('active', 'paused', 'done')
 SOURCES = ('files', 'assets')
-LIMITS = dict(name=80, description=600, notes=4000, targets=20, goals=12, groups=40, items=20000)
+LIMITS = dict(name=80, description=600, notes=4000, targets=20, goals=12, groups=40, items=20000, shown=500, tasks=200, charts=12)
+# Beta 1.3 UI: project types. "simple" collects and shows; "work" adds goals, tasks and charts;
+# "auto" adds automation, automatic or manual intake and an optional end.
+TYPES = ('simple', 'work', 'auto')
+METRICS = ('exposure', 'frames', 'files')
+SPLITS = ('filter', 'night', 'telescope', 'category', 'object')
+ENDS = ('never', 'goals', 'date', 'frames', 'hours')
 
 
 def _text(value, limit, field):
@@ -52,8 +58,55 @@ def validate(document):
     status = document.get('status') or 'active'
     if status not in STATUSES:
         raise ValueError('Непознато състояние на плана.')
+    kind = document.get('type') or 'work'  # plans made before the types are work plans
+    if kind not in TYPES:
+        raise ValueError('Непознат вид проект.')
+    shown = document.get('shown') or []
+    if not isinstance(shown, list) or len(shown) > LIMITS['shown']:
+        raise ValueError('Най-много 500 показани файла.')
+    shown = [dict(source=s, id=i) for s, i in Plans._refs(shown)]
+    tasks = document.get('tasks') or []
+    if not isinstance(tasks, list) or len(tasks) > LIMITS['tasks']:
+        raise ValueError('Най-много 200 задачи.')
+    clean_tasks = []
+    for task in tasks:
+        if not isinstance(task, dict) or not _text(task.get('text'), 200, 'Задача'):
+            raise ValueError('Задачата трябва да има текст.')
+        clean_tasks.append(dict(id=_text(task.get('id') or 'task-' + uuid.uuid4().hex, 60, 'Задача'), text=_text(task['text'], 200, 'Задача'), done=task.get('done') is True))
+    charts = document.get('charts') or []
+    if not isinstance(charts, list) or len(charts) > LIMITS['charts']:
+        raise ValueError('Най-много 12 диаграми.')
+    clean_charts = []
+    for chart in charts:
+        if not isinstance(chart, dict) or chart.get('metric') not in METRICS or chart.get('split') not in SPLITS or chart.get('kind', 'bar') not in ('bar', 'line'):
+            raise ValueError('Невалидна диаграма.')
+        clean_charts.append(dict(id=_text(chart.get('id') or 'chart-' + uuid.uuid4().hex, 60, 'Диаграма'), metric=chart['metric'], split=chart['split'],
+                                 kind=chart.get('kind', 'bar'), title=_text(chart.get('title'), 60, 'Заглавие'), shown=chart.get('shown') is True))
+    intake = document.get('intake') or 'auto'
+    if intake not in ('auto', 'manual'):
+        raise ValueError('Непознат начин на внасяне в проекта.')
+    end = document.get('end') or {}
+    end_kind = end.get('kind') if isinstance(end, dict) else None
+    end_kind = end_kind or 'never'
+    if end_kind not in ENDS:
+        raise ValueError('Непознат край на проекта.')
+    end_value = None
+    if end_kind == 'date':
+        end_value = _text(end.get('value'), 10, 'Дата')
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', end_value):
+            raise ValueError('Датата е във вид ГГГГ-ММ-ДД.')
+    elif end_kind in ('frames', 'hours'):
+        try:
+            end_value = float(end.get('value'))
+        except (TypeError, ValueError):
+            raise ValueError('Краят трябва да е число.') from None
+        if not 0 < end_value <= 1_000_000:
+            raise ValueError('Краят трябва да е положително число.')
+    ended = document.get('endedAt')
     return dict(name=name, description=_text(document.get('description'), LIMITS['description'], 'Описание'),
-                targets=targets, goals=clean_goals, status=status, notes=_text(document.get('notes'), LIMITS['notes'], 'Бележки'))
+                targets=targets, goals=clean_goals, status=status, notes=_text(document.get('notes'), LIMITS['notes'], 'Бележки'),
+                type=kind, shown=shown, tasks=clean_tasks, charts=clean_charts, intake=intake,
+                end=dict(kind=end_kind, value=end_value), endedAt=float(ended) if isinstance(ended, (int, float)) and end_kind != 'never' else None)
 
 
 class Plans:
@@ -62,19 +115,13 @@ class Plans:
         self.store = catalog.store
 
     # Plans -----------------------------------------------------------------------------
-    def _load(self, ident):
-        with self.store.db() as db:
-            row = db.execute('SELECT * FROM plans WHERE id=?', (str(ident),)).fetchone()
-        if not row:
-            raise ValueError('Планът не е намерен.')
-        return dict(json.loads(row['document']), id=row['id'], created=row['created'], updated=row['updated'])
-
     def list(self):
         with self.store.db() as db:
             rows = db.execute('SELECT * FROM plans ORDER BY updated DESC').fetchall()
         result = []
         for row in rows:
             plan = dict(json.loads(row['document']), id=row['id'], created=row['created'], updated=row['updated'])
+            plan.setdefault('type', 'work')
             found = self.catalog.search.search(self._scope(plan), limit=1)
             frames = self.catalog.search.search(dict(self._scope(plan), category=['frame']), limit=1, group='archive')
             plan['files'] = found['total']
@@ -83,8 +130,11 @@ class Plans:
         return dict(plans=result)
 
     def save(self, document):
+        ident = str(document.get('id') or '') if isinstance(document, dict) else ''
+        if ident:  # fields the editor does not send (shown files, tasks, charts...) are kept
+            old = {k: v for k, v in self._load(ident).items() if k not in ('id', 'created', 'updated')}
+            document = dict(old, **document)
         clean = validate(document)
-        ident = str(document.get('id') or '')
         now = time.time()
         with self.store.db() as db:
             if ident:
@@ -109,7 +159,23 @@ class Plans:
         self.catalog.events.emit('plans.changed', id=ident)
         return dict(deleted=True)
 
+    def _load(self, ident):
+        with self.store.db() as db:
+            row = db.execute('SELECT * FROM plans WHERE id=?', (str(ident),)).fetchone()
+        if not row:
+            raise ValueError('Планът не е намерен.')
+        document = json.loads(row['document'])
+        if 'type' not in document:  # older plans: fill the new fields with their defaults
+            document = validate(dict(document, type='work'))
+        return dict(document, id=row['id'], created=row['created'], updated=row['updated'])
+
     def get(self, ident):
+        # A finite automated project ends as soon as it is looked at past its end,
+        # with or without its automation switched on.
+        plan = self._overview(ident)
+        return self._overview(ident) if self._end_now(plan) else plan
+
+    def _overview(self, ident):
         plan = self._load(ident)
         scope = self._scope(plan)
         search = self.catalog.search
@@ -118,12 +184,47 @@ class Plans:
         nights = search.search(dict(scope, category=['frame', 'stack', 'photo', 'calibration']), limit=1, group='night')['groups']
         done = {g['value']: g['exposure'] for g in filters}
         goals = [dict(goal, doneHours=(sum(done.values()) if not goal['filter'] else done.get(goal['filter'], 0)) / 3600) for goal in plan['goals']]
+        parts = [min(1, g['doneHours'] / g['hours']) for g in goals] + [1 if t['done'] else 0 for t in plan['tasks']]
+        shown = [r['id'] for r in plan['shown']]
+        gallery = search.search(dict(ids=shown), [['night', 'asc'], ['name', 'asc']], LIMITS['shown'])['rows'] if shown else []
         plan.update(groups=self.groups(ident), overview=dict(
             categories=categories, filters=filters, goals=goals,
             nights=sorted((g for g in nights if g['value']), key=lambda g: g['value'], reverse=True)[:60],
             files=sum(g['count'] for g in categories), bytes=sum(g['bytes'] for g in categories),
-            exposure=sum(g['exposure'] for g in filters)))
+            exposure=sum(g['exposure'] for g in filters),
+            progress=round(100 * sum(parts) / len(parts)) if parts and plan['type'] != 'simple' else None,
+            tasksLeft=sum(not t['done'] for t in plan['tasks']),
+            charts=[dict(chart, points=self.chart_points(scope, chart)) for chart in plan['charts']],
+            gallery=gallery))
         return plan
+
+    def chart_points(self, scope, chart):
+        """Values of one chart: hours or frames of the frames, or all files, split by a field."""
+        filters = dict(scope, category=['frame']) if chart['metric'] != 'files' else scope
+        groups = self.catalog.search.search(filters, limit=1, group=chart['split'])['groups'] or []
+        points = [dict(label=g['value'] or '—', value=round(g['exposure'] / 3600, 2) if chart['metric'] == 'exposure' else g['count']) for g in groups]
+        return sorted(points, key=lambda p: p['label'])[:60] if chart['split'] == 'night' else sorted(points, key=lambda p: -p['value'])[:60]
+
+    def check_end(self, ident):
+        """Whether a finite project has ended (it gets ``endedAt``: later frames no longer join it)."""
+        return bool(self.get(ident)['endedAt'])
+
+    def _end_now(self, plan):
+        end = plan['end']
+        if plan['type'] != 'auto' or plan['endedAt'] or end['kind'] == 'never':
+            return False
+        overview = plan['overview']
+        frames = sum(g['count'] for g in overview['filters'])
+        reached = (end['kind'] == 'goals' and overview['goals'] and all(g['doneHours'] >= g['hours'] for g in overview['goals'])
+                   or end['kind'] == 'date' and time.strftime('%Y-%m-%d') > end['value']
+                   or end['kind'] == 'frames' and frames >= end['value']
+                   or end['kind'] == 'hours' and overview['exposure'] / 3600 >= end['value'])
+        if reached:
+            document = {k: v for k, v in plan.items() if k not in ('id', 'created', 'updated', 'groups', 'overview')}
+            with self.store.db() as db:
+                db.execute('UPDATE plans SET document=? WHERE id=?', (json.dumps(dict(document, endedAt=time.time(), status='done'), ensure_ascii=False), plan['id']))
+            self.catalog.events.emit('plans.changed', id=plan['id'])
+        return bool(reached)
 
     # Groups and items -------------------------------------------------------------------
     def groups(self, plan):
@@ -232,9 +333,11 @@ class Plans:
                 return dict(ids=self._manual(plan['id'], group))
             return dict(self._scope(plan), **found['filters'])
         extra = self._manual(plan['id'])
-        if plan['targets']:
-            return dict(objects=plan['targets'], extraIds=extra)
-        return dict(ids=extra)
+        until = dict(before=plan['endedAt']) if plan.get('endedAt') else {}
+        # An automated project with manual intake holds only the files given to it.
+        if plan['targets'] and not (plan.get('type') == 'auto' and plan.get('intake') == 'manual'):
+            return dict(objects=plan['targets'], extraIds=extra, **until)
+        return dict(ids=extra, **until)
 
     def files(self, plan, group=None, filters=None, sort=None, limit=200, offset=0):
         plan = self._load(plan)

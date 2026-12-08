@@ -499,6 +499,10 @@
         "destination": "tests/test_import_modes.py"
       },
       {
+        "source": "tests/test_manual_placement.py",
+        "destination": "tests/test_manual_placement.py"
+      },
+      {
         "source": "tests/test_locate.py",
         "destination": "tests/test_locate.py"
       },
@@ -715,6 +719,14 @@
         "destination": "UI/Shared/Web/sources.css"
       },
       {
+        "source": "UI/Shared/Web/archive-create.js",
+        "destination": "UI/Shared/Web/archive-create.js"
+      },
+      {
+        "source": "UI/Shared/Web/archive-create.css",
+        "destination": "UI/Shared/Web/archive-create.css"
+      },
+      {
         "source": "tests/test_archive_database.py",
         "destination": "tests/test_archive_database.py"
       },
@@ -765,6 +777,26 @@
       {
         "source": "tests/test_archive_context.py",
         "destination": "tests/test_archive_context.py"
+      },
+      {
+        "source": "UI/Archive/Web/selection.js",
+        "destination": "UI/Archive/Web/selection.js"
+      },
+      {
+        "source": "Bridge/Desktop/clipboard.py",
+        "destination": "Bridge/Desktop/clipboard.py"
+      },
+      {
+        "source": "tests/test_explorer_actions.py",
+        "destination": "tests/test_explorer_actions.py"
+      },
+      {
+        "source": "tests/test_import_history.py",
+        "destination": "tests/test_import_history.py"
+      },
+      {
+        "source": "tests/test_project_types.py",
+        "destination": "tests/test_project_types.py"
       }
     ],
     "astro-archive-plugin-archive-overview": [

@@ -35,6 +35,7 @@
   <link rel="stylesheet" href="picker.css">
   <link rel="stylesheet" href="tags.css">
   <link rel="stylesheet" href="sources.css">
+  <link rel="stylesheet" href="archive-create.css">
   <link rel="stylesheet" href="Plans/plans.css">
   <link rel="stylesheet" href="preparation-layout.css">
   <link rel="stylesheet" href="Analysis/viewer-layout.css">
@@ -72,11 +73,14 @@
   <script src="controls.js" defer></script>
   <script src="header.js" defer></script>
   <script src="Archive/sorting.js" defer></script>
+  <script src="Archive/selection.js" defer></script>
   <script src="Archive/context-menu.js" defer></script>
   <script src="app.js" defer></script>
   <script src="tags.js" defer></script>
+  <script src="archive-create.js" defer></script>
   <script src="python/dashboard.js" defer></script>
   <script src="sources.js" defer></script>
+  <script src="diagnostics-db.js" defer></script>
   <script src="Plans/plans.js" defer></script>
   <script src="shortcuts.js" defer></script>
 </head>
@@ -119,12 +123,12 @@
           </aside>
 
           <section class="panel content-panel" aria-label="Съдържание на папката">
-            <div class="content-toolbar"><div class="archive-actions"><label class="checkbox-field"><input type="checkbox" id="archive-only-frames" checked><span data-i18n="archive.onlyFrames">Само кадри</span></label><button type="button" id="archive-import" class="primary-button" data-i18n="archive.import" aria-haspopup="menu" aria-expanded="false" aria-controls="archive-import-menu">Внеси файлове ▾</button><button type="button" id="refresh" class="quiet-button archive-refresh-button archive-icon-button" title="Обнови"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.6-2.2L20 8M4 16l2.3 3.2A7 7 0 0 0 17.9 17"/></svg><span class="sr-only">Обнови</span></button></div><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Търси в тази папка…" maxlength="120" aria-label="Търси в текущата папка"></label></div>
+            <div class="content-toolbar"><div class="archive-actions"><label class="checkbox-field"><input type="checkbox" id="archive-only-frames" checked><span data-i18n="archive.onlyFrames">Само кадри</span></label><button type="button" id="archive-import" class="primary-button" data-i18n="archive.import" aria-haspopup="menu" aria-expanded="false" aria-controls="archive-import-menu">Внеси файлове ▾</button><span class="archive-clipboard-actions" role="group" aria-label="Копиране и местене"><button type="button" id="archive-copy" class="quiet-button archive-icon-button" data-clip="copy"></button><button type="button" id="archive-cut" class="quiet-button archive-icon-button" data-clip="cut"></button><button type="button" id="archive-paste" class="quiet-button archive-icon-button" data-clip="paste"></button><button type="button" id="archive-new-folder" class="quiet-button archive-icon-button" data-clip="newFolder"></button></span><button type="button" id="refresh" class="quiet-button archive-refresh-button archive-icon-button" title="Обнови"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.6-2.2L20 8M4 16l2.3 3.2A7 7 0 0 0 17.9 17"/></svg><span class="sr-only">Обнови</span></button></div><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Търси в тази папка…" maxlength="120" aria-label="Търси в текущата папка"></label></div>
             <div id="archive-filter-summary" class="archive-filter-summary" aria-label="Избрани филтри" hidden data-i18n-aria-label="archive.selectedFilters"></div>
             <div id="error-banner" class="error-banner" role="alert" hidden></div>
             <div class="table-scroll">
               <table><thead><tr><th scope="col" data-i18n="table.name">Име</th><th scope="col" data-i18n="table.type">Тип</th><th scope="col" data-i18n="table.size">Размер</th><th scope="col" data-i18n="table.modified">Променен</th><th scope="col"><span class="sr-only" data-i18n="table.actions">Действия</span></th></tr></thead><tbody id="files"></tbody></table>
-              <div id="empty" class="empty-state"><div class="empty-orbit" aria-hidden="true">◎</div><h2>Място за твоите наблюдения</h2><p id="empty-message">Зареждане на запазените места за архивите…</p><button type="button" data-storage-settings class="quiet-button" data-i18n="settings.storage">Папки и програми…</button> <button type="button" id="empty-shared-source" class="quiet-button" hidden data-i18n="archive.chooseShared">Избери споделен архив…</button></div>
+              <div id="empty" class="empty-state"><div class="empty-orbit" aria-hidden="true">◎</div><h2>Място за твоите наблюдения</h2><p id="empty-message">Зареждане на запазените места за архивите…</p><button type="button" data-storage-settings class="quiet-button" data-i18n="settings.storage">Папки и програми…</button> <button type="button" id="empty-shared-source" class="quiet-button" hidden data-i18n="archive.chooseShared">Избери споделен архив…</button> <button type="button" id="empty-create-archive" class="primary-button" hidden data-i18n="create.create">Създай архив</button></div>
             </div>
             <footer class="table-footer"><div class="archive-location"><nav id="breadcrumbs" aria-label="Текуща папка"></nav><div class="folder-description"><span id="folder-path">Избери архив</span><span id="loading" class="loading-label" hidden>Зареждане…</span></div></div><span id="folder-counts">Само съдържанието на избраната папка</span><div class="pagination"><span id="page-label"></span><button type="button" id="previous" class="icon-button" aria-label="Предишна страница" disabled>←</button><button type="button" id="next" class="icon-button" aria-label="Следваща страница" disabled>→</button></div></footer>
           </section>
@@ -153,6 +157,8 @@
     <div class="panel-heading"><h2 id="settings-heading" data-i18n="settings.title">Настройки</h2><button type="button" class="icon-button" id="settings-close" data-i18n-aria-label="settings.close" aria-label="Затвори настройките">×</button></div>
     <nav class="settings-tabs" role="tablist" data-i18n-aria-label="settings.sections" aria-label="Раздели на настройките">
       <button type="button" id="settings-tab-appearance" role="tab" aria-selected="true" aria-controls="settings-panel-appearance" data-settings-tab="appearance" data-i18n="settings.appearance">Външен вид</button>
+      <!-- Beta 1.3 UI: archives and the database folder -->
+      <button type="button" id="settings-tab-archives" role="tab" aria-selected="false" aria-controls="settings-panel-archives" tabindex="-1" data-settings-tab="archives" data-i18n="settings.archivesTab">Архиви</button>
       <button type="button" id="settings-tab-customization" role="tab" aria-selected="false" aria-controls="settings-panel-customization" tabindex="-1" data-settings-tab="customization" data-i18n="settings.customization">Къстамизация</button>
       <button type="button" id="settings-tab-plugins" role="tab" aria-selected="false" aria-controls="settings-panel-plugins" tabindex="-1" data-settings-tab="plugins" data-i18n="plugins.title">Плъгини</button>
       <button type="button" id="settings-tab-language" role="tab" aria-selected="false" aria-controls="settings-panel-language" tabindex="-1" data-settings-tab="language" data-i18n="settings.languageTab">Език</button>
@@ -175,6 +181,19 @@
         <p class="settings-note" data-i18n="settings.motionNote">Зачита се и системната настройка за намалено движение.</p>
         <p class="settings-note" data-i18n="settings.preview">Промените се виждат веднага. Запазват се с „Запази“.</p>
         <button type="button" class="quiet-button" data-storage-settings data-i18n="settings.storage">Папки и програми…</button>
+      </section>
+      <section id="settings-panel-archives" class="settings-section" role="tabpanel" aria-labelledby="settings-tab-archives" hidden>
+        <div id="archive-manager">
+          <p id="archive-manager-status" class="settings-note" role="status"></p>
+          <section class="custom-block am-block"><h3 data-i18n="manage.title">Архиви</h3><p class="settings-note" data-i18n="manage.hint">Създавай, променяй и махай архиви. Подробната структура и показваната информация са в Къстамизация.</p>
+            <div id="archive-manager-list" class="am-list"></div>
+            <div class="custom-actions"><button type="button" id="archive-manager-new" class="quiet-button" data-i18n="manage.new">Нов архив</button></div></section>
+          <section id="database-location" class="custom-block am-block"><h3 data-i18n="database.title">Място на базата данни</h3>
+            <p id="database-current" class="am-db-line"></p><p id="database-pending" class="am-db-line" hidden></p><p id="database-error" class="am-db-error" role="alert" hidden></p>
+            <div class="custom-actions"><button type="button" id="database-change" class="quiet-button" data-i18n="database.change">Смени…</button><button type="button" id="database-default" class="quiet-button" data-i18n="database.default">Върни по подразбиране</button></div>
+            <p class="settings-note" data-i18n="database.note">Прилага се при следващо стартиране.</p></section>
+          <section class="custom-block am-block"><label class="checkbox-field"><input type="checkbox" id="paste-ask" checked><span data-i18n="settings.pasteAsk">Питай, когато поставените файлове не съвпадат с папката</span></label></section>
+        </div>
       </section>
       <section id="settings-panel-customization" class="settings-section" role="tabpanel" aria-labelledby="settings-tab-customization" hidden><div id="customization-editor"></div><section class="custom-block"><h3 data-i18n="settings.visualPlugins">Визуални настройки на плъгините</h3><p class="settings-note" data-i18n="settings.visualPluginsNote">Показват се само включени плъгини с разрешение за интерфейса. Настройките им се запазват отделно от общия изглед.</p><div id="custom-plugin-panels"></div></section></section>
       <section id="settings-panel-language" class="settings-section" role="tabpanel" aria-labelledby="settings-tab-language" hidden>

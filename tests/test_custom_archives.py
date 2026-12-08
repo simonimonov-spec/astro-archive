@@ -9,9 +9,20 @@ from Backend.Foundation.runtime import Settings, Store
 
 
 def isolate(case, tmp):
-    """Point every global data path at a temp folder so no test can reach the real cache."""
-    for target, name, value in ((datalocation, 'CACHE', tmp / 'global-cache'),
+    """Point every global data path at a temp folder so no test can reach the real cache.
+
+    Every module-level CACHE alias (``from runtime import CACHE`` copies the value) is patched too."""
+    from Backend.Foundation import runtime, updates
+    from Bridge.Core import service
+    from Bridge.Desktop import host
+    cache = tmp / 'global-cache'
+    for target, name, value in ((datalocation, 'CACHE', cache),
                                 (datalocation, 'POINTER', tmp / 'global-pointer.json'),
+                                (runtime, 'CACHE', cache),
+                                (updates, 'CACHE', cache),
+                                (service, 'CACHE', cache),
+                                (host, 'CACHE', cache),
+                                (host, 'PLACEMENT', cache / 'window-placement.json'),
                                 (archives, 'PROGRAM_ARCHIVES', tmp / 'ProgramArchives')):
         patcher = mock.patch.object(target, name, value)
         patcher.start()
@@ -32,6 +43,16 @@ class CustomArchiveTests(unittest.TestCase):
         service = Service(self.store, plugin_folder=self.tmp / 'Plugins')
         self.addCleanup(service.jobs.pool.shutdown, cancel_futures=True)
         return service
+
+    def test_isolate_patches_every_cache_alias(self):
+        from Backend.Foundation import runtime, updates
+        from Bridge.Core import service
+        from Bridge.Desktop import host
+        cache = self.tmp / 'global-cache'
+        for module in (datalocation, runtime, updates, service, host):
+            self.assertEqual(module.CACHE, cache, module.__name__)
+        self.assertEqual(host.PLACEMENT, cache / 'window-placement.json')
+        self.assertEqual(datalocation.POINTER, self.tmp / 'global-pointer.json')
 
     def test_normalize_old_profile_keeps_ids_and_adds_defaults(self):
         a = archives.normalize(dict(id='frames', name='x', path='', identity=None))
@@ -161,6 +182,20 @@ class CustomArchiveTests(unittest.TestCase):
         self.assertEqual(service.call('data.location.get', {})['pending'], moved['pending'])
         with mock.patch.object(service, 'choose_folder', side_effect=InterruptedError):
             self.assertEqual(service.call('data.location.choose', {}), dict(cancelled=True))
+        # Already at the default folder: "default" drops the waiting move.
+        self.assertEqual(service.call('data.location.default', {}), dict(pending=None, restartRequired=False))
+        self.assertIsNone(service.call('data.location.get', {})['pending'])
+
+    def test_catalog_reports_archive_states(self):
+        service = self.service()
+        ids = [a['id'] for a in service.settings.value['archives']]
+        service.catalog.save_index_status(ids[0], dict(state='unavailable', complete=False))
+        service.catalog.save_index_status(ids[1], dict(state='needsReview', complete=True))
+        service.catalog.save_index_status(ids[2], dict(state='done', complete=True, unproven=True))
+        states = service.call('customization.catalog', {})['states']
+        self.assertEqual([states[i] for i in ids[:3]], ['unavailable', 'needsReview', 'unproven'])
+        service.catalog.save_index_status(ids[2], dict(state='done', complete=True))
+        self.assertEqual(service.call('customization.catalog', {})['states'][ids[2]], 'ok')
 
 
 class ImportRoutingTests(unittest.TestCase):
@@ -349,6 +384,53 @@ class ImportRoutingTests(unittest.TestCase):
                                   (dict(id='u', accepts=['fits']), False)):
             with self.subTest(archive=archive['id']):
                 self.assertEqual(Catalog.accepts_file(archive, 'a.png'), expected)
+
+    def test_needs_first_archive(self):
+        empty = [dict(id=i, name=i, path='', identity=None) for i in ('frames', 'stacks', 'photos')]
+        self.assertTrue(archives.needs_first_archive([]))
+        self.assertTrue(archives.needs_first_archive([archives.normalize(dict(a)) for a in empty]))
+        ignored = [dict(id='x', path='C:/x', hidden=True), dict(id='plugin-p-a', path='C:/p'),
+                   dict(id='y', path='C:/y', ownerPlugin='p'), dict(id='shared-1', path=''),
+                   dict(id='frames', path='', sharedSource={'id': 'a' * 64})]
+        self.assertTrue(archives.needs_first_archive(empty + ignored))
+        self.assertFalse(archives.needs_first_archive(empty + [dict(id='a', path='C:/a', storage='folder')]))
+        self.assertFalse(archives.needs_first_archive(empty + [dict(id='b', path='', storage='reference')]))
+        self.assertFalse(archives.needs_first_archive(empty + [dict(id='c', path='', storage='program')]))
+
+    def test_bootstrap_reports_first_archive(self):
+        from Bridge.Core.service import Service
+        service = Service(self.store, plugin_folder=self.tmp / 'Plugins')
+        self.addCleanup(service.jobs.pool.shutdown, cancel_futures=True)
+        self.assertTrue(service.call('app.bootstrap', {})['firstArchive'])
+        folder = self.tmp / 'arch'
+        folder.mkdir()
+        service.settings.value['archives'][0]['path'] = str(folder)
+        self.assertFalse(service.call('app.bootstrap', {})['firstArchive'])
+
+
+class EditorContractTests(unittest.TestCase):
+    """What the "Създай архив" editor (archive-create.js) relies on."""
+    WEB = Path(__file__).resolve().parents[1] / 'UI' / 'Shared' / 'Web'
+
+    def test_legacy_structure_is_builtin_template_without_style(self):
+        # Editing an archive with no stored structure shows this layout, rebuilt from the built-in template.
+        from Backend.Archive import templates
+        for kind in ('frames', 'stacks', 'photos'):
+            expected = {k: v for k, v in templates.TEMPLATES[kind]['structure'].items() if k != 'style'}
+            self.assertEqual(templates.legacy_structure(kind), dict(version=1, preset=kind, **expected))
+
+    def test_edit_mode_keeps_type_unless_confirmed(self):
+        source = (self.WEB / 'archive-create.js').read_text(encoding='utf-8')
+        self.assertIn('if (!editing) state.type = tpl.type;', source)
+        self.assertIn('else if (state.typeChanged && !isBase) fields.type = state.type;', source)
+        self.assertNotIn('state.templateApplied) fields.type', source)
+
+    def test_new_messages_exist_in_both_languages(self):
+        source = (self.WEB / 'locales.js').read_text(encoding='utf-8')
+        for key in ('create.applyTemplate', 'create.applyTemplateBody', 'create.applyTemplateAction', 'create.changeType',
+                    'create.changeTypeBody', 'create.changeTypeAction', 'create.kind.frames', 'create.kind.stacks',
+                    'create.kind.photos', 'manage.removeLastSources'):
+            self.assertEqual(source.count(f'"{key}":'), 2, key)
 
 
 if __name__ == '__main__':

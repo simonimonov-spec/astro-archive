@@ -9,7 +9,7 @@ from __future__ import annotations
 import secrets, threading, time, uuid
 from pathlib import Path
 from Backend.Archive import assets as asset_model, profiles
-from Backend.Archive.sources import layouts
+from Backend.Archive.sources import detect, layouts
 from Backend.Fits.images import FITS, IMAGES
 from Backend.Foundation.runtime import digest
 
@@ -74,6 +74,16 @@ def options_of(value):
     return dict(roles=set(roles), clean=clean, groups=groups, archive=value.get('archiveId'))
 
 
+def target_of(entry, archive):
+    """The archive a planned file is imported into by run(); None when routed by its kind."""
+    suffix = Path(entry['path']).suffix.lower()
+    if suffix not in IMAGES:
+        return archive or 'frames'
+    if entry['role'] == 'result':
+        return 'stacks' if suffix in FITS else 'photos'
+    return archive
+
+
 def run(catalog, plan, options, cancel, progress):
     options = options_of(options)
     chosen = [g for i, g in enumerate(plan['groups']) if options['groups'] is None or i in options['groups']]
@@ -84,10 +94,14 @@ def run(catalog, plan, options, cancel, progress):
         if cancel.is_set():
             raise InterruptedError()
         wanted = [f for f in item['files'] if f['role'] in options['roles']]
+        # Files whose archive does not take their format are not offered for import;
+        # they still block cleaning of their folder, like a failed file.
+        skipped = {f['path'] for f in wanted if not detect.accepted(catalog, target_of(f, options['archive']), f['path'])}
+        offered = [f for f in wanted if f['path'] not in skipped]
         hints = dict(object=item['object'], telescope=item['telescope'])
-        frames = [f['path'] for f in wanted if Path(f['path']).suffix.lower() in IMAGES and f['role'] == 'frame']
-        results = [f['path'] for f in wanted if Path(f['path']).suffix.lower() in IMAGES and f['role'] == 'result']
-        materials = [(f['path'], dict(hints, night=layouts.night_of(Path(f['path'])))) for f in wanted
+        frames = [f['path'] for f in offered if Path(f['path']).suffix.lower() in IMAGES and f['role'] == 'frame']
+        results = [f['path'] for f in offered if Path(f['path']).suffix.lower() in IMAGES and f['role'] == 'result']
+        materials = [(f['path'], dict(hints, night=layouts.night_of(Path(f['path'])))) for f in offered
                      if Path(f['path']).suffix.lower() not in IMAGES and asset_model.is_asset(Path(f['path']))
                      and asset_model.category(Path(f['path'])) in allowed]
         def step(done, total, text, number=number):
@@ -105,7 +119,8 @@ def run(catalog, plan, options, cancel, progress):
             outcome = catalog.import_assets(materials, cancel, step, forced_archive=options['archive'] or 'frames')
             report['materials'] += len(outcome['imported'])
             outcomes.append(outcome)
-        failed = set()
+        failed = set(skipped)
+        report['errors'].extend(dict(path=path, problem='Архивът не приема този формат.') for path in sorted(skipped)[:50])
         for outcome in outcomes:
             report['imported'] += len(outcome['imported'])
             report['duplicates'] += len(outcome['duplicates'])

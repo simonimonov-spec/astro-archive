@@ -189,18 +189,25 @@ class ArchiveEditor:
             items.append(dict(row=row,target=Path(*folders,routed.name).as_posix(),meta=row['meta'],updates={}))
         return self.plan_selection(archive,archive,root,root,items)
 
-    def move_preview(self,archive,relative,target_archive,target_relative):
-        root,source=self.local_path(archive,relative)
+    def move_preview(self,archive,relative,target_archive,target_relative,as_copy=False):
+        """Plan moving (or, with ``as_copy``, copying) one or more files/folders into a target folder.
+
+        The routing fields of each file follow the target folder; a copy changes only the new file."""
+        relatives=list(dict.fromkeys(relative)) if isinstance(relative,list) else [relative]
+        if not relatives or len(relatives)>10000:raise ValueError('Избери файлове или папки.')
         target_root,target=self.local_path(target_archive,target_relative)
-        if source==root or not target.is_dir():
-            raise ValueError('Избери архивен файл или подпапка и целева папка.')
-        if target.is_relative_to(source):
-            raise ValueError('Папка не може да се постави в самата себе си.')
         left=self.catalog.settings.archive(archive).get('type',archive)
         right=self.catalog.settings.archive(target_archive).get('type',target_archive)
+        for item in relatives:
+            root,source=self.local_path(archive,item)
+            if source==root or not target.is_dir():
+                raise ValueError('Избери архивен файл или подпапка и целева папка.')
+            if target.is_relative_to(source):
+                raise ValueError('Папка не може да се постави в самата себе си.')
         if left!=right or archive!=target_archive and (root.is_relative_to(target_root) or target_root.is_relative_to(root)):
             raise ValueError('Избери отделна папка в архив от същия вид.')
-        if source.is_dir() and not any(source.iterdir()):
+        source=root/relatives[0].replace('\\','/')
+        if len(relatives)==1 and not as_copy and source.is_dir() and not any(source.iterdir()):
             before=source.relative_to(root).as_posix()
             after=(target/source.name).relative_to(target_root).as_posix()
             if within(target_root,after,existing=False).exists():
@@ -208,7 +215,7 @@ class ArchiveEditor:
             preview=self.register_plan(archive,target_archive,root,target_root,[],{},set())
             self.plans[preview['token']]['emptyMove']=dict(before=before,after=after)
             return dict(preview,moves=1,examples=[dict(before=before,after=after,fields=[])],backup=False)
-        _,_,rows=self.selection(archive,relative)
+        rows=list({row['id']:row for item in relatives for row in self.selection(archive,item)[2]}.values())
         prefix=target.relative_to(target_root).parts
         neighbors=[row['meta'] for row in self.catalog.query(dict(archive=target_archive,relative=target.relative_to(target_root).as_posix()))] if prefix else []
         items=[]
@@ -219,7 +226,24 @@ class ArchiveEditor:
             routed=destination(self.catalog.settings,target_archive,result,name)
             target_path=Path(*prefix,*routed.parts[len(prefix):])
             items.append(dict(row=row,target=target_path.as_posix(),meta=result,updates=updates))
-        return self.plan_selection(archive,target_archive,root,target_root,items)
+        return self.plan_selection(archive,target_archive,root,target_root,items,as_copy)
+
+    def create_folder(self,archive,relative,name):
+        """An empty folder at one tree level. Its name is the level value (e.g. the object),
+        so files moved into it take that value and later imports with it sort there."""
+        root,parent=self.local_path(archive,relative or '')
+        if not parent.is_dir():raise ValueError('Избери папка.')
+        depth=len(parent.relative_to(root).parts)
+        if depth>=len(schema(self.catalog.settings,archive)['levels']):
+            raise ValueError('Тук няма ниво за нова папка.')
+        name=str(name or '').strip()
+        if not name or component(name)!=name:raise ValueError('Името не може да съдържа < > : " / \\ | ? * и не завършва с точка.')
+        folder=parent/name
+        if folder.exists():raise FileExistsError('Вече има папка с това име.')
+        folder.mkdir()
+        self.catalog.browse.cache.pop(archive,None)
+        self.catalog.events.emit('archive.changed')
+        return dict(relativePath=folder.relative_to(root).as_posix())
 
     def delete_selection(self,archive,relative,cancel,progress,confirmed=False):
         if not confirmed:raise ValueError('Потвърди преместването в кошчето.')
@@ -240,8 +264,8 @@ class ArchiveEditor:
             result['removedFolder']=not path.exists()
             return result
 
-    def plan_selection(self,archive,target_archive,root,target_root,items):
-        sources={item['row']['relative'].casefold() for item in items} if archive==target_archive else set()
+    def plan_selection(self,archive,target_archive,root,target_root,items,as_copy=False):
+        sources={item['row']['relative'].casefold() for item in items} if archive==target_archive and not as_copy else set()
         with self.catalog.store.db() as db:
             occupied={row['relative'].casefold() for row in db.execute('SELECT relative FROM files WHERE archive=?',(target_archive,))}
         targets=set()
@@ -255,22 +279,22 @@ class ArchiveEditor:
             if conflict(target):raise FileExistsError('В целевата папка вече има: '+target.name)
             item['target']=target.relative_to(target_root).as_posix()
             targets.add(item['target'].casefold())
-        changed=[item for item in items if archive!=target_archive or item['target']!=item['row']['relative'] or item['updates']]
+        changed=[item for item in items if as_copy or archive!=target_archive or item['target']!=item['row']['relative'] or item['updates']]
         if not changed:raise ValueError('Изображенията вече са на това място с тези имена.')
-        return self.register_plan(archive,target_archive,root,target_root,items,{},set())
+        return self.register_plan(archive,target_archive,root,target_root,items,{},set(),as_copy)
 
-    def register_plan(self,archive,target_archive,root,target_root,items,updates,merges):
+    def register_plan(self,archive,target_archive,root,target_root,items,updates,merges,as_copy=False):
         token=uuid.uuid4().hex
         self.plans={key:plan for key,plan in self.plans.items() if time.time()-plan['created']<900}
         structures={ident:copy.deepcopy(schema(self.catalog.settings,ident)) for ident in {archive,target_archive}}
         self.plans[token]=dict(archive=archive,targetArchive=target_archive,roots={archive:str(root),target_archive:str(target_root)},
-                               structures=structures,updates=updates,files=items,created=time.time())
+                               structures=structures,updates=updates,files=items,created=time.time(),copy=as_copy)
         examples=[]
         for item in items[:100]:
             fields=item.get('updates',updates)
             examples.append(dict(before=item['row']['relative'],after=item['target'],
                                  fields=[dict(name=FIELDS[key],before=item['row']['meta'].get(key),after=value) for key,value in fields.items()]))
-        return dict(token=token,count=len(items),moves=sum(archive!=target_archive or item['target']!=item['row']['relative'] for item in items),
+        return dict(token=token,count=len(items),copy=as_copy,moves=sum(as_copy or archive!=target_archive or item['target']!=item['row']['relative'] for item in items),
                     merges=sorted(merges),examples=examples,fields=updates,ordinaryImages=sum(Path(item['target']).suffix.lower() not in FITS for item in items),backup=True)
     def describe(self,archive,relative=''):
         rows=self.catalog.query(dict(archive=archive,relative=relative));cache=self.catalog.browse.get(archive)
@@ -411,8 +435,8 @@ class ArchiveEditor:
                     item['parsed']=metadata(stage);progress(index,len(plan['files'])*2,'Подготовка и проверка на копията')
                 if cancel.is_set():raise InterruptedError()
                 atomic_json(batch/'journal.json',dict(state='applying',plan=plan))
-                # Evacuate originals first so renaming A->B and B->A is safe.
-                for item in plan['files']:
+                # Evacuate originals first so renaming A->B and B->A is safe. A copy keeps them.
+                for item in [] if plan.get('copy') else plan['files']:
                     source=within(root,item['row']['relative']);backup=batch/'originals'/item['row']['relative'];backup.parent.mkdir(parents=True,exist_ok=True)
                     os.replace(source,backup);removed.append((source,backup))
                     side=companion_path(source)
@@ -431,7 +455,9 @@ class ArchiveEditor:
                     side=companion_path(target);install(companion_path(stage),side)
                     item['parsed'].update(size=target.stat().st_size,mtime=target.stat().st_mtime_ns,companionMtime=side.stat().st_mtime_ns)
                     progress(len(plan['files'])+index,len(plan['files'])*2,'Записване и подреждане')
-                with self.catalog.store.db() as db:
+                # New copies are indexed by the scan that follows the commit.
+                if not plan.get('copy'):
+                  with self.catalog.store.db() as db:
                     for item in plan['files']:db.execute('UPDATE files SET relative=? WHERE id=?',('.astroarchive-staged/'+item['row']['id'],item['row']['id']))
                     for item in plan['files']:db.execute('UPDATE files SET archive=?,relative=?,size=?,mtime=?,meta=?,fingerprint=NULL WHERE id=?',(target_archive,item['target'],item['parsed']['size'],item['parsed']['mtime'],json.dumps(item['parsed'],ensure_ascii=False),item['row']['id']))
                 # A journal write failure after the committed DB transaction must
@@ -456,4 +482,4 @@ class ArchiveEditor:
             for ident in {archive,target_archive}:self.catalog.browse.cache.pop(ident,None)
         self.catalog.events.emit('archive.changed')
         for ident in {archive,target_archive}:self.catalog.events.emit('archive.summary.changed',archiveId=ident)
-        return dict(updated=len(plan['files']),backup=str(batch/'originals'))
+        return dict(updated=len(plan['files']),backup=None if plan.get('copy') else str(batch/'originals'))

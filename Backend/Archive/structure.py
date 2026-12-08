@@ -92,14 +92,52 @@ def fields(meta,name,aliases=None,styled=False,formula=None):
     # Old layouts (no style) get no derived values at all, exactly as before the new fields.
     if styled:values.update(_derived(values,meta,name,formula is None or 'constellation' in formula))
     values['telescope']=(aliases or {}).get(meta.get('telescope'),meta.get('telescope','Неизвестен телескоп'))
+    # A value chosen by hand at import ("Къде да отиде?") wins over the file's own data.
+    if styled:values.update(manual(meta))
     if styled:values={k:(None if v=='' else v) for k,v in values.items()}
     return values
+
+MANUAL_LIMIT=120
+
+def manual(meta):
+    """The valid manual placement values of a record: {field: text}."""
+    value=meta.get('manual')
+    if not isinstance(value,dict):return {}
+    return {k:v for k,v in value.items() if k in FIELDS and isinstance(v,str) and v.strip()}
+
+def clean_manual(value):
+    """Validated manual values from an import request; raises ValueError."""
+    if not isinstance(value,dict):raise ValueError('Невалидни ръчни стойности.')
+    result={}
+    for field,text in value.items():
+        if field not in FIELDS:raise ValueError('Непознато поле за ръчна стойност.')
+        if not isinstance(text,str) or len(text.strip())>MANUAL_LIMIT:raise ValueError('Ръчната стойност трябва да е текст до 120 знака.')
+        if text.strip():result[field]=text.strip()
+    return result
+
+PLACEHOLDER='Неизвест'  # metadata() writes 'Неизвестен обект'/'Неизвестен телескоп' for absent values
+
+def missing(layout,meta,name,context=None):
+    """Fields of the tree levels this file cannot fill in itself (only for layouts with a style).
+
+    A placeholder such as 'Неизвестен обект' counts as missing; object, telescope or night
+    chosen for the whole import (``context``) count as present."""
+    if not layout or 'style' not in layout or layout.get('style')!='tree':return []
+    chosen={k:str(v) for k,v in (context or {}).items() if k in ('object','telescope','night') and isinstance(v,str) and v.strip()}
+    values=fields(dict(meta,**chosen),name,styled=True,formula=''.join('{'+str(level.get('field'))+'}' for level in layout.get('levels') or []))
+    result=[]
+    for level in layout.get('levels') or []:
+        field=level.get('field')
+        if field not in FIELDS or field in result:continue
+        value=values.get(field)
+        if value is None or (isinstance(value,str) and value.startswith(PLACEHOLDER)):result.append(field)
+    return result
 
 def render(formula,meta,name,aliases=None,styled=False):
     values=fields(meta,name,aliases,styled,formula)
     if '{' in formula:
         # Derived values must win over raw meta keys of the same name (e.g. tag is a dict there).
-        derived={k:values[k] for k in _DERIVED if k in values} if styled else {}
+        derived={k:values[k] for k in (*_DERIVED,*manual(meta)) if k in values} if styled else {}
         text=display(formula,name,dict(meta,headers=values,**derived),aliases)
         return text.replace('—','Неизвестно') if styled else text
     return expression(formula,values)
@@ -137,3 +175,51 @@ def destination(settings,archive,meta,name,layout=None):
     # Old layouts (no style) keep their exact text; styled ones name a missing value "Неизвестно".
     styled='style' in layout
     return Path(*[component(render(level['formula'],meta,name,styled=styled)) for level in layout['levels']])/file
+
+
+# Made-up observations for the live tree: one list per sample, each value only for groups that know its field.
+_SAMPLES=(dict(object='M42',night='2026-01-12',filter='Ha',exposure=300,camera='ASI2600MM',ra=83.82,dec=-5.39),
+          dict(object='NGC 7000',night='2026-02-03',filter='OIII',exposure=180,camera='ASI2600MM',ra=314.75,dec=44.33),
+          dict(object='M31',night='2026-03-21',filter='L',exposure=60,camera='ASI533MC',ra=10.68,dec=41.27))
+
+def _sample(group,item,number):
+    known=formats.GROUPS[group]['fields'];suffix=formats.GROUPS[group]['suffixes'][0]
+    has=lambda field:field in known
+    meta=dict(headers={},size=0,kind='frame')
+    if has('object'):meta['object']=item['object']
+    if has('telescope'):meta['telescope']='Рефрактор 80'
+    if has('night'):meta['night']=item['night']
+    if has('filter'):meta['filter']=item['filter'];meta['headers']['FILTER']=item['filter']
+    if has('exposure'):meta['exposure']=item['exposure'];meta['headers']['EXPTIME']=item['exposure']
+    if has('camera'):meta['headers']['INSTRUME']=item['camera']
+    if has('imagetype'):meta['headers']['IMAGETYP']='Light'
+    if has('gain'):meta['headers'].update(GAIN=100,**{'CCD-TEMP':-10})
+    if has('binning'):meta['headers'].update(XBINNING=1,YBINNING=1)
+    if has('constellation'):meta['headers'].update(RA=item['ra'],DEC=item['dec'])
+    parts=[item['object'].replace(' ','') if has('object') else 'Документ']
+    if has('filter'):parts.append(item['filter'])
+    if has('exposure'):parts.append(f"{item['exposure']}s")
+    parts.append(f'{number:03}')
+    return meta,'_'.join(parts)+suffix
+
+def example(value,accepts=None):
+    """Example paths of made-up files for each accepted group, and the fields some groups cannot fill.
+
+    The fields checked are those of the tree levels, the file name formula and the file columns."""
+    layout=validate(value)
+    groups=list(formats.GROUPS) if accepts is None else [g for g in accepts if g in formats.GROUPS]
+    known=set().union(*(g['fields'] for g in formats.GROUPS.values()))
+    used=[]
+    for text in [*(level.get('formula','') for level in layout['levels']),layout.get('fileFormula','')]:
+        used.extend(re.findall(r'\{([A-Za-z]+)',text))
+    used.extend(level.get('field','') for level in layout['levels'])
+    used.extend(layout.get('fileColumns') or [])
+    used=[f for f in dict.fromkeys(used) if f in known]
+    unsupported=formats.unsupported(accepts,used)
+    paths=[]
+    for group in groups:
+        for number,item in enumerate(_SAMPLES,1):
+            meta,name=_sample(group,item,number)
+            path=destination(None,None,meta,name,layout).as_posix()
+            if path not in paths:paths.append(path)
+    return dict(paths=paths,unsupported=unsupported)

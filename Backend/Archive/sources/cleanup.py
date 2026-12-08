@@ -129,7 +129,7 @@ class SourceCleanup:
             result.setdefault(Path(path).anchor, []).append(Path(path))
         return list(result.values())
 
-    def discard(self, paths, label, expected=None, copies=None):
+    def discard(self, paths, label, expected=None, copies=None, referenced=None):
         """Send imported originals to the trash, one restorable entry per drive.
 
         Same safety as clean(): files inside an archive, the data folder or a
@@ -139,11 +139,12 @@ class SourceCleanup:
         ``expected`` maps a path to the hash its archive copy was verified against;
         a changed original stays in place. ``copies`` maps a path to its verified
         archive copy; that copy is hashed again before the original is only remembered
-        by hash. Problems are reported per file."""
+        by hash. ``referenced`` may hold the result of referenced() already read for
+        this import, so the reference records are read once. Problems are reported per file."""
         expected = {str(Path(k)): v for k, v in (expected or {}).items()}
         copies = {str(Path(k)): Path(v) for k, v in (copies or {}).items()}
         errors, files, wanted, targets = [], [], {}, {}
-        referenced = self.referenced()
+        referenced = self.referenced() if referenced is None else referenced
         for original in dict.fromkeys(map(Path, paths)):
             try:
                 path = self.refuse(original, referenced)

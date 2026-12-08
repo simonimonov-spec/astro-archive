@@ -5,7 +5,8 @@
   became reachable) is checked for a known layout and announced with the event
   ``source.detected``. Nothing is imported without the user's choice.
 * Watched folders (N.I.N.A., ASIAIR, any capture program): when switched on, new
-  FITS files whose size has stopped changing are imported automatically.
+  FITS files whose size has stopped changing are imported automatically, or, with
+  ``ask``, announced with ``source.watch.ready`` and imported only after "Внеси".
 """
 from __future__ import annotations
 import os, string, sys, threading, time, uuid
@@ -43,8 +44,19 @@ def validate_watch(value):
         if kind not in ('nina', 'asiair', 'siril', 'folder'):
             raise ValueError('Непознат вид наблюдавана папка.')
         result.append(dict(id=str(item.get('id') or 'watch-' + uuid.uuid4().hex)[:60], path=item['path'].strip(), kind=kind,
-                           enabled=bool(item.get('enabled', False)), archiveId=item.get('archiveId') or None))
+                           enabled=bool(item.get('enabled', False)), archiveId=item.get('archiveId') or None, ask=bool(item.get('ask', False))))
     return result
+
+
+def accepted(catalog, archive_id, path):
+    """Whether the archive a file would go to takes its format. Without a chosen
+    archive the file is routed by its kind at import, so it is offered."""
+    if not archive_id:
+        return True
+    if catalog.shared_sources and catalog.shared_sources.get(archive_id):
+        return True  # a shared archive keeps its own rules
+    row = next((a for a in catalog.settings.value['archives'] if a.get('id') == archive_id), None)
+    return row is None or catalog.accepts_file(row, path)
 
 
 def validate_network(value):
@@ -61,6 +73,7 @@ class Watcher:
         self.detected = {}
         self.pending = {}
         self.busy = set()
+        self.waiting = {}  # watch id -> files found while the folder asks first
         self.listeners = []  # callables(item) -> truthy when the item should be imported at once
         self.lock = threading.Lock()
         self.stop_event = threading.Event()
@@ -81,7 +94,30 @@ class Watcher:
     def list(self):
         with self.lock:
             return dict(detected=list(self.detected.values()), watch=self.settings.value.get('watchFolders', []),
-                        network=self.settings.value.get('telescopeShares', []))
+                        network=self.settings.value.get('telescopeShares', []),
+                        waiting=[self._waiting_event(ident, paths) for ident, paths in self.waiting.items()])
+
+    def _waiting_event(self, ident, paths):
+        watch = next((w for w in self.settings.value.get('watchFolders', []) if w['id'] == ident), {})
+        return dict(id=ident, path=watch.get('path', ''), count=len(paths))
+
+    def answer(self, ident, accept):
+        """"Внеси" or "Пропусни" for files a watched folder found while asking first.
+        Skipped files are recorded as handled, so they are not offered again."""
+        with self.lock:
+            paths = self.waiting.pop(ident, None)
+        watch = next((w for w in self.settings.value.get('watchFolders', []) if w['id'] == ident), None)
+        if not paths or not watch:
+            return dict(answered=False)
+        if accept:
+            self.busy.add(ident)
+            self.jobs.submit('archive', 'Внасяне: ' + Path(watch['path']).name,
+                             lambda cancel, progress: self._import(paths, watch, cancel, progress), 'normal')
+        else:
+            from Backend.Archive.sources import importer
+            source = importer.register(self.catalog, dict(kind=watch['kind'], root=watch['path'], label=watch['path']))
+            importer.record(self.catalog, source, [dict(path=p, size=os.stat(p).st_size) for p in paths if os.path.exists(p)])
+        return dict(answered=True, count=len(paths))
 
     def dismiss(self, path):
         with self.lock:
@@ -155,7 +191,7 @@ class Watcher:
     def check_watched(self):
         seen = {}
         for watch in self.settings.value.get('watchFolders', []):
-            if not watch.get('enabled') or watch['id'] in self.busy:
+            if not watch.get('enabled') or watch['id'] in self.busy or watch['id'] in self.waiting:
                 continue
             folder = Path(watch['path'])
             if not folder.is_dir():
@@ -164,6 +200,8 @@ class Watcher:
             for path in layouts.walk(folder, limit=50_000):
                 if path.suffix.lower() not in IMAGES or 'process' in (p.lower() for p in path.relative_to(folder).parts[:-1]):
                     continue
+                if not accepted(self.catalog, watch.get('archiveId'), path):
+                    continue  # the chosen archive does not take this format
                 try:
                     stat = path.stat()
                 except OSError:
@@ -173,7 +211,11 @@ class Watcher:
                 if self.pending.get(key) == signature and not self._imported(key, stat.st_size):
                     ready.append(key)
                 seen[key] = signature
-            if ready:
+            if ready and watch.get('ask'):
+                with self.lock:
+                    self.waiting[watch['id']] = ready
+                self.events.emit('source.watch.ready', **self._waiting_event(watch['id'], ready))
+            elif ready:
                 self.busy.add(watch['id'])
                 self.jobs.submit('archive', 'Автоматично внасяне: ' + folder.name,
                                  lambda cancel, progress, ready=ready, watch=watch: self._import(ready, watch, cancel, progress), 'ambient')

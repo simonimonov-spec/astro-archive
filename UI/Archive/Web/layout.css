@@ -79,6 +79,16 @@
   #page-archive .table-footer { flex-wrap: wrap; }
 }
 
+/* Copy, cut, paste and new folder: icon buttons in one group; selected rows as in Explorer. */
+#page-archive .archive-clipboard-actions { display: inline-flex; gap: 4px; }
+#page-archive .archive-clipboard-actions .app-icon { width: 18px; height: 18px; }
+#page-archive #files tr { user-select: none; }
+#page-archive #files tr.is-selected > td { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+#page-archive #files tr.is-selected > td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
+#page-archive .is-drop-target { outline: 2px dashed var(--accent); outline-offset: -3px; }
+.paste-mismatch-list { max-height: 40vh; overflow: auto; margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 12px; }
+.paste-mismatch-list span { display: block; color: var(--muted); }
+
 /* Import is the main action: a longer button with a clear label. */
 #page-archive #archive-import { min-width: 150px; padding-inline: 18px; justify-content: center; }
 

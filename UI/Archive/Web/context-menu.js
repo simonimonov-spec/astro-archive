@@ -2,7 +2,7 @@
 "use strict";
 (() => {
   const U=window.AstroArchiveFunctions, P=window.AstroArchivePython;
-  let menu, anchor, clipboard;
+  let menu, anchor;
   const t=window.AstroArchiveI18n.t;
   const api=()=>window.AstroArchiveArchiveView;
   const directory=entry=>['folder','archive'].includes(entry.kind);
@@ -96,7 +96,7 @@
     });
   }
 
-  async function tag(archiveId,entry,archive) {
+  async function tag(archiveId,entry,archive,targets=[entry]) {
     const current=entry.details?.tag;
     const value=await window.AstroArchiveTags.chooseTag({
       stack:entry.details?.kind==='stack'||(archive?.type||archiveId)==='stacks',
@@ -105,7 +105,7 @@
       allowClear:true
     });
     if(value===undefined)return;
-    await P.task('archive.tag.set',{archiveId,relativePaths:[entry.relativePath||''],tag:value});
+    await P.task('archive.tag.set',{archiveId,relativePaths:targets.map(item=>item.relativePath||''),tag:value});
   }
 
   async function prepare(archiveId,entry) {
@@ -157,17 +157,11 @@
     });
   }
 
-  async function paste(archiveId,entry) {
-    const source=clipboard;
-    if(!source)return;
+  // Beta 1.3 UI: copy, cut and paste go through the shared selection and clipboard.
+  const S=()=>window.AstroArchiveSelection;
+  function paste(archiveId,entry) {
     const target=directory(entry)?entry.relativePath||'':entry.relativePath.split(/[\\/]/).slice(0,-1).join('/');
-    const data=await P.call('archive.entries.movePreview',{archiveId:source.archiveId,relativePath:source.relativePath,
-      targetArchiveId:archiveId,targetRelativePath:target});
-    window.AstroArchiveArchiveSchema.showPreview(data,{
-      title:t('archive.context.previewMove'),
-      action:t('archive.context.moveFiles'),
-      onSaved:()=>{if(clipboard===source)clipboard=null;}
-    });
+    return S().paste(archiveId,target);
   }
 
   async function remove(archiveId,entry) {
@@ -177,7 +171,6 @@
       : t('archive.context.trashFile',{name:entry.name});
     if(!await U.confirm(title,prompt,title))return;
     await P.task('archive.entries.delete',{...scope(archiveId,entry),confirmed:true});
-    if(clipboard?.archiveId===archiveId&&clipboard.relativePath===entry.relativePath)clipboard=null;
     const current=api().current();
     if(directory(entry)&&current.archiveId===archiveId){
       const parent=(entry.relativePath||'').replaceAll('\\','/');
@@ -200,19 +193,22 @@
     const folder=directory(entry), enabled=valid&&(folder||image(entry));
     const writable=enabled&&!shared;
     const movable=writable&&entry.kind!=='archive';
+    const targets=S().forMenu({...entry,archiveId:entry.archiveId||archiveId}),several=targets.length>1;
     const actions=U.node('div',null,'archive-context-file-actions');
     actions.setAttribute('role','group');
     actions.setAttribute('aria-label',t('archive.context.fileActions'));
     actions.append(
-      command(t('archive.context.cut'),()=>{clipboard=scope(archiveId,entry);},'cut',movable),
-      command(t('archive.context.paste'),()=>paste(archiveId,entry),'paste',writable&&Boolean(clipboard)),
-      command(t('archive.context.delete'),()=>remove(archiveId,entry),'trash',movable)
+      command(t('archive.context.copy'),()=>S().put(targets,false),'copy',movable),
+      command(t('archive.context.cut'),()=>S().put(targets,true),'cut',movable),
+      command(t('archive.context.paste'),()=>paste(archiveId,entry),'paste',writable),
+      command(t('archive.context.delete'),()=>several?S().remove(targets):remove(archiveId,entry),'trash',movable)
     );
     menu.setAttribute('aria-label',entry.name);
     menu.replaceChildren(
       command(folder?t('archive.context.naming'):t('archive.context.rename'),
-        ()=>folder?window.AstroArchiveArchiveSchema.renameBatch(archiveId,entry):renameFile(archiveId,entry),'rename',writable),
-      command(t('archive.context.tag'),()=>tag(archiveId,entry,archive),'tag',writable),
+        ()=>folder?window.AstroArchiveArchiveSchema.renameBatch(archiveId,entry):renameFile(archiveId,entry),'rename',writable&&!several),
+      command(t('archive.context.tag'),()=>tag(archiveId,entry,archive,targets),'tag',writable),
+      command(t('archive.newFolder'),()=>S().newFolder(),'newFolder',writable&&folder&&api().current().entered),
       command(t('nav.preparation'),()=>prepare(archiveId,entry),'prepare',enabled),
       command(t('archive.context.info'),()=>information(archiveId,entry,shared,source),'info',valid),
       actions
@@ -229,6 +225,7 @@
   }
 
   window.AstroArchiveArchiveMenu={
+    rename(archiveId,entry){return directory(entry)?window.AstroArchiveArchiveSchema.renameBatch(archiveId,entry):renameFile(archiveId,entry);},
     attach(element,resolve) {
       function display(event){
         const target=resolve(event);

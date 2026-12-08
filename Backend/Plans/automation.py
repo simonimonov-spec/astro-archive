@@ -23,7 +23,7 @@ AI = 'inspector.quality.v1'
 SIRIL = 'processing.siril.auto.v1'
 TICK_SECONDS = 15
 HISTORY = 20
-DEFAULTS = dict(enabled=False, telescope=False, watchFolder='', watchKind='nina', quietMinutes=45,
+DEFAULTS = dict(enabled=False, telescope=False, watchFolder='', watchKind='nina', watchAsk=False, quietMinutes=45,
                 rate=dict(enabled=True, dropPercent=10), stack=dict(enabled=True, autoAccept=False))
 
 
@@ -46,7 +46,7 @@ def validate(document):
     kind = document.get('watchKind') or 'nina'
     if kind not in ('nina', 'asiair', 'siril', 'folder'):
         raise ValueError('Непознат вид наблюдавана папка.')
-    return dict(enabled=bool(document.get('enabled')), telescope=bool(document.get('telescope')), watchFolder=folder, watchKind=kind,
+    return dict(enabled=bool(document.get('enabled')), telescope=bool(document.get('telescope')), watchFolder=folder, watchKind=kind, watchAsk=bool(document.get('watchAsk')),
                 quietMinutes=quiet, rate=dict(enabled=bool(rate.get('enabled', True)), dropPercent=drop),
                 stack=dict(enabled=bool(stack.get('enabled', True)), autoAccept=bool(stack.get('autoAccept', False))))
 
@@ -119,7 +119,7 @@ class Automation:
         with settings.lock:
             watch = [w for w in settings.value.get('watchFolders', []) if w.get('id') != 'plan-' + plan]
             if document['watchFolder']:
-                watch.append(dict(id='plan-' + plan, path=document['watchFolder'], kind=document['watchKind'], enabled=document['enabled'], archiveId=None))
+                watch.append(dict(id='plan-' + plan, path=document['watchFolder'], kind=document['watchKind'], enabled=document['enabled'], archiveId=None, ask=document.get('watchAsk', False)))
             settings.value['watchFolders'] = watch[:12]
             settings.save()
 
@@ -190,6 +190,12 @@ class Automation:
                     return self._rating(plan, document, state)
                 if status == 'stacking':
                     return self._stacking(plan, document, state)
+                if document['enabled'] and self.plans.check_end(plan):
+                    # Beta 1.3 UI: a finite project stops when it reaches its end.
+                    document['enabled'] = False
+                    self._finish(plan, document, state, 'off', 'Проектът стигна края си.')
+                    self._sync_watch(plan, document)
+                    return None
                 if document['enabled'] or state.get('runNow'):
                     return self._waiting(plan, document, state)
             except Exception as error:  # a step failed: report it, keep the plan safe

@@ -106,6 +106,8 @@ def _where(filters, args):
             where.append(f'exposure{op}?'); args.append(float(filters[key]))
     if filters.get('since'):
         where.append('added>=?'); args.append(float(filters['since']))
+    if filters.get('before'):
+        where.append('added<?'); args.append(float(filters['before']))
     if filters.get('relative'):
         prefix = str(filters['relative']).replace('\\', '/').rstrip('/')
         where.append('(relative=? OR substr(relative,1,?)=?)'); args.extend([prefix, len(prefix) + 1, prefix + '/'])

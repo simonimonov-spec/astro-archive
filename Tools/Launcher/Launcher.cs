@@ -18,6 +18,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using System.Runtime.InteropServices;
 
 internal sealed class Launcher : Form
 {
@@ -28,7 +29,7 @@ internal sealed class Launcher : Form
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 8000000 };
     static readonly Dictionary<string, Dictionary<string, string>> StartupMessages = ReadStartupMessages();
     static readonly string InstallationRoot = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-    static readonly string Language = ReadLanguage(Path.Combine(InstallationRoot, "Backend", "Cache", "data", "profile.json"));
+    static readonly string Language = ReadLanguage(ProfilePath(InstallationRoot));
     readonly string root = InstallationRoot;
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 25 };
     readonly Stopwatch clock = Stopwatch.StartNew();
@@ -55,6 +56,31 @@ internal sealed class Launcher : Form
         using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("startup-locales.json"))
         using (var reader = new StreamReader(stream, Encoding.UTF8))
             return Json.Deserialize<Dictionary<string, Dictionary<string, string>>>(reader.ReadToEnd());
+    }
+
+    // The database folder may be moved; Backend/Cache/data-location.json names it ("folder").
+    // A missing, unreadable or invalid pointer, or a missing folder, keeps the default folder.
+    static string ProfilePath(string installationRoot)
+    {
+        string cache = Path.Combine(installationRoot, "Backend", "Cache");
+        string folder = Path.Combine(cache, "data");
+        try
+        {
+            string pointer = Path.Combine(cache, "data-location.json");
+            if (File.Exists(pointer))
+            {
+                var value = Json.DeserializeObject(File.ReadAllText(pointer, Encoding.UTF8)) as Dictionary<string, object>;
+                object named;
+                var text = value != null && value.TryGetValue("folder", out named) ? named as string : null;
+                if (!String.IsNullOrWhiteSpace(text) && Directory.Exists(text)) folder = text;
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (ArgumentException) { }
+        catch (InvalidOperationException) { }
+        catch (NotSupportedException) { }
+        return Path.Combine(folder, "profile.json");
     }
 
     static string ReadLanguage(string profilePath)
@@ -153,13 +179,21 @@ internal sealed class Launcher : Form
             var request = Dict(Json.DeserializeObject(input));
             var options = Dict(request["options"]); string kind = Str(request, "kind");
             object value = "";
-            using (var owner = new Form { TopMost = true, Opacity = 0, ShowInTaskbar = false, Width = 1, Height = 1 })
+            // The helper is started by a background process, so Windows would keep its
+            // dialog behind the application window. Place the invisible owner over the
+            // application window and take the foreground before showing the dialog.
+            using (var owner = new Form { TopMost = true, Opacity = 0, ShowInTaskbar = false, Width = 1, Height = 1, StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.None })
             {
+                Rect app;
+                IntPtr appWindow = NativeWindows.Find(Str(options, "owner"));
+                if (appWindow != IntPtr.Zero && NativeWindows.GetWindowRect(appWindow, out app))
+                    owner.Location = new Point((app.Left + app.Right) / 2, (app.Top + app.Bottom) / 3);
                 owner.Show();
+                NativeWindows.TakeForeground(owner.Handle);
                 if (kind == "folder")
                 {
-                    using (var dialog = new FolderBrowserDialog { Description = Str(options, "title"), SelectedPath = Str(options, "initialdir") })
-                        if (dialog.ShowDialog(owner) == DialogResult.OK) value = dialog.SelectedPath;
+                    string folder = FolderPicker.Pick(owner.Handle, Str(options, "title"), Str(options, "initialdir"));
+                    if (folder != null) value = folder;
                 }
                 else
                 {
@@ -190,6 +224,108 @@ internal sealed class Launcher : Form
             WriteReply(new { value = value }); return 0;
         }
         catch (Exception error) { WriteReply(new { error = error.Message }); return 1; }
+    }
+
+    struct Rect { public int Left, Top, Right, Bottom; }
+
+    static class NativeWindows
+    {
+        delegate bool EnumProc(IntPtr window, IntPtr data);
+        [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr data);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
+        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, IntPtr process);
+        [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+        [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr window);
+
+        public static IntPtr Find(string title)
+        {
+            IntPtr found = IntPtr.Zero;
+            if (String.IsNullOrEmpty(title)) return found;
+            EnumWindows((window, data) =>
+            {
+                if (!IsWindowVisible(window)) return true;
+                var text = new StringBuilder(512); GetWindowText(window, text, text.Capacity);
+                if (!text.ToString().Trim().EndsWith(title, StringComparison.Ordinal)) return true;  // title ends with the installation id
+                found = window; return false;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        public static void TakeForeground(IntPtr window)
+        {
+            uint foreground = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero), current = GetCurrentThreadId();
+            bool attached = foreground != 0 && foreground != current && AttachThreadInput(current, foreground, true);
+            try { BringWindowToTop(window); SetForegroundWindow(window); }
+            finally { if (attached) AttachThreadInput(current, foreground, false); }
+        }
+    }
+
+    // The modern Windows folder picker (the Explorer-style IFileOpenDialog with FOS_PICKFOLDERS).
+    static class FolderPicker
+    {
+        [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")] class FileOpenDialog { }
+        [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IShellItem
+        {
+            void BindToHandler(IntPtr bindContext, ref Guid handler, ref Guid interfaceId, out IntPtr result);
+            void GetParent(out IShellItem parent);
+            void GetDisplayName(uint kind, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+        }
+        [ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IFileDialog
+        {
+            [PreserveSig] int Show(IntPtr parent);
+            void SetFileTypes(uint count, IntPtr types);
+            void SetFileTypeIndex(uint index);
+            void GetFileTypeIndex(out uint index);
+            void Advise(IntPtr events, out uint cookie);
+            void Unadvise(uint cookie);
+            void SetOptions(uint options);
+            void GetOptions(out uint options);
+            void SetDefaultFolder(IShellItem item);
+            void SetFolder(IShellItem item);
+            void GetFolder(out IShellItem item);
+            void GetCurrentSelection(out IShellItem item);
+            void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
+            void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string name);
+            void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
+            void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+            void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+            void GetResult(out IShellItem item);
+        }
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+        static extern void SHCreateItemFromParsingName(string path, IntPtr bindContext, [MarshalAs(UnmanagedType.LPStruct)] Guid interfaceId, out IShellItem item);
+        const uint PickFolders = 0x20, ForceFileSystem = 0x40, PathMustExist = 0x800;
+        const uint FileSystemPath = 0x80058000;
+        const int Cancelled = unchecked((int)0x800704C7);
+
+        public static string Pick(IntPtr owner, string title, string initial)
+        {
+            var dialog = (IFileDialog)new FileOpenDialog();
+            try
+            {
+                uint options; dialog.GetOptions(out options);
+                dialog.SetOptions(options | PickFolders | ForceFileSystem | PathMustExist);
+                if (!String.IsNullOrEmpty(title)) dialog.SetTitle(title);
+                if (!String.IsNullOrEmpty(initial) && Directory.Exists(initial))
+                {
+                    IShellItem start; SHCreateItemFromParsingName(initial, IntPtr.Zero, typeof(IShellItem).GUID, out start);
+                    dialog.SetFolder(start);
+                }
+                int result = dialog.Show(owner);
+                if (result == Cancelled) return null;
+                if (result != 0) Marshal.ThrowExceptionForHR(result);
+                IShellItem chosen; dialog.GetResult(out chosen);
+                string path; chosen.GetDisplayName(FileSystemPath, out path);
+                return path;
+            }
+            finally { Marshal.ReleaseComObject(dialog); }
+        }
     }
 
     Launcher(bool isPreview, bool rendering, bool skipUpdate)
@@ -827,6 +963,7 @@ internal sealed class Launcher : Form
             finally { if (Directory.Exists(temporary)) Directory.Delete(temporary, true); }
             if (!TestPreparationFailure()) return 11;
             if (!TestStartupLanguage()) return 12;
+            if (!TestProfilePath()) return 13;
             return 0;
         }
         catch { return 4; }
@@ -847,6 +984,30 @@ internal sealed class Launcher : Form
             return ReadLanguage(profile) == "en";
         }
         finally { File.Delete(profile); }
+    }
+
+    static bool TestProfilePath()
+    {
+        string fake = Path.Combine(Path.GetTempPath(), "astroarchive-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string cache = Path.Combine(fake, "Backend", "Cache");
+            string fallback = Path.Combine(cache, "data", "profile.json");
+            Directory.CreateDirectory(cache);
+            if (ProfilePath(fake) != fallback) return false;
+            string moved = Path.Combine(fake, "moved");
+            Directory.CreateDirectory(moved);
+            string pointer = Path.Combine(cache, "data-location.json");
+            File.WriteAllText(pointer, Json.Serialize(new { version = 1, folder = moved }), Encoding.UTF8);
+            if (ProfilePath(fake) != Path.Combine(moved, "profile.json")) return false;
+            File.WriteAllText(pointer, Json.Serialize(new { version = 1, folder = Path.Combine(fake, "missing") }), Encoding.UTF8);
+            if (ProfilePath(fake) != fallback) return false;
+            File.WriteAllText(pointer, "{ invalid");
+            if (ProfilePath(fake) != fallback) return false;
+            File.WriteAllText(pointer, "[1]");
+            return ProfilePath(fake) == fallback;
+        }
+        finally { if (Directory.Exists(fake)) Directory.Delete(fake, true); }
     }
 
     protected override void OnPaint(PaintEventArgs e)

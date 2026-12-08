@@ -4,18 +4,25 @@ from concurrent.futures import Future
 from Backend.Foundation.runtime import ROOT
 
 
-def native_dialog(executable, kind, options):
-    process = subprocess.run([str(executable), '--native-dialog'],
-        input=json.dumps(dict(kind=kind, options=options), ensure_ascii=False),
-        text=True, encoding='utf-8', capture_output=True,
-        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), cwd=executable.parent)
-    response = json.loads(process.stdout)
+def native_dialog(executable, kind, options, started=None):
+    """Run the launcher's Windows dialog. ``started`` receives the process so it can be cancelled."""
+    process = subprocess.Popen([str(executable), '--native-dialog'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True, encoding='utf-8', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        cwd=executable.parent)
+    if started:
+        started(process)
+    stdout, _ = process.communicate(json.dumps(dict(kind=kind, options=options), ensure_ascii=False))
+    if not stdout.strip() and process.returncode:
+        return [] if kind == 'files' else ''  # the dialog was cancelled from Astro Archive
+    response = json.loads(stdout)
     if process.returncode or 'error' in response:
         raise RuntimeError(response.get('error', 'Native dialog failed'))
     return response['value']
 
 class Dialogs:
-    def __init__(self):
+    def __init__(self, events=None, owner=''):
+        self.events, self.owner = events, owner
+        self.current = None  # dict(process, title) while a Windows dialog waits for the user
         self.queue=queue.Queue();self.thread=threading.Thread(target=self.loop,daemon=True,name='AstroArchive-dialogs');self.thread.start()
     def loop(self):
         executable = ROOT / 'AstroArchive.exe'
@@ -24,8 +31,14 @@ class Dialogs:
             # Windows dialogs on its own STA thread, using bounded JSON pipes.
             while True:
                 kind, options, future = self.queue.get()
-                try:future.set_result(native_dialog(executable, kind, options))
+                title = options.get('title') or ''
+                def started(process, title=title):self.current = dict(process=process, title=title)
+                self.emit('dialog.opened', kind=kind, title=title)
+                try:future.set_result(native_dialog(executable, kind, dict(options, owner=self.owner), started))
                 except BaseException as error:future.set_exception(error)
+                finally:
+                    self.current = None
+                    self.emit('dialog.closed', kind=kind)
             return
         import tkinter as tk
         from tkinter import filedialog
@@ -41,5 +54,19 @@ class Dialogs:
             except queue.Empty:pass
             root.after(50,pump)
         pump();root.mainloop()
+    def emit(self, name, **payload):
+        if self.events is not None:self.events.emit(name, **payload)
     def choose(self,kind,**options):
         future=Future();self.queue.put((kind,options,future));return future.result()
+    def focus(self):
+        """Bring the waiting dialog to the front (its window has the requested title)."""
+        current = self.current
+        if not current or not current['title']:return dict(focused=False)
+        from Bridge.Desktop.single_instance import activate
+        return dict(focused=bool(activate(current['title'])))
+    def cancel(self):
+        """Close the waiting dialog as if the user pressed Cancel."""
+        current = self.current
+        if not current:return dict(cancelled=False)
+        current['process'].terminate()
+        return dict(cancelled=True)

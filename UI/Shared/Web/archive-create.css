@@ -1,0 +1,149 @@
+/* Beta 1.3 UI (в разработка, не е издание) · виж docs/BETA-1.3-UI.md */
+/* "Създай архив" (layout B). The dialog has a fixed height inside the window:
+   three columns (templates · settings · example tree) and a bottom bar. Only
+   the columns scroll, each inside itself. Below 900 px width the tree folds
+   under the settings behind two underlined tabs. Uses the shared cards,
+   buttons, tabs and arrow headings; colours come from the theme tokens. */
+.archive-create-dialog.function-dialog {
+  width: min(1180px, calc(100vw - 24px));
+  height: min(780px, calc(100vh - 24px));
+  max-height: calc(100vh - 24px);
+  overflow: hidden;
+}
+.archive-create-dialog[open] { display: flex; flex-direction: column; }
+.archive-create-dialog.function-dialog > .panel-heading { flex: none; position: static; padding: 10px 18px; }
+.archive-create-dialog .ac-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; }
+.archive-create-dialog [hidden] { display: none !important; }
+.archive-create-dialog p { margin: 0; }
+
+/* Three columns; each one scrolls inside itself, never the window. */
+.ac-grid {
+  flex: 1; min-height: 0;
+  display: grid; gap: 12px;
+  grid-template-columns: minmax(210px, .85fr) minmax(300px, 1.35fr) minmax(220px, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "tpl set tree";
+}
+.ac-col { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.ac-templates { grid-area: tpl; display: flex; flex-direction: column; gap: 8px; padding-right: 4px; }
+.ac-settings { grid-area: set; padding: 0 4px; }
+.ac-tree { grid-area: tree; display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--border); padding-left: 12px; }
+.ac-pane-tabs { grid-area: tabs; display: none !important; }
+.ac-templates h3, .ac-tree h3 { flex: none; margin: 2px 0 0; font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .3px; }
+.ac-templates > .quiet-button { align-self: flex-start; }
+
+/* Compact choice cards: the shared glass card and bottom line, laid out as a
+   row (small round icon, name, one line of description). */
+.ac-card-list { display: grid; gap: 6px; }
+.archive-create-dialog .ac-card.flow-card {
+  display: grid !important;
+  grid-template-columns: 30px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-items: center !important;
+  text-align: left !important;
+  gap: 1px 10px !important;
+  padding: 7px 10px 9px !important;
+  min-height: 0;
+  width: 100%;
+  border-radius: 12px !important;
+}
+.archive-create-dialog .ac-card.flow-card > span:first-child:not(.extension-plugin-badge) {
+  grid-row: 1 / 3; width: 30px; height: 30px; font-size: 15px !important;
+}
+.archive-create-dialog .ac-card.flow-card strong { font-size: 12.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archive-create-dialog .ac-card.flow-card small { font-size: 11px; line-height: 1.35 !important; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac-own { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.ac-shared { margin-top: 4px; }
+
+/* Settings: arrow-and-line headings from toggles.css. */
+.ac-section + .ac-section { margin-top: 4px; }
+.ac-section > summary { font-size: 12.5px; font-weight: 600; padding: 6px 2px !important; }
+.ac-section-body { padding: 8px 2px 6px; display: grid; gap: 8px; }
+.ac-section-body > input[type="text"] { width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--background); color: var(--text); font: inherit; }
+.ac-storage { grid-template-columns: 1fr; }
+.ac-folder { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ac-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
+.ac-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ac-note { font-size: 12px; line-height: 1.5; color: var(--muted); }
+.ac-warning { color: var(--warning); }
+.ac-seg { justify-self: start; max-width: 100%; flex-wrap: wrap; }
+.archive-create-dialog .ac-seg.aa-slider-group > button.aa-button { flex: none; white-space: nowrap; padding: 0 11px !important; }
+.ac-levels { display: grid; gap: 6px; }
+.ac-level { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.ac-level-num { font-size: 12px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.ac-level select { min-width: 0; width: 100%; height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--background); color: var(--text); font: inherit; font-size: 12.5px; }
+.archive-create-dialog .ac-warn { color: var(--warning); font-weight: 700; padding: 0; width: 34px; }
+.archive-create-dialog .ac-warn[aria-expanded="true"] { border-color: color-mix(in srgb, var(--warning) 55%, var(--border)); }
+.ac-level-note { margin: 4px 0 2px 30px !important; padding: 6px 10px; border-left: 2px solid var(--warning); font-size: 11.5px; line-height: 1.5; color: var(--text); background: color-mix(in srgb, var(--warning) 7%, transparent); border-radius: 0 6px 6px 0; }
+.ac-level-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* Example tree: scrolls only inside its own panel. */
+.ac-tree-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--background); font-size: 12px; }
+.ac-tree-body[aria-busy="true"] { opacity: .7; }
+.ac-tree-list { list-style: none; margin: 0; padding: 0 0 0 14px; }
+.ac-tree-body > .ac-tree-list { padding-left: 0; }
+.ac-tree-list li { margin: 2px 0; }
+.ac-node { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.6; }
+.ac-dir { color: var(--text); }
+.ac-dir::before { content: "▸ "; color: var(--accent); }
+.ac-file { color: var(--muted); }
+.ac-file::before { content: "· "; }
+
+/* Bottom bar: database on the left, cancel and the main action on the right. */
+.ac-bar { flex: none; display: flex; align-items: center; gap: 12px; padding-top: 10px; border-top: 1px solid var(--border); min-width: 0; }
+.ac-db { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 0 1 auto; }
+.ac-db-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
+.ac-db > .quiet-button { flex: none; }
+.ac-problem { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--error); }
+.ac-actions { margin-left: auto; display: flex; gap: 8px; flex: none; }
+
+.ac-small-dialog { width: min(440px, calc(100vw - 44px)); }
+.ac-small-dialog .settings-field input { width: 100%; }
+.ac-small-actions { justify-content: flex-end; padding-bottom: 0; }
+
+/* Below 900 px: two columns; the tree sits under the settings behind tabs. */
+@media (max-width: 899px) {
+  .ac-grid {
+    grid-template-columns: minmax(190px, .8fr) minmax(0, 1.4fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: "tpl tabs" "tpl set";
+  }
+  .ac-pane-tabs { display: flex !important; justify-self: start; }
+  .ac-tree { grid-area: set; border-left: 0; padding-left: 0; }
+  .archive-create-dialog[data-pane="settings"] .ac-tree { display: none; }
+  .archive-create-dialog[data-pane="tree"] .ac-settings { display: none; }
+  .ac-tree h3 { display: none; }
+  .ac-tree-body { margin-top: 0; }
+}
+/* Very narrow (protective, like the rest of the app): one column, the body scrolls. */
+@media (max-width: 640px) {
+  .archive-create-dialog .ac-body { overflow: auto; }
+  .ac-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; grid-template-areas: "tabs" "set" "tpl"; flex: none; }
+  .ac-col { overflow: visible; }
+  .ac-tree-body { max-height: 50vh; }
+  .ac-bar { flex-wrap: wrap; }
+}
+
+/* Beta 1.3 UI · Settings → Архиви: one row per archive and the database folder.
+   The rows live inside .settings-body, which scrolls by itself; the window never does. */
+.am-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 0; }
+.am-row { display: grid; grid-template-columns: minmax(140px, 1.3fr) minmax(110px, .8fr) minmax(0, 2fr) auto; align-items: center; gap: 12px; min-height: 46px; padding: 6px 10px 6px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.am-name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.am-title { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.am-storage, .am-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 13px; }
+.am-actions { display: flex; gap: 6px; justify-content: flex-end; }
+/* State marks: a still outline, never blinking. */
+.am-badge { display: inline-block; padding: 1px 8px; border: 1px solid currentColor; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 16px; white-space: nowrap; }
+.am-badge[data-state="unavailable"] { color: var(--muted); }
+.am-badge[data-state="needsReview"], .am-badge[data-state="unproven"] { color: var(--warning); }
+.am-badge[data-state="plugin"] { color: var(--accent); }
+.am-db-line { margin: 0 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.am-db-error { margin: 0 0 6px; color: var(--error); overflow-wrap: anywhere; }
+#archive-manager-status:empty { display: none; }
+#archive-manager-status[data-tone="error"] { color: var(--error); }
+@media (max-width: 760px) {
+  .am-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .am-name { grid-column: 1; }
+  .am-storage, .am-path { grid-column: 1; }
+  .am-actions { grid-column: 2; grid-row: 1 / span 3; flex-direction: column; }
+}

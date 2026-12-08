@@ -19,6 +19,7 @@ CORE_ROUTES = {
         'python.settings.get',
         'data.location.get',
         'data.location.choose',
+        'data.location.default',
         'python.settings.choose',
         'python.settings.save',
         'python.settings.import',

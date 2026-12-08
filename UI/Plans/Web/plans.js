@@ -7,6 +7,16 @@
   const { node, number: n, time } = U;
   const TEXT = {
     bg: {
+      typeTitle: 'Какъв проект?', projectType: 'Вид проект', simple: 'Обикновен проект', simpleHint: 'Описание и всичко от архива за обектите. Избираш кои снимки и графики да се виждат.',
+      work: 'Работен план', workHint: 'Като обикновения, плюс цели, задачи, напредък и диаграми.', auto: 'Автоматизиран проект', autoTypeHint: 'Като работния, плюс автоматична подготовка на новите кадри по твои условия.',
+      progress: 'Напредък', tasks: 'Задачи', addTask: 'Добави', taskPlaceholder: 'Нова задача…', tasksLeft: 'Остават задачи: {count}', noTasks: 'Няма задачи.',
+      charts: 'Диаграми', newChart: 'Нова диаграма', metric: 'Показател', split: 'Разделяне', chartKind: 'Вид', bar: 'Стълбове', line: 'Линия',
+      m_exposure: 'Часове експозиция', m_frames: 'Брой кадри', m_files: 'Брой файлове', s_filter: 'Филтър', s_night: 'Нощ', s_telescope: 'Телескоп', s_category: 'Вид файл', s_object: 'Обект',
+      chartTitle: 'Заглавие', noCharts: 'Няма диаграми. Избери готова или направи нова.', presets: 'Готови:', removeChart: 'Махни',
+      shown: 'Показани', noShown: 'Отбележи с окото във „Файлове“ кои снимки и графики да се виждат тук.', show: 'Покажи в прегледа', openFile: 'Отвори',
+      intake: 'Внасяне в проекта', intakeAuto: 'Автоматично: всеки нов кадър на обектите', intakeManual: 'Ръчно: избирам проекта при внасяне', end: 'Край на проекта',
+      e_never: 'Безкраен', e_goals: 'При постигнати цели', e_date: 'На дата', e_frames: 'След брой кадри', e_hours: 'След часове експозиция', endValue: 'Стойност', ended: 'Завършен на {date}',
+      watchAsk: 'Първо питай с известие',
       title: 'Планове', add: 'Нов план', empty: 'Още няма планове', emptyHint: 'Планът събира всичко от архива за избраните обекти: кадри, стакове, снимки и материали. Добави цели по филтри и свои групи.',
       choose: 'Избери план отляво или създай нов.', overview: 'Преглед', files: 'Файлове', groups: 'Групи', transfer: 'Пренасяне',
       edit: 'Редактирай', remove: 'Изтрий плана', removeText: 'Планът, групите и списъците му ще бъдат изтрити. Файловете в архива остават.', removeButton: 'Изтрий',
@@ -30,9 +40,19 @@
       missingSiril: 'Siril плъгинът (с автоматично стакване) не е включен. Стъпката ще бъде пропусната.', history: 'История', noHistory: 'Още няма изпълнения.',
       autoHint: 'Новите кадри на плана минават сами през стъпките. Нищо не се изтрива: отхвърлените кадри остават в архива с решение „изключен“.',
       st_off: 'Изключена', st_waiting: 'Чака', st_rating: 'AI оценка', st_stacking: 'Стакване', st_review: 'Чака преглед', st_done: 'Готово', st_error: 'Грешка',
-      cat_frame: 'Кадри', cat_stack: 'Стакове', cat_photo: 'Снимки', cat_calibration: 'Калибрации', cat_video: 'Видео', cat_raw: 'RAW', cat_xisf: 'XISF', cat_spectrum: 'Спектри', cat_data: 'Данни', cat_chart: 'Графики', cat_document: 'Документи', cat_log: 'Логове'
+      cat_frame: 'Кадри', cat_stack: 'Стакове', cat_photo: 'Снимки', cat_calibration: 'Калибрации', cat_video: 'Видео', cat_raw: 'RAW', cat_xisf: 'XISF', cat_spectrum: 'Спектри', cat_data: 'Данни', cat_chart: 'Графики', cat_document: 'Документи', cat_log: 'Логове', cat_processed: 'Обработени', cat_solve: 'Решения на полето'
     },
     en: {
+      typeTitle: 'What kind of project?', projectType: 'Project type', simple: 'Simple project', simpleHint: 'A description and everything in the archive for its objects. You choose which images and charts are shown.',
+      work: 'Work plan', workHint: 'Like the simple one, plus goals, tasks, progress and charts.', auto: 'Automated project', autoTypeHint: 'Like the work plan, plus automatic preparation of new frames by your rules.',
+      progress: 'Progress', tasks: 'Tasks', addTask: 'Add', taskPlaceholder: 'New task…', tasksLeft: 'Tasks left: {count}', noTasks: 'No tasks.',
+      charts: 'Charts', newChart: 'New chart', metric: 'Measure', split: 'Split by', chartKind: 'Kind', bar: 'Bars', line: 'Line',
+      m_exposure: 'Exposure hours', m_frames: 'Frames', m_files: 'Files', s_filter: 'Filter', s_night: 'Night', s_telescope: 'Telescope', s_category: 'File type', s_object: 'Object',
+      chartTitle: 'Title', noCharts: 'No charts. Pick a ready one or make a new one.', presets: 'Ready:', removeChart: 'Remove',
+      shown: 'Shown', noShown: 'Mark images and charts with the eye in “Files” to show them here.', show: 'Show in the overview', openFile: 'Open',
+      intake: 'Intake', intakeAuto: 'Automatic: every new frame of the objects', intakeManual: 'Manual: I choose the project when importing', end: 'Project end',
+      e_never: 'Never ends', e_goals: 'When the goals are reached', e_date: 'On a date', e_frames: 'After a number of frames', e_hours: 'After exposure hours', endValue: 'Value', ended: 'Finished on {date}',
+      watchAsk: 'Ask first with a notice',
       title: 'Plans', add: 'New plan', empty: 'No plans yet', emptyHint: 'A plan gathers everything in the archive for its objects: frames, stacks, images and materials. Add goals per filter and your own groups.',
       choose: 'Choose a plan on the left or create a new one.', overview: 'Overview', files: 'Files', groups: 'Groups', transfer: 'Transfer',
       edit: 'Edit', remove: 'Delete plan', removeText: 'The plan, its groups and lists will be deleted. The archive files stay.', removeButton: 'Delete',
@@ -56,7 +76,7 @@
       missingSiril: 'The Siril plugin (with automatic stacking) is not on. This step will be skipped.', history: 'History', noHistory: 'No runs yet.',
       autoHint: 'New frames of the plan go through the steps by themselves. Nothing is deleted: rejected frames stay in the archive marked “excluded”.',
       st_off: 'Off', st_waiting: 'Waiting', st_rating: 'AI rating', st_stacking: 'Stacking', st_review: 'Waiting for review', st_done: 'Done', st_error: 'Error',
-      cat_frame: 'Frames', cat_stack: 'Stacks', cat_photo: 'Images', cat_calibration: 'Calibration', cat_video: 'Video', cat_raw: 'RAW', cat_xisf: 'XISF', cat_spectrum: 'Spectra', cat_data: 'Data', cat_chart: 'Charts', cat_document: 'Documents', cat_log: 'Logs'
+      cat_frame: 'Frames', cat_stack: 'Stacks', cat_photo: 'Images', cat_calibration: 'Calibration', cat_video: 'Video', cat_raw: 'RAW', cat_xisf: 'XISF', cat_spectrum: 'Spectra', cat_data: 'Data', cat_chart: 'Charts', cat_document: 'Documents', cat_log: 'Logs', cat_processed: 'Processed', cat_solve: 'Plate solutions'
     }
   };
   const L = (key, values = {}) => {
@@ -84,7 +104,7 @@
     const layout = node('div', null, 'plans-layout');
     const sidebar = node('aside', null, 'panel plans-sidebar');
     const top = node('div', null, 'plans-sidebar-head');
-    top.append(node('h2', L('title')), button('+ ' + L('add'), () => edit(null), 'primary-button'));
+    top.append(node('h2', L('title')), button('+ ' + L('add'), chooseType, 'primary-button'));
     list = node('nav', null, 'plans-list'); list.setAttribute('aria-label', L('title'));
     sidebar.append(top, list);
     main = node('section', null, 'panel plans-main');
@@ -132,13 +152,17 @@
   function renderEmpty() {
     detail.hidden = true; empty.hidden = false;
     empty.replaceChildren(node('div', '◎', 'plans-empty-icon'), node('h2', state.plans.length ? L('choose') : L('empty')), node('p', L('emptyHint')));
-    if (!state.plans.length) empty.append(button('+ ' + L('add'), () => edit(null), 'primary-button'));
+    if (!state.plans.length) empty.append(button('+ ' + L('add'), chooseType, 'primary-button'));
   }
 
   async function open(id, reset = true) {
     state.plan = await P.call('plans.get', { id });
     if (reset) { state.group = null; state.selected.clear(); state.filters = { category: '', text: '' }; }
     renderList(); empty.hidden = true; detail.hidden = false;
+    // Beta 1.3 UI: the Automation tab belongs to automated projects only.
+    const automation = tabs.querySelector('[data-plan-tab="automation"]');
+    automation.hidden = state.plan.type !== 'auto';
+    if (automation.hidden && state.tab === 'automation') { state.tab = 'overview'; for (const b of tabs.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.planTab === 'overview')); }
     renderHead();
     await renderTab();
   }
@@ -147,7 +171,8 @@
     const plan = state.plan, title = node('div', null, 'plans-title');
     const chips = node('div', null, 'plans-chips');
     for (const target of plan.targets) chips.append(node('span', target, 'plans-chip'));
-    const status = node('span', L(plan.status), 'plans-status'); status.dataset.status = plan.status; chips.append(status);
+    const status = node('span', L(plan.status), 'plans-status'); status.dataset.status = plan.status; chips.append(node('span', L(plan.type), 'plans-chip plans-type'), status);
+    if (plan.endedAt) chips.append(node('span', L('ended', { date: new Date(plan.endedAt * 1000).toLocaleDateString(i18n.locale) }), 'plans-chip'));
     title.append(node('h2', plan.name), chips);
     if (plan.description) title.append(node('p', plan.description, 'function-note'));
     const actions = node('div', null, 'plans-actions');
@@ -201,10 +226,99 @@
       row.onclick = () => { state.filters.night = g.value; switchTab('files'); }; nights.append(row);
     }
     const grid = node('div', null, 'plans-overview');
-    grid.append(goals, filters, types, nights);
+    const simple = state.plan.type === 'simple';
+    grid.append(...(simple ? [] : [progressCard(), goals]), filters, types, nights);
     const notes = state.plan.notes ? node('section', null, 'plans-card plans-notes') : null;
     if (notes) notes.append(node('h3', L('notes')), node('p', state.plan.notes));
-    body.replaceChildren(tiles, grid, ...(notes ? [notes] : []));
+    body.replaceChildren(tiles, galleryCard(), ...(simple ? [] : [chartsCard()]), grid, ...(notes ? [notes] : []));
+  }
+  // Beta 1.3 UI: progress of goals and tasks; the tasks are ticked off here.
+  const savePlan = async changes => { state.plan = await P.call('plans.save', { plan: { id: state.plan.id, ...changes } }); renderOverview(); };
+  function progressCard() {
+    const o = state.plan.overview, tasks = state.plan.tasks.map(task => ({ ...task }));
+    const card = node('section', null, 'plans-card plans-progress');
+    const bar = node('div', null, 'plans-bar'), fill = node('span'); fill.style.width = (o.progress ?? 0) + '%'; bar.append(fill);
+    card.append(node('h3', L('progress') + (o.progress != null ? ' · ' + o.progress + ' %' : '')), bar, node('h3', L('tasks')));
+    if (o.tasksLeft) card.append(node('small', L('tasksLeft', { count: n(o.tasksLeft, 0) }), 'function-note'));
+    if (!tasks.length) card.append(node('p', L('noTasks'), 'function-note'));
+    for (const [index, task] of tasks.entries()) {
+      const row = node('div', null, 'plans-inline plans-task'), box = node('input'); box.type = 'checkbox'; box.checked = task.done;
+      box.onchange = () => { task.done = box.checked; savePlan({ tasks }).catch(fail); };
+      const label = node('label', null, 'checkbox-field'); label.append(box, node('span', task.text));
+      row.append(label, node('span', null, 'plans-spacer'), button('×', () => { tasks.splice(index, 1); return savePlan({ tasks }); }, 'text-button'));
+      card.append(row);
+    }
+    const add = node('div', null, 'plans-inline'), text = node('input'); text.placeholder = L('taskPlaceholder'); text.maxLength = 200;
+    const create = button(L('addTask'), () => { if (!text.value.trim()) return; tasks.push({ text: text.value.trim(), done: false }); return savePlan({ tasks }); });
+    text.onkeydown = event => { if (event.key === 'Enter') create.click(); };
+    add.append(text, create); card.append(add);
+    return card;
+  }
+  // Ready charts and the user's own: measure, split and kind, drawn as simple SVG.
+  const PRESETS = [{ metric: 'exposure', split: 'filter', kind: 'bar' }, { metric: 'exposure', split: 'night', kind: 'line' }, { metric: 'frames', split: 'night', kind: 'bar' }, { metric: 'files', split: 'category', kind: 'bar' }];
+  const chartName = c => c.title || L('m_' + c.metric) + ' · ' + L('s_' + c.split);
+  function chartsCard() {
+    const charts = state.plan.charts.map(c => ({ ...c }));
+    const card = node('section', null, 'plans-card plans-charts'), head = node('div', null, 'plans-inline');
+    head.append(node('h3', L('charts')), node('span', null, 'plans-spacer'), node('small', L('presets')),
+      ...PRESETS.map(preset => button(chartName(preset), () => savePlan({ charts: [...charts, preset] }), 'text-button')),
+      button('+ ' + L('newChart'), () => editChart(charts)));
+    card.append(head);
+    if (!state.plan.overview.charts.length) card.append(node('p', L('noCharts'), 'function-note'));
+    const grid = node('div', null, 'plans-chart-grid');
+    for (const chart of state.plan.overview.charts) {
+      const box = node('div', null, 'plans-chart'), top = node('div', null, 'plans-inline');
+      top.append(node('strong', chartName(chart)), node('span', null, 'plans-spacer'), button(L('removeChart'), () => savePlan({ charts: charts.filter(c => c.id !== chart.id) }), 'text-button'));
+      box.append(top, drawChart(chart)); grid.append(box);
+    }
+    card.append(grid);
+    return card;
+  }
+  function drawChart(chart) {
+    const points = chart.points, max = Math.max(0, ...points.map(p => p.value)) || 1, width = 320, height = 120, step = width / Math.max(1, points.length);
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', `0 0 ${width} ${height + 14}`); svg.classList.add('plans-chart-svg');
+    const add = (tag, attrs, text) => { const el = document.createElementNS(svg.namespaceURI, tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); if (text) el.textContent = text; svg.append(el); return el; };
+    const y = value => height - value / max * (height - 8);
+    if (chart.kind === 'line') add('polyline', { points: points.map((p, i) => `${i * step + step / 2},${y(p.value)}`).join(' '), class: 'plans-chart-line' });
+    points.forEach((p, i) => {
+      const mark = chart.kind === 'line' ? add('circle', { cx: i * step + step / 2, cy: y(p.value), r: 2.5, class: 'plans-chart-dot' })
+        : add('rect', { x: i * step + 2, y: y(p.value), width: Math.max(1, step - 4), height: height - y(p.value), class: 'plans-chart-bar' });
+      const tip = document.createElementNS(svg.namespaceURI, 'title'); tip.textContent = `${p.label}: ${n(p.value)}`; mark.append(tip);
+      if (points.length <= 12) add('text', { x: i * step + step / 2, y: height + 11, class: 'plans-chart-label' }, String(p.label).slice(0, 10));
+    });
+    return svg;
+  }
+  function editChart(charts) {
+    U.modal(L('newChart'), (content, box) => {
+      const pick = (values, prefix) => { const select = node('select'); select.append(...values.map(v => option(v, L(prefix + v)))); return select; };
+      const metric = pick(['exposure', 'frames', 'files'], 'm_'), split = pick(['filter', 'night', 'telescope', 'category', 'object'], 's_'), kind = pick(['bar', 'line'], '');
+      const title = node('input'); title.maxLength = 60;
+      const grid = node('div', null, 'plans-form-grid');
+      grid.append(field(L('metric'), metric), field(L('split'), split), field(L('chartKind'), kind), field(L('chartTitle'), title));
+      const actions = node('div', null, 'function-actions');
+      actions.append(button(L('cancel'), () => box.close()), button(L('save'), async () => {
+        await savePlan({ charts: [...charts, { metric: metric.value, split: split.value, kind: kind.value, title: title.value }] }); box.close();
+      }, 'primary-button'));
+      content.append(grid, actions);
+    });
+  }
+  // Files marked with the eye, in date order, with their thumbnails.
+  function galleryCard() {
+    const card = node('section', null, 'plans-card plans-gallery');
+    card.append(node('h3', L('shown')));
+    const rows = state.plan.overview.gallery;
+    if (!rows.length) { card.append(node('p', L('noShown'), 'function-note')); return card; }
+    const strip = node('div', null, 'plans-gallery-strip');
+    for (const row of rows) {
+      const item = node('button', null, 'plans-gallery-item'); item.type = 'button'; item.title = row.relative;
+      const image = node('img'); image.alt = ''; image.loading = 'lazy';
+      if (row.source === 'files') P.call('python.analysis.thumbnail', { id: row.id }).then(r => { if (r?.image) image.src = r.image; }).catch(() => {});
+      item.append(image, node('strong', row.name), node('small', [row.night, row.filter].filter(Boolean).join(' · ')));
+      if (row.source === 'files') item.onclick = () => P.image(row.id).catch(fail);
+      strip.append(item);
+    }
+    card.append(strip);
+    return card;
   }
   const line = (label, value) => { const row = node('div', null, 'plans-line'); row.append(node('span', label), node('strong', value)); return row; };
   function switchTab(key) { state.tab = key; tabs.querySelector(`[data-plan-tab="${key}"]`).click(); }
@@ -252,14 +366,25 @@
     const all = node('input'); all.type = 'checkbox'; all.checked = state.rows.length > 0 && state.rows.every(r => state.selected.has(r.id));
     all.onchange = () => { for (const r of state.rows) all.checked ? state.selected.set(r.id, r.source) : state.selected.delete(r.id); renderFiles(false).catch(fail); };
     const first = node('th'); first.append(all); headRow.append(first);
+    headRow.append(node('th', '👁'));
     for (const key of ['name_', 'object', 'night', 'filter', 'exp', 'type']) headRow.append(node('th', L(key)));
     thead.append(headRow);
     for (const row of state.rows) {
       const tr = node('tr'), box = node('input'); box.type = 'checkbox'; box.checked = state.selected.has(row.id);
       box.onchange = () => { box.checked ? state.selected.set(row.id, row.source) : state.selected.delete(row.id); count.textContent = L('selected', { count: n(state.selected.size, 0) }); selectionBar.hidden = !state.selected.size || (!manual.length && state.group?.kind !== 'manual'); };
       const cell = node('td'); cell.append(box);
+      // Beta 1.3 UI: the eye shows the file in the overview.
+      const shown = state.plan.shown.some(r => r.id === row.id), eye = node('button', shown ? '👁' : '·', 'text-button plans-eye');
+      eye.type = 'button'; eye.title = L('show'); eye.setAttribute('aria-pressed', String(shown));
+      eye.onclick = async () => {
+        const list = state.plan.shown.filter(r => r.id !== row.id);
+        if (!shown) list.push({ source: row.source, id: row.id });
+        state.plan = await P.call('plans.save', { plan: { id: state.plan.id, shown: list } }).catch(fail) || state.plan;
+        renderFiles(false).catch(fail);
+      };
+      const eyeCell = node('td'); eyeCell.append(eye);
       const name = node('td', row.name, 'plans-name'); name.title = row.relative;
-      tr.append(cell, name, node('td', row.object || ''), node('td', row.night || ''), node('td', row.filter || ''),
+      tr.append(cell, eyeCell, name, node('td', row.object || ''), node('td', row.night || ''), node('td', row.filter || ''),
         node('td', row.exposure != null ? n(row.exposure) : ''), node('td', L('cat_' + row.category)));
       tbody.append(tr);
     }
@@ -384,7 +509,8 @@
     const folderRow = node('div', null, 'plans-inline');
     folderRow.append(folder, button(L('choose'), async () => { const chosen = await P.call('archive.sources.choose', { title: L('watchFolder') }); if (chosen?.path) { settings.watchFolder = chosen.path; folder.textContent = chosen.path; } }),
       button(L('clear'), () => { settings.watchFolder = ''; folder.textContent = '—'; }));
-    step(L('stepImport'), toggle(L('telescopeAuto'), settings.telescope, v => { settings.telescope = v; }), node('small', L('watchFolder'), 'function-note'), folderRow, kind);
+    step(L('stepImport'), toggle(L('telescopeAuto'), settings.telescope, v => { settings.telescope = v; }), node('small', L('watchFolder'), 'function-note'), folderRow, kind,
+      toggle(L('watchAsk'), settings.watchAsk, v => { settings.watchAsk = v; }));
     const quiet = node('div', null, 'plans-inline'); quiet.append(node('span', L('quiet')), number(settings.quietMinutes, 0, 1440, v => { settings.quietMinutes = v; }), node('span', L('minutes')));
     step(L('stepWait'), quiet);
     const drop = node('div', null, 'plans-inline'); drop.append(node('span', L('drop')), number(settings.rate.dropPercent, 0, 60, v => { settings.rate.dropPercent = v; }), node('span', L('percentNight')));
@@ -420,7 +546,21 @@
   }
 
   // Plan editor ------------------------------------------------------------------------------------
-  async function edit(plan) {
+  // Beta 1.3 UI: a new project starts with its type.
+  function chooseType() {
+    U.modal(L('typeTitle'), (content, box) => {
+      const cards = node('div', null, 'flow-cards');
+      for (const [type, icon, hint] of [['simple', '◎', 'simpleHint'], ['work', '☑', 'workHint'], ['auto', '⟳', 'autoTypeHint']]) {
+        const card = node('button', null, 'flow-card'); card.type = 'button'; card.setAttribute('aria-pressed', 'false');
+        card.append(node('span', icon), node('strong', L(type)), node('small', L(hint)));
+        card.onclick = () => { box.close(); edit(null, type).catch(fail); };
+        cards.append(card);
+      }
+      content.append(cards);
+    });
+  }
+
+  async function edit(plan, type = plan?.type || 'work') {
     const facets = await P.call('archive.search.facets', {}).catch(() => ({ object: [], filter: [] }));
     U.modal(plan ? L('editPlan') : L('newPlan'), (content, box) => {
       box.classList.add('plans-dialog');
@@ -445,13 +585,24 @@
       const grid = node('div', null, 'plans-form-grid');
       grid.append(field(L('name'), name), field(L('status'), status), field(L('targets'), targets), field(L('description'), description));
       const goalsBlock = node('div'); goalsBlock.append(node('h3', L('goals')), goalList, button('+ ' + L('addGoal'), () => { goals.push({ filter: '', hours: 1 }); drawGoals(); }));
+      goalsBlock.hidden = type === 'simple';
+      // Automated projects: how files join and when the project ends.
+      const intake = node('select'); intake.append(option('auto', L('intakeAuto')), option('manual', L('intakeManual'))); intake.value = plan?.intake || 'auto';
+      const endKind = node('select'); endKind.append(...['never', 'goals', 'date', 'frames', 'hours'].map(k => option(k, L('e_' + k)))); endKind.value = plan?.end?.kind || 'never';
+      const endValue = node('input'); endValue.value = plan?.end?.value ?? '';
+      const endField = field(L('endValue'), endValue);
+      const syncEnd = () => { endField.hidden = !['date', 'frames', 'hours'].includes(endKind.value); endValue.type = endKind.value === 'date' ? 'date' : 'number'; };
+      endKind.onchange = syncEnd; syncEnd();
+      const autoBlock = node('div', null, 'plans-form-grid'); autoBlock.append(field(L('intake'), intake), field(L('end'), endKind), endField);
+      autoBlock.hidden = type !== 'auto';
       const actions = node('div', null, 'function-actions');
       actions.append(button(L('cancel'), () => box.close()), button(L('save'), async () => {
-        const saved = await P.call('plans.save', { plan: { id: plan?.id, name: name.value, description: description.value, status: status.value, notes: notes.value,
-          targets: targets.value.split(',').map(v => v.trim()).filter(Boolean), goals: goals.filter(g => g.hours > 0) } });
+        const saved = await P.call('plans.save', { plan: { id: plan?.id, type, name: name.value, description: description.value, status: status.value, notes: notes.value,
+          targets: targets.value.split(',').map(v => v.trim()).filter(Boolean), goals: goals.filter(g => g.hours > 0),
+          ...(type === 'auto' ? { intake: intake.value, end: { kind: endKind.value, value: endValue.value || null } } : {}) } });
         box.close(); state.plan = saved; await refresh();
       }, 'primary-button'));
-      content.append(objects, filterList, grid, goalsBlock, field(L('notes'), notes), actions);
+      content.append(node('p', L('projectType') + ': ' + L(type), 'function-note'), objects, filterList, grid, goalsBlock, autoBlock, field(L('notes'), notes), actions);
     });
   }
 

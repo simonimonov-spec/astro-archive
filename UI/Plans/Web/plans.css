@@ -109,3 +109,22 @@
 .plans-warning { color: var(--warning) !important; }
 .plans-history-note { flex-basis: 100%; color: var(--muted); font-size: 11.5px; }
 .plans-card > .plans-line:has(.plans-history-note) { flex-wrap: wrap; }
+/* Beta 1.3 UI: project types — progress, tasks, charts and the gallery of shown files. */
+.plans-type { color: var(--accent); }
+.plans-task .checkbox-field { min-height: 0; }
+.plans-task.plans-inline { gap: 6px; }
+.plans-charts > .plans-inline { flex-wrap: wrap; gap: 6px; }
+.plans-chart-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 380px)); gap: 12px; }
+.plans-chart { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; min-width: 0; }
+.plans-chart-svg { width: 100%; height: auto; display: block; }
+.plans-chart-bar { fill: color-mix(in srgb, var(--accent) 70%, transparent); }
+.plans-chart-line { fill: none; stroke: var(--accent); stroke-width: 1.6; }
+.plans-chart-dot { fill: var(--accent); }
+.plans-chart-label { fill: var(--muted); font-size: 8px; text-anchor: middle; }
+.plans-gallery-strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; }
+.plans-gallery-item { flex: none; width: 132px; display: grid; gap: 3px; padding: 6px; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.plans-gallery-item img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 5px; background: var(--surface); }
+.plans-gallery-item strong { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plans-gallery-item small { color: var(--muted); font-size: 10.5px; }
+.plans-eye { min-width: 24px; padding: 0 4px; opacity: .55; }
+.plans-eye[aria-pressed="true"] { opacity: 1; }

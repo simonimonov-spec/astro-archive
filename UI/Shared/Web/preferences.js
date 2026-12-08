@@ -184,7 +184,7 @@
   }
   function showTab(tab, scan = false) {
     if (appearanceOnly()) tab = 'appearance';
-    if (!["appearance", "customization", "language", "plugins", "diagnostics"].includes(tab)) return;
+    if (!["appearance", "archives", "customization", "language", "plugins", "diagnostics"].includes(tab)) return;
     const dialog = $("settings-dialog");
     window.AstroArchiveMotion.measure(dialog, () => {
       selectedSettingsTab = tab;
@@ -198,13 +198,15 @@
       button.setAttribute("aria-selected", String(selected)); button.tabIndex = selected ? 0 : -1;
       $("settings-panel-" + button.dataset.settingsTab).hidden = !selected;
     }
-    const readOnly = tab === "plugins" || tab === "diagnostics";
+    // Beta 1.3 UI: the archives tab saves each action at once, like Plugins.
+    const readOnly = tab === "plugins" || tab === "diagnostics" || tab === "archives";
     $("ui-save").hidden = $("ui-reset").hidden = readOnly;
     $("ui-cancel").dataset.i18n = readOnly ? "settings.done" : "settings.cancel";
     $("ui-cancel").textContent = t($("ui-cancel").dataset.i18n);
     if (tab === "plugins" && scan) scanPlugins();
     if (tab === "diagnostics") window.AstroArchiveActivity.showDiagnostics();
-    if (tab === "customization") window.AstroArchiveCustomization?.loadCatalog();
+    if (tab === "customization" || tab === "archives") window.AstroArchiveCustomization?.loadCatalog();
+    if (tab === "archives") window.AstroArchiveCustomization?.loadDatabase();
     window.AstroArchiveMonitoring?.diagnosticsVisible(tab === "diagnostics");
   }
   async function scanPlugins() {
@@ -419,10 +421,11 @@
     if (!/^#[0-9a-f]{6}$/i.test($("ui-background-hex").value) || !window.AstroArchiveAppearance.valid()) { notice("settings.hexInvalid", "error"); return; }
     preview(); setBusy(true); notice("settings.saving");
     try {
-      const archives=appearanceOnly() ? null : window.AstroArchiveCustomization?.pendingLocations();
+      const archives=appearanceOnly() ? null : await window.AstroArchiveCustomization?.pendingLocations();
       const saved=await bindings.call(appearanceOnly() ? 'ui.appearance.save' : 'ui.save', appearanceOnly() ? Object.fromEntries(appearanceFields.filter(k=>draft[k]!==undefined).map(k=>[k,draft[k]])) : { preferences: draft, ...(archives?{archives}:{}) });
       if(appearanceOnly())acceptAppearance(saved);else accept(saved);
-      if(archives)window.AstroArchiveCustomization.locationsSaved(saved.archives);
+      // Beta 1.3 UI: the saved list is the new truth; drop the old catalog so the saved edits are not merged back as pending.
+      if(archives){window.AstroArchiveCustomization.resetCatalog();window.AstroArchiveCustomization.locationsSaved(saved.archives);}
       window.dispatchEvent(new Event("astroarchive-customization-saved"));
       notice("settings.saved"); bindings.log(t("settings.saved")); $("settings-dialog").close(); window.dispatchEvent(new Event("astroarchive-overlay-changed"));
     } catch (error) { report(error); }
@@ -454,7 +457,7 @@
   $("ui-plugin-scan").addEventListener("click", scanPlugins);
   for (const button of document.querySelectorAll("[data-settings-tab]")) button.addEventListener("click", () => showTab(button.dataset.settingsTab, true));
   document.querySelector(".settings-tabs").addEventListener("keydown", event => {
-    const tabs = ["appearance", "customization", "plugins", "language", "diagnostics"], index = tabs.indexOf(selectedSettingsTab);
+    const tabs = ["appearance", "archives", "customization", "plugins", "language", "diagnostics"], index = tabs.indexOf(selectedSettingsTab);
     const next = event.key === "ArrowRight" ? (index + 1) % tabs.length : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : -1;
     if (next >= 0) { event.preventDefault(); showTab(tabs[next], true); $("settings-tab-" + tabs[next]).focus(); }
   });

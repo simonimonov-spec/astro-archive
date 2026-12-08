@@ -251,6 +251,99 @@ class DataLocationTests(unittest.TestCase):
         self.assertTrue((self.d / 'Recovery' / 'x.txt').exists())
         self.assertIsNone(self.pointer()['pending'])
 
+    # --- Stage 4 follow-ups ---
+    def test_failed_move_sets_last_error(self):
+        self._populate()
+        datalocation.request_move(self.t, [], self.p, self.d)
+        with mock.patch.object(shutil, 'copy2', side_effect=OSError('disk full')):
+            self.assertEqual(datalocation.apply_pending(self.p, self.d), self.d)
+        self.assertIsNone(self.pointer()['pending'])
+        self.assertIn('disk full', self.pointer()['lastError'])
+        self.assertIn('disk full', datalocation.last_error(self.p))
+        # A later successful move clears the error.
+        datalocation.request_move(self.t, [], self.p, self.d)
+        self.assertEqual(datalocation.apply_pending(self.p, self.d), self.t.resolve())
+        self.assertIsNone(self.pointer()['lastError'])
+        self.assertIsNone(datalocation.last_error(self.p))
+
+    def test_last_error_route(self):
+        from Backend.Foundation.runtime import Store as RealStore
+        from Bridge.Core.service import Service
+        datalocation._write(datalocation.POINTER, dict(version=1, folder=None, pending=None, lastError='Копието не съвпада.'))
+        service = Service(RealStore(self.base / 'state'), plugin_folder=self.base / 'Plugins')
+        self.addCleanup(service.jobs.pool.shutdown, cancel_futures=True)
+        self.assertEqual(service.call('data.location.get', {})['lastError'], 'Копието не съвпада.')
+
+    def test_move_back_to_default(self):
+        # The default folder lives inside the program and already holds launcher files.
+        default = datalocation.CACHE
+        default.mkdir()
+        (default / 'launcher.json').write_text('{}', encoding='utf-8')
+        (default / 'browser').mkdir()
+        moved = self.base / 'moved'
+        moved.mkdir()
+        Store(moved).history('probe', value=1)
+        (moved / 'profile.json').write_text('{}', encoding='utf-8')
+        datalocation._write(datalocation.POINTER, dict(version=1, folder=str(moved), pending=None))
+        with mock.patch.object(datalocation, 'ROOT', self.base):  # the default folder is inside the program
+            result = datalocation.request_move(default, [])
+            self.assertEqual(result['pending'], str(default.resolve()))
+            self.assertEqual(datalocation.apply_pending(), default.resolve())
+        self.assertEqual(datalocation.current_folder(), default.resolve())
+        with Store(default).db() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM history').fetchone()[0], 1)
+        self.assertTrue((default / 'profile.json').exists())
+        self.assertTrue((default / 'launcher.json').exists())
+        self.assertFalse((moved / 'catalog.sqlite3').exists())
+        self.assertFalse((moved / 'profile.json').exists())
+
+    def test_request_default(self):
+        # Away from the default: records a move back for the next start, copies nothing.
+        moved = self.base / 'moved'
+        moved.mkdir()
+        datalocation._write(self.p, dict(version=1, folder=str(moved), pending=None, lastError='old'))
+        result = datalocation.request_default([], self.p, self.d)
+        self.assertEqual(result, dict(pending=str(self.d.resolve()), restartRequired=True))
+        self.assertEqual(self.pointer()['folder'], str(moved))
+        self.assertIsNone(self.pointer()['lastError'])
+        self.assertFalse(self.d.exists())
+        # Already at the default: only a waiting move is dropped.
+        datalocation._write(self.p, dict(version=1, folder=None, pending=str(self.t), lastError='old'))
+        self.assertEqual(datalocation.request_default([], self.p, self.d), dict(pending=None, restartRequired=False))
+        self.assertIsNone(datalocation.pending(self.p))
+        self.assertIsNone(datalocation.last_error(self.p))
+        self.assertEqual(list(self.t.iterdir()), [])
+
+    def test_move_back_to_default_refuses_owned_files(self):
+        default = datalocation.CACHE
+        default.mkdir()
+        (default / 'profile.json').write_text('{}', encoding='utf-8')
+        moved = self.base / 'moved'
+        moved.mkdir()
+        Store(moved)
+        datalocation._write(datalocation.POINTER, dict(version=1, folder=str(moved), pending=None))
+        with mock.patch.object(datalocation, 'ROOT', self.base):
+            with self.assertRaises(ValueError):
+                datalocation.request_move(default, [])
+            (default / 'profile.json').unlink()
+            (default / 'catalog.sqlite3').write_bytes(b'')
+            with self.assertRaises(ValueError):
+                datalocation.request_move(default, [])
+        self.assertIsNone(datalocation.pending())
+
+    def test_move_back_to_default_refuses_a_file(self):
+        default = datalocation.CACHE
+        default.write_text('not a folder', encoding='utf-8')
+        moved = self.base / 'moved'
+        moved.mkdir()
+        Store(moved)
+        datalocation._write(datalocation.POINTER, dict(version=1, folder=str(moved), pending=None))
+        with mock.patch.object(datalocation, 'ROOT', self.base):
+            with self.assertRaises(ValueError) as caught:
+                datalocation.request_move(default, [])
+        self.assertEqual(str(caught.exception), 'На мястото на папката има файл.')
+        self.assertEqual(default.read_text(encoding='utf-8'), 'not a folder')
+
     def test_rejects_missing_and_existing_catalog(self):
         with self.assertRaises(ValueError):
             datalocation.check_target(self.base / 'nope', [])

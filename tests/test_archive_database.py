@@ -35,8 +35,10 @@ def write_fits(path, obj='M31', night='2026-10-10', exposure=10.0, extra=None):
 
 class Fixture(unittest.TestCase):
     def setUp(self):
+        from tests.test_custom_archives import isolate
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
+        isolate(self, self.root / 'isolated')
         self.store = Store(self.root / 'state')
         self.settings = Settings(self.store)
         for archive in self.settings.value['archives']:
@@ -126,6 +128,49 @@ class SearchTests(Fixture):
         result = self.catalog.search.search({'object': 'O7', 'archive': 'frames'}, [['night', 'desc']], limit=50)
         self.assertLess(time.perf_counter() - started, 1.0)
         self.assertGreater(result['total'], 100)
+
+
+class RefreshTests(Fixture):
+    """A refresh looks for new names and for FITS whose size changed outside the program."""
+    def test_refresh_reads_new_and_resized_frames_only(self):
+        frames = Path(self.settings.archive('frames')['path'])
+        first = write_fits(frames / 'S50' / 'M31' / 'a.fits', obj='M31')
+        self.scan()
+        with first.open('ab') as stream:  # changed on disk, outside the program
+            stream.write(b' ' * 2880)
+        write_fits(frames / 'S50' / 'M31' / 'b.fits', obj='M31')
+        result = self.catalog.scan('frames', threading.Event(), NOOP)
+        self.assertEqual((result['files'], result['read']), (2, 2))  # the new name and the grown FITS
+        first.unlink()
+        self.scan()
+        self.assertEqual([Path(r['relative']).name for r in self.catalog.query({'archive': 'frames'})], ['b.fits'])
+
+    def test_other_images_and_materials_are_compared_by_size_and_date(self):
+        photos = Path(self.settings.archive('photos')['path'])
+        from PIL import Image
+        Image.new('L', (4, 4)).save(photos / 'm31.png')
+        self.scan('photos')
+        Image.new('L', (8, 8)).save(photos / 'm31.png')
+        self.assertEqual(self.catalog.scan('photos', threading.Event(), NOOP)['read'], 1)
+        frames = Path(self.settings.archive('frames')['path'])
+        (frames / 'notes.csv').write_text('JD,mag\n1,2\n', encoding='utf-8')
+        self.scan()
+        (frames / 'notes.csv').write_text('JD,mag\n1,2\n3,4\n', encoding='utf-8')
+        self.scan()
+        rows = self.catalog.search.search({'category': 'data'})['rows']
+        self.assertEqual(rows[0]['size'], (frames / 'notes.csv').stat().st_size)
+
+
+class UniqueNameTests(Fixture):
+    def test_same_name_different_data_gets_a_number(self):
+        incoming = self.root / 'incoming'
+        paths = [write_fits(incoming / str(i) / 'Light_001.fit', obj='M31', night='2026-10-10', exposure=10.0 + i) for i in range(3)]
+        result = self.catalog.import_files([str(p) for p in paths], threading.Event(), NOOP)
+        self.assertEqual(len(result['imported']), 3)
+        names = sorted(Path(r['relative']).name for r in self.catalog.query({'archive': 'frames'}))
+        self.assertEqual(names, ['Light_001 (1).fit', 'Light_001 (2).fit', 'Light_001.fit'])
+        again = self.catalog.import_files([str(paths[0])], threading.Event(), NOOP)
+        self.assertEqual(len(again['duplicates']), 1)  # same data: not imported twice
 
 
 class AssetTests(unittest.TestCase):

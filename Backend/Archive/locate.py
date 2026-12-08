@@ -32,24 +32,6 @@ class Budget:
 
 class BudgetExhausted(Exception):pass
 
-def _images(root,cancel):
-    """Images under an archive folder, relative -> (path, size, mtime), and the folders
-    or files that could not be read. The same rules as a refresh: hidden folders,
-    links and junctions are skipped."""
-    from Backend.Fits.images import IMAGES
-    root=Path(root);images={};errors=[]
-    def failed(error):errors.append(dict(path=str(error.filename or root),problem=str(error)))
-    for parent,dirs,files in os.walk(root,followlinks=False,onerror=failed):
-        if cancel.is_set():raise InterruptedError()
-        dirs[:]=[d for d in dirs if not d.startswith('.') and not (Path(parent)/d).is_symlink() and not getattr(Path(parent)/d,'is_junction',lambda:False)()]
-        for name in files:
-            p=Path(parent)/name
-            if p.suffix.lower() not in IMAGES or p.name.endswith('.coverage.fits'):continue
-            try:
-                p=within(root,p.relative_to(root).as_posix());s=p.stat();images[p.relative_to(root).as_posix()]=(p,s.st_size,s.st_mtime_ns)
-            except (OSError,ValueError) as error:errors.append(dict(path=str(p),problem=str(error)))
-    return images,errors
-
 def _key(path):return os.path.normcase(os.path.abspath(str(path)))
 
 def _location(row):
@@ -152,6 +134,15 @@ def available(catalog,archive_id,cheap=False,location=None):
     except (FileNotFoundError,ValueError):return False
     return folder_state(catalog,archive_id,root) in ('ok','adopt')
 
+def unmarked(catalog,archive_id):
+    """A folder archive without an identity whose folder is reachable and has no marker
+    (saved before identities existed). Access cannot prove it, but it is not unavailable."""
+    try:
+        if catalog.is_reference(archive_id) or catalog.settings.archive(archive_id).get('identity'):return False
+        root=catalog.root(archive_id)
+    except (FileNotFoundError,ValueError):return False
+    return _marker_id(root)==''
+
 def _home():
     try:return Path.home()
     except (RuntimeError,KeyError,OSError):return None
@@ -176,6 +167,7 @@ def search_area(location):
 SKIPPED_FOLDERS={'appdata','$recycle.bin','system volume information'}
 HIDDEN=0x2;SYSTEM=0x4
 OFFLINE=0x1000;RECALL_ON_OPEN=0x40000;RECALL_ON_DATA_ACCESS=0x400000  # cloud placeholders
+PLACEHOLDERS='placeholders'  # key in a pool: sizes of cloud placeholders that were not read
 
 def attributes(entry):
     """Windows file attributes of a directory entry; 0 elsewhere or when unknown."""
@@ -190,8 +182,9 @@ def _skipped_folder(entry):
 def _pool(folder,recursive,cancel,budget,errors):
     """Files under a folder grouped by size, and whether every folder could be read.
     Hidden and system entries, links, junctions and cloud placeholders (which
-    would be downloaded when read) are skipped."""
-    pool={};pending=[str(folder)];complete=True
+    would be downloaded when read) are skipped. The sizes of skipped placeholders
+    are kept under the key PLACEHOLDERS: a lost file of such a size may be one of them."""
+    pool={PLACEHOLDERS:set()};pending=[str(folder)];complete=True
     while pending:
         if cancel.is_set():raise InterruptedError()
         if budget:budget.check()
@@ -205,7 +198,13 @@ def _pool(folder,recursive,cancel,budget,errors):
                             if recursive and not _skipped_folder(entry):pending.append(entry.path)
                             continue
                     except OSError:continue  # an entry that cannot even be classified is not searched
-                    if attributes(entry)&(OFFLINE|RECALL_ON_OPEN|RECALL_ON_DATA_ACCESS|HIDDEN|SYSTEM):continue
+                    flags=attributes(entry)
+                    if flags&(OFFLINE|RECALL_ON_OPEN|RECALL_ON_DATA_ACCESS):
+                        if not flags&(HIDDEN|SYSTEM):
+                            try:pool[PLACEHOLDERS].add(entry.stat(follow_symlinks=False).st_size)
+                            except OSError:complete=False  # its size is unknown: it may be the lost file
+                        continue
+                    if flags&(HIDDEN|SYSTEM):continue
                     try:size=entry.stat(follow_symlinks=False).st_size
                     except OSError as error:complete=False;errors.append(dict(path=entry.path,problem=str(error)));continue
                     pool.setdefault(size,[]).append(Path(entry.path))
@@ -216,10 +215,11 @@ UNREADABLE=object()
 
 def _match(row,pool,hashes,taken,cancel,budget,errors):
     """(path, certain). ``certain`` is False when a candidate of the same size could
-    not be hashed: the file may be that one, so the record is not absent."""
+    not be hashed, or a cloud placeholder of that size was skipped: the file may be
+    that one, so the record is not absent."""
     fingerprint=row.get('fingerprint')
     if not fingerprint:return None,True  # without a recorded SHA-256 nothing can be proven
-    certain=True
+    certain=row.get('size') not in pool.get(PLACEHOLDERS,())
     for path in pool.get(row.get('size'),[]):
         if cancel.is_set():raise InterruptedError()
         key=_key(path)

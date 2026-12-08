@@ -46,10 +46,26 @@ def matches(tag, wanted):
 PREVIEW_SECONDS = 30 * 60
 
 
-def preview_groups(paths):
-    """Files grouped by night, object and telescope for the "what are you importing" dialog."""
+def clean_context(value):
+    """Object, telescope and night chosen for a whole import; other keys and empty values are dropped."""
+    if not isinstance(value, dict):
+        return {}
+    return {k: v.strip()[:200] for k, v in value.items() if k in ('object', 'telescope', 'night') and isinstance(v, str) and v.strip()}
+
+
+def preview_groups(paths, layout=None, context=None, route=None):
+    """Files grouped by night, object and telescope for the "what are you importing" dialog.
+
+    With the target archive's ``layout`` each file also lists the tree fields it cannot fill
+    in itself (``missing``); old layouts without a style never report any. Object, telescope
+    or night chosen for the whole import (``context``) are not missing.
+
+    ``route(kind)`` -> ``(archiveId, layout)`` or None picks the archive per file the way the
+    import does; each file then reports its ``archiveId`` and ``missing`` uses that layout.
+    A file that cannot be routed gets ``archiveId`` None and no ``missing``."""
     from pathlib import Path
     from Backend.Fits.images import metadata
+    from Backend.Archive.structure import missing
     groups = {}
     for index, path in enumerate(paths):
         try:
@@ -62,7 +78,14 @@ def preview_groups(paths):
         key = (night, obj, telescope)
         group = groups.setdefault(key, dict(key='|'.join(key), night=night, object=obj, telescope=telescope, stack=True, files=[]))
         group['stack'] = group['stack'] and meta.get('kind') == 'stack'
-        group['files'].append(dict(index=index, name=Path(path).name, exposure=meta.get('exposure'), kind=meta.get('kind')))
+        target, file_layout = None, layout
+        if route:
+            target, file_layout = route(meta.get('kind')) or (None, None)
+        item = dict(index=index, name=Path(path).name, exposure=meta.get('exposure'), kind=meta.get('kind'),
+                    missing=missing(file_layout, meta, Path(path).name, context))
+        if route:
+            item['archiveId'] = target
+        group['files'].append(item)
     return sorted(groups.values(), key=lambda g: (g['night'], g['object']), reverse=True)
 
 
@@ -73,13 +96,16 @@ class ImportPreviews:
         self.lock = threading.Lock()
         self.items = {}
 
-    def add(self, paths, archive_id):
+    def add(self, paths, archive_id, context=None, target=None):
+        """``context`` (object/telescope/night for the whole import) is kept so the import
+        places the files exactly as the preview reported them. ``target`` is the archive
+        folder the files were pasted or dropped into."""
         import secrets, time
         token = secrets.token_urlsafe(18)
         with self.lock:
             now = time.time()
             self.items = {k: v for k, v in self.items.items() if now - v['created'] < PREVIEW_SECONDS}
-            self.items[token] = dict(paths=list(paths), archiveId=archive_id, created=now)
+            self.items[token] = dict(paths=list(paths), archiveId=archive_id, context=clean_context(context), created=now, target=target)
         return token
 
     def take(self, token):

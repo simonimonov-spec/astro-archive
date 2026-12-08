@@ -40,10 +40,29 @@
     input.oninput = () => onInput(input.value.trim()); return input;
   }
 
+  // The archives the import reaches come from the preview (`targets`: id -> {move}),
+  // routed by the backend exactly like the import. "Копие / Премести" shows only when every one
+  // of them can move files (not reference, shared, plugin or tied to a shared source).
+  // Explicit mode only: an untouched "Копие" is sent as nothing (always a copy, the default stays as it is).
+  function modeRow(targets, archives) {
+    const ids = Object.keys(targets || {});
+    if (!ids.length || ids.some(id => !targets[id]?.move)) return null;
+    let value = ids.every(id => archives.find(a => a?.id === id)?.importDefault === 'move') ? 'move' : 'copy', touched = false;
+    const row = node('div', null, 'tag-import-mode'), note = node('span', tagLabel('moveNote'), 'tag-import-mode-note');
+    const group = node('div', null, 'function-segmented tag-mode-seg'); group.setAttribute('role', 'group'); group.setAttribute('aria-label', tagLabel('importMode'));
+    const set = v => { value = v; note.hidden = v !== 'move'; for (const b of group.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.value === v)); };
+    for (const [v, label] of [['copy', t('create.copy')], ['move', t('create.move')]]) {
+      const b = node('button', label); b.type = 'button'; b.dataset.value = v; b.onclick = () => { touched = true; set(v); }; group.append(b);
+    }
+    row.append(node('span', tagLabel('importMode')), group, note); set(value);
+    return { row, mode: () => touched || value === 'move' ? value : undefined };
+  }
+
   // "What are you importing?" — one choice per night/object group, per-file overrides.
-  function chooseImport(preview) {
+  function chooseImport(preview, { archives = [], next = false, projects = [] } = {}) {
     return new Promise(resolve => {
       let result = null;
+      const mode = modeRow(preview.targets, archives);
       const choice = new Map(), labels = new Map(); // file index -> option key; group key -> label
       for (const g of preview.groups) for (const f of g.files) choice.set(f.index, 'astro');
       const optionsFor = g => g.stack ? STACK_OPTIONS : OPTIONS;
@@ -54,6 +73,15 @@
         const all = node('div', null, 'tag-import-all'); all.append(node('span', tagLabel('applyAll')));
         const groupsHost = node('div', null, 'tag-import-groups'), controls = [];
         all.append(segmented(OPTIONS, '', value => { for (const c of controls) c.apply(value); }));
+        if (mode) body.append(mode.row);
+        // Beta 1.3 UI: automated projects that take files by hand.
+        let project = null;
+        if (projects.length) {
+          const row = node('label', null, 'tag-import-mode'); project = node('select');
+          const none = node('option', t('plans.noProject')); none.value = ''; project.append(none);
+          for (const plan of projects) { const o = node('option', plan.name); o.value = plan.id; project.append(o); }
+          row.append(node('span', t('plans.project')), project); body.append(row);
+        }
         body.append(all, groupsHost);
         for (const g of preview.groups) {
           const options = optionsFor(g), box_ = node('div', null, 'tag-group'), head = node('div', null, 'tag-group-head');
@@ -90,12 +118,12 @@
           head.append(chevron, title, mixed, count, seg); box_.append(head, label, files); groupsHost.append(box_);
         }
         const actions = node('div', null, 'function-actions tag-actions');
-        const cancel = node('button', t('settings.cancel'), 'quiet-button'), accept = node('button', t('tag.importFrames',{count:U.number(preview.count)}), 'primary-button');
+        const cancel = node('button', t('settings.cancel'), 'quiet-button'), accept = node('button', next ? tagLabel('next') : t('tag.importFrames',{count:U.number(preview.count)}), 'primary-button');
         cancel.type = accept.type = 'button'; cancel.onclick = () => box.close();
         accept.onclick = () => {
           const tags = {};
           for (const g of preview.groups) for (const f of g.files) { const options = optionsFor(g), option = options.find(o => o[0] === choice.get(f.index)); tags[f.index] = make(option, labels.get(g.key)); }
-          result = { tags }; box.close();
+          result = { tags, mode: mode?.mode(), planId: project?.value || undefined }; box.close();
         };
         actions.append(node('span', tagLabel('stackHint'), 'tag-actions-note'), cancel, accept); body.append(actions);
       });
@@ -143,13 +171,138 @@
     });
   }
 
-  // Import through preview -> dialog -> import with a tag per file.
+  // "Къде да отиде?" — files whose tree fields cannot be read from the files themselves.
+  // One choice per missing field (an existing folder of that level or a new name), optional
+  // per-file overrides. Files going to different archives get separate groups, each with the
+  // levels of its own archive. Resolves to placements by file index, or null when cancelled.
+  const NEW = '\u0000new';
+  const fieldName = field => { const k = 'create.field.' + field, v = t(k); return v !== k ? v : (window.AstroArchiveArchiveSchema?.fieldTitle?.(field, field) || field); };
+  function choosePlacement(preview, archives, fallbackId) {
+    return new Promise(resolve => {
+      let result = null, lists = 0;
+      const files = preview.groups.flatMap(g => g.files).filter(f => f.missing?.length);
+      const target = f => f.archiveId ?? fallbackId ?? '';
+      const slot = (f, field) => target(f) + '|' + field;
+      const slots = [...new Map(files.flatMap(f => f.missing.map(field => [slot(f, field), [target(f), field]]))).values()];
+      const several = new Set(files.map(target)).size > 1;
+      const groupValue = new Map(), overrides = new Map();
+      const dialog = U.modal(tagLabel('placeTitle'), (body, box) => {
+        box.classList.add('tag-import-dialog', 'tag-place-dialog');
+        body.append(node('p', t('tag.placeSummary', { count: U.number(files.length) }), 'tag-import-sub'));
+        const host = node('div', null, 'tag-import-groups');
+        for (const [archiveId, field] of slots) {
+          const archive = archives.find(a => a?.id === archiveId), key = archiveId + '|' + field;
+          const levels = Array.isArray(archive?.structure?.levels) ? archive.structure.levels : [];
+          const members = files.filter(f => target(f) === archiveId && f.missing.includes(field)), level = levels.findIndex(l => l?.field === field);
+          const listId = 'tag-place-list-' + (++lists), datalist = node('datalist'); datalist.id = listId;
+          const group = node('div', null, 'tag-group'), head = node('div', null, 'tag-group-head');
+          const chevron = node('button', '▸', 'tag-chevron'); chevron.type = 'button'; chevron.setAttribute('aria-expanded', 'false'); chevron.setAttribute('aria-label', tagLabel('placeShowFiles'));
+          const title = node('div', null, 'tag-group-title'); title.append(node('strong', fieldName(field)), node('span', [several && archive ? window.AstroArchiveI18n.archiveName(archive) : '', t('tag.placeCount', { count: U.number(members.length) })].filter(Boolean).join(' · ')));
+          const pick = node('div', null, 'tag-place-pick'), input = node('input');
+          input.type = 'text'; input.maxLength = 120; input.placeholder = tagLabel('placeNewName'); input.setAttribute('list', listId); input.setAttribute('aria-label', fieldName(field));
+          let select = null;
+          const files_ = node('div', null, 'tag-files'); files_.hidden = true;
+          const update = () => { groupValue.set(key, (select && select.value !== NEW ? select.value : input.value).trim()); for (const row of files_.querySelectorAll('input')) row.placeholder = groupValue.get(key) || tagLabel('placeUnknown'); };
+          if (level >= 0) {
+            // Existing folders of the level this field builds; a new name is always possible.
+            select = node('select'); select.setAttribute('aria-label', fieldName(field));
+            const unknown = node('option', tagLabel('placeUnknown')); unknown.value = '';
+            const fresh = node('option', tagLabel('placeNew')); fresh.value = NEW;
+            select.append(unknown, fresh); input.hidden = true;
+            select.onchange = () => { input.hidden = select.value !== NEW; if (!input.hidden) input.focus(); update(); };
+            pick.append(select);
+            window.AstroArchivePython.call('archive.structure.values', { archiveId, level }).then(names => {
+              for (const name of Array.isArray(names) ? names : []) {
+                const option = node('option', name); option.value = name; select.insertBefore(option, fresh);
+                const item = node('option'); item.value = name; datalist.append(item);
+              }
+            }).catch(() => {});
+          }
+          input.oninput = update; pick.append(input, datalist);
+          chevron.onclick = () => {
+            const open = files_.hidden; files_.hidden = !open; chevron.textContent = open ? '▾' : '▸'; chevron.setAttribute('aria-expanded', String(open)); chevron.setAttribute('aria-label', tagLabel(open ? 'placeHideFiles' : 'placeShowFiles'));
+            if (open && !files_.childElementCount) {
+              for (const f of members) {
+                const row = node('label', null, 'tag-file tag-place-file'), own = node('input');
+                own.type = 'text'; own.maxLength = 120; own.setAttribute('list', listId); own.placeholder = groupValue.get(key) || tagLabel('placeUnknown');
+                own.value = overrides.get(f.index + '|' + field) || ''; own.oninput = () => overrides.set(f.index + '|' + field, own.value.trim());
+                row.append(node('span', f.name, 'tag-file-name'), own); files_.append(row);
+              }
+              files_.append(node('p', tagLabel('placeFilesHint'), 'tag-files-hint'));
+            }
+          };
+          head.append(chevron, title, pick); group.append(head, files_); host.append(group); update();
+        }
+        body.append(host);
+        const actions = node('div', null, 'function-actions tag-actions');
+        const cancel = node('button', t('settings.cancel'), 'quiet-button'), accept = node('button', t('tag.importFrames', { count: U.number(preview.count) }), 'primary-button');
+        cancel.type = accept.type = 'button'; cancel.onclick = () => box.close();
+        accept.onclick = () => {
+          const placements = {};
+          for (const f of files) {
+            const values = {};
+            for (const field of f.missing) { const v = (overrides.get(f.index + '|' + field) || groupValue.get(slot(f, field)) || '').slice(0, 120); if (v) values[field] = v; }
+            if (Object.keys(values).length) placements[f.index] = values;
+          }
+          result = placements; box.close();
+        };
+        actions.append(node('span', tagLabel('placeNote'), 'tag-actions-note'), cancel, accept); body.append(actions);
+      });
+      dialog.addEventListener('close', () => resolve(result));
+    });
+  }
+
+  // Import through preview -> "Какво внасяш?" (tags, copy or move) -> "Къде да отиде?" when
+  // some file cannot fill a tree level itself -> import. Cancelling any step imports nothing.
+  // Pasted or dropped into a folder whose level does not match some files: say what would
+  // change from what to what and where. Resolves to 'sort', 'here', 'always' or null.
+  function chooseMismatch(preview) {
+    return new Promise(resolve => {
+      let result = null;
+      const dialog = U.modal(t('paste.mismatchTitle'), (body, box) => {
+        box.classList.add('tag-import-dialog');
+        body.append(node('p', t('paste.mismatchSummary', { count: U.number(preview.mismatchCount), folder: preview.target }), 'tag-import-sub'));
+        const list = node('ul', null, 'paste-mismatch-list');
+        for (const item of preview.mismatches) {
+          const row = node('li'); row.append(node('strong', item.name));
+          row.append(node('span', item.problem || item.fields.map(f => t('paste.change', { field: f.name, before: f.before ?? '—', after: f.after ?? '—' })).join(' · ')));
+          list.append(row);
+        }
+        body.append(list, node('p', t('paste.mismatchHere'), 'function-note'));
+        const actions = node('div', null, 'function-actions tag-actions');
+        const button = (label, value, kind = 'quiet-button') => { const b = node('button', label, kind); b.type = 'button'; b.onclick = () => { result = value; box.close(); }; return b; };
+        actions.append(button(t('settings.cancel'), null), button(t('paste.always'), 'always'), button(t('paste.keepHere'), 'here'), button(t('paste.sort'), 'sort', 'primary-button'));
+        body.append(actions);
+      });
+      dialog.addEventListener('close', () => resolve(result));
+    });
+  }
+
   async function importWithTags(params) {
     const P = window.AstroArchivePython, preview = await P.task('archive.import.preview', params);
     if (!preview || preview.cancelled) return null;
-    const choice = await chooseImport(preview);
+    let keepHere = false;
+    if (preview.mismatchCount) {
+      const setting = await P.call('archive.paste.setting', {}).catch(() => ({ ask: true }));
+      const answer = setting.ask === false ? 'sort' : await chooseMismatch(preview);
+      if (!answer) return null;
+      if (answer === 'always') await P.call('archive.paste.setting', { ask: false });
+      keepHere = answer === 'here';
+    }
+    const settings = await P.call('python.settings.get').catch(() => null);
+    const archives = Array.isArray(settings?.archives) ? settings.archives : [];
+    // The backend reports `missing` only for archives that take manual placement.
+    const place = preview.groups.some(g => g.files.some(f => f.missing?.length));
+    const projects = ((await P.call('plans.list').catch(() => null))?.plans || []).filter(plan => plan.type === 'auto' && plan.intake === 'manual' && plan.status !== 'done');
+    const choice = await chooseImport(preview, { archives, next: place, projects });
     if (!choice) return null;
-    return P.task('archive.import', { token: preview.token, tags: choice.tags });
+    let placements;
+    if (place) { placements = await choosePlacement(preview, archives, params?.archiveId); if (!placements) return null; }
+    const mode = params?.mode || choice.mode;
+    const result = await P.task('archive.import', { token: preview.token, tags: choice.tags, ...(mode ? { mode } : {}), ...(keepHere ? { keepHere } : {}), ...(choice.planId ? { planId: choice.planId } : {}), ...(placements && Object.keys(placements).length ? { placements } : {}) });
+    // Imported and sorted, but the folder could not take them: say why.
+    if (result?.placeProblem) U.modal(t('paste.mismatchTitle'), body => body.append(node('p', result.placeProblem)));
+    return result;
   }
 
   window.AstroArchiveTags = { OPTIONS, STACK_OPTIONS, key, text, badge, mixedBadge, chooseImport, chooseTag, ask, importWithTags };

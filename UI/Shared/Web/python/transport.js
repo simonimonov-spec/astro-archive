@@ -61,6 +61,8 @@
     async task(method,params={},progress){const started=await this.call(method,params);if(!started?.taskId)return started;
       for(;;){const snapshot=await this.call('python.task',{id:started.taskId});progress?.(snapshot);
         if(snapshot.state==='completed')return snapshot.result;if(snapshot.state==='blocked')throw Error(snapshot.problem||'Задачата е спряна.');if(snapshot.state==='cancelled')throw Error('Задачата е отменена.');await new Promise(resolve=>setTimeout(resolve,500));}},
+    // Beta 1.3 UI: one dropped file goes to the program, which keeps it until it is imported.
+    async upload(session,name,file){await ready;const response=await fetch(new URL('api/upload?session='+session+'&name='+encodeURIComponent(name),base),{method:'POST',headers:{[keyHeader]:key},body:file});const result=await response.json();if(!response.ok)throw Error(result.error||'Файлът не беше приет.');return result;},
     image:(id,source,nearby)=>window.AstroArchiveFunctions.call('function.image',{id,...(nearby && {nearby})},source),
     navigate:section=>window.AstroArchiveFunctions.navigate(section)};
 })();
