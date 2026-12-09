@@ -779,6 +779,10 @@
         "destination": "tests/test_flow.py"
       },
       {
+        "source": "tests/test_host_close.py",
+        "destination": "tests/test_host_close.py"
+      },
+      {
         "source": "Backend/Plans/automation.py",
         "destination": "Backend/Plans/automation.py"
       },

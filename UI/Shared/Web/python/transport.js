@@ -38,6 +38,8 @@
       emit({type:'response',id:message.id,ok:false,error:'Връзката още не е готова. Опитай отново.'});return;
     }
     ready.then(()=>fetch(new URL('api/rpc',base),{method:'POST',headers:{'Content-Type':'application/json',[keyHeader]:key},body:JSON.stringify(message)})).then(r=>r.json()).then(result=>{
+      // Beta 1.3 UI: a command the running Python part does not know means it is older than this screen.
+      if(result&&result.ok===false&&/^Непозната команда: /.test(result.error||''))result.error=stale();
       emit(result);
       if (viewerNavigation.has(message.method)) poll();
       if(message.method==='ui.storage')window.dispatchEvent(new Event('astroarchive-python-settings'));
@@ -56,7 +58,10 @@
       pollAgain=false;
     }
   }
+  function stale(){const t=window.AstroArchiveI18n?.t?.('app.staleBackend');return t&&t!=='app.staleBackend'?t:'Програмата е обновена. Затвори я и я пусни отново, за да работят новите функции.';}
   poll();window.addEventListener('beforeunload',()=>{stopped=true;});
+  // Beta 1.3 UI: closing the window tells the Python part; it stops when no window comes back and nothing runs.
+  window.addEventListener('pagehide',()=>{if(key)fetch(new URL('api/bye',base),{method:'POST',keepalive:true,headers:{[keyHeader]:key}}).catch(()=>{});});
   window.AstroArchivePython={call:(method,params={},source)=>window.AstroArchiveFunctions.call(method,params,source),
     async task(method,params={},progress){const started=await this.call(method,params);if(!started?.taskId)return started;
       for(;;){const snapshot=await this.call('python.task',{id:started.taskId});progress?.(snapshot);

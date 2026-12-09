@@ -135,6 +135,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not self.allowed(True):return self.send(403,dict(error='Неразрешена заявка.'))
             if urlsplit(self.path).path[len(self.server.prefix):]=='api/upload':return self.send(200,receive_drop(self))
+            # Beta 1.3 UI: the window is closing (or reloading); see idle() in main().
+            if urlsplit(self.path).path[len(self.server.prefix):]=='api/bye':self.server.bye=time.monotonic();return self.send(200,dict(ok=True))
             if urlsplit(self.path).path[len(self.server.prefix):]!='api/rpc':return self.send(404,dict(error='Непозната команда.'))
             length=int(self.headers.get('Content-Length','0'))
             if not 0<length<=4_000_000:raise ValueError('Заявката е твърде голяма.')
@@ -219,6 +221,12 @@ def reuse(runtime):
         if time.monotonic()>=deadline:return False
         time.sleep(.25)
 
+def should_stop(server,now):
+    """Beta 1.3 UI: stop when no window has asked for 90 s, or 5 s after the window closed and none
+    came back (a reload asks again at once), and nothing is running."""
+    closed=server.bye>server.last_seen and now-server.bye>5
+    if not (closed or now-server.last_seen>90):return False
+    return not server.service.host_services.owners and not any(t['state']=='running' for t in server.service.jobs.snapshot()['tasks'])
 def run():
     CACHE.mkdir(parents=True,exist_ok=True);runtime=CACHE/'desktop-session.json'
     instance=acquire(ROOT)
@@ -241,10 +249,11 @@ def run():
     server.url=f'http://127.0.0.1:{server.server_port}'+server.prefix;server.last_seen=time.monotonic()
     placement_stopped=threading.Event();window_placement.track(window_title(ROOT),PLACEMENT,placement_stopped)
     atomic_json(runtime,dict(url=server.url,pid=os.getpid(),installation=installation_id(ROOT)));open_browser(server.url);signal_ready(ROOT)
+    server.bye=0.0
     def idle():
         while True:
-            time.sleep(10)
-            if time.monotonic()-server.last_seen>90 and not server.service.host_services.owners and not any(t['state']=='running' for t in server.service.jobs.snapshot()['tasks']):server.shutdown();return
+            time.sleep(2)
+            if should_stop(server,time.monotonic()):server.shutdown();return
     threading.Thread(target=idle,daemon=True).start()
     try:server.serve_forever()
     finally:
