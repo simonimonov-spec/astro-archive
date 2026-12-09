@@ -433,5 +433,18 @@ class EditorContractTests(unittest.TestCase):
             self.assertEqual(source.count(f'"{key}":'), 2, key)
 
 
+
+class LauncherProfileTests(unittest.TestCase):
+    def test_profile_with_only_the_language_starts(self):
+        # The launcher may write profile.json with just the chosen language before the first start.
+        with tempfile.TemporaryDirectory() as temp:
+            store = Store(Path(temp) / 'state')
+            (store.folder / 'profile.json').write_text('{"preferences":{"languageId":"bg"}}', encoding='utf-8')
+            settings = Settings(store)
+            self.assertEqual(settings.value['preferences']['languageId'], 'bg')
+            self.assertEqual([a['id'] for a in settings.value['archives']], ['frames', 'stacks', 'photos'])
+            self.assertEqual(settings.value['programs'], [])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -158,11 +158,14 @@ class Store:
 class Settings:
     def __init__(self,store):
         self.path=store.folder/'profile.json';self.lock=threading.RLock()
-        self.value=read_json(self.path,dict(version=1,archives=[dict(id=i,name=n,path='',identity=None) for i,n in
+        defaults=dict(version=1,archives=[dict(id=i,name=n,path='',identity=None) for i,n in
              [('frames','Архив на кадри'),('stacks','Архив на стакове'),('photos','Архив на снимки')]],
              programs=[],aliases={},preferences=dict(themeId='builtin.night',languageId='en',backgroundMode='theme',backgroundColor='#0c111a',animations=True),
-             workers=max(1,min(8,(os.cpu_count() or 2)-1)),memoryMb=1024,cloudPolicy='review',approvedPluginPermissions={}))
-        self.value.setdefault('preferences', {}).setdefault('languageId', 'en')
+             workers=max(1,min(8,(os.cpu_count() or 2)-1)),memoryMb=1024,cloudPolicy='review',approvedPluginPermissions={})
+        self.value=read_json(self.path,defaults)
+        # A profile the launcher wrote before the first start holds only the language: fill in the rest.
+        for key,value in defaults.items():self.value.setdefault(key,value)
+        self.value['preferences'].setdefault('languageId', 'en')
         from Backend.Archive import archives
         self.value['archives']=[archives.normalize(a) for a in self.value['archives']]
     def save(self):
