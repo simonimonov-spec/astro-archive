@@ -85,12 +85,14 @@ class AutomationTests(test_plans.PlanTests):
         excluded = [r for r in self.catalog.query({'archive': 'frames'}) if r.get('decision') == 'excluded']
         self.assertEqual(len(excluded), 1)  # floor(3 × 50 %) = 1
         self.assertNotIn(excluded[0]['id'], self.caps.started)
-        self.automation.tick()   # stacks ready, not accepted automatically
-        state = self.state()
-        self.assertEqual(state['status'], 'review')
-        self.assertEqual(state['history'][0]['frames'], 3)
-        self.automation.tick()   # nothing new: the review notice stays
+        self.automation.tick()   # stacks ready, not accepted automatically: the run waits at the Siril block
         self.assertEqual(self.state()['status'], 'review')
+        self.automation.tick()   # still in review: the notice stays
+        self.assertEqual(self.state()['status'], 'review')
+        self.caps.siril_state = 'done'  # approved in Preparation
+        self.automation.tick()   # the run continues to the output and ends
+        state = self.state()
+        self.assertEqual((state['status'], state['history'][0]['frames'], state['history'][0]['stacks']), ('waiting', 3, 1))
 
     def test_auto_accept_and_no_rerun_of_processed_frames(self):
         self.enable(stack=dict(enabled=True, autoAccept=True))

@@ -85,7 +85,8 @@
 .plans-goal-editor { display: grid; gap: 6px; margin-bottom: 8px; }
 .plans-dialog { width: min(760px, calc(100vw - 44px)); }
 .plans-dialog .function-dialog-body { max-height: calc(100vh - 140px); overflow: auto; }
-.plans-dialog textarea { width: 100%; box-sizing: border-box; font: inherit; }
+.plans-dialog textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 10px 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--background); color: var(--text); resize: vertical; }
+.plans-dialog .function-dialog-body > .function-field { margin-bottom: 10px; }
 
 @media (min-height: 560px) and (min-width: 761px) {
   :root:has(#page-plans:not([hidden])) .app-shell { height: 100vh; min-height: 0; }
@@ -101,10 +102,6 @@
 .navigation [data-route="plans"] { --route-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5' y='4' width='14' height='17' rx='2'/%3E%3Cpath d='M9 4V3h6v1M8.5 10l1.5 1.5L13 8.5M8.5 16l1.5 1.5L13 14.5M15 11h1.5M15 17h1.5'/%3E%3C/svg%3E"); }
 .navigation [data-route="plans"][aria-current="page"]::before { animation: aa-archive-gesture .58s cubic-bezier(.2,.7,.2,1); }
 @media (hover: hover) { .navigation [data-route="plans"]:not([aria-current]):hover::before { animation: aa-archive-gesture .58s cubic-bezier(.2,.7,.2,1); } }
-.plans-auto-top .plans-inline { gap: 12px; }
-.plans-auto-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-.plans-auto-steps .plans-inline input[type="number"] { width: 74px; }
-.plans-auto-steps select { height: 32px; }
 .plans-path { flex: 1 1 140px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); font-size: 12px; }
 .plans-warning { color: var(--warning) !important; }
 .plans-history-note { flex-basis: 100%; color: var(--muted); font-size: 11.5px; }
@@ -128,3 +125,51 @@
 .plans-gallery-item small { color: var(--muted); font-size: 10.5px; }
 .plans-eye { min-width: 24px; padding: 0 4px; opacity: .55; }
 .plans-eye[aria-pressed="true"] { opacity: 1; }
+
+/* Beta 1.3 UI: automation as a scheme of blocks. The tab fills the panel; only the side list and the canvas scroll. */
+.plans-body[data-tab="automation"] { gap: 10px; }  /* the panel scrolls only when the window is very small */
+.plans-body[data-tab="automation"] > .flow-editor { flex: 1 1 auto; }
+.flow-top { padding: 10px 14px; }
+.flow-top .plans-inline { gap: 8px; flex-wrap: wrap; }
+.flow-top button { padding: 6px 12px; }
+.flow-message { margin: 4px 0 0; }
+.flow-message:empty { display: none; }
+.flow-editor { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 12px; min-height: 280px; }
+.flow-side { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: auto; }
+.flow-settings .function-field { margin-bottom: 8px; }
+.flow-settings input[type="number"] { max-width: 110px; }
+.flow-option { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0; }
+.flow-remove { margin-top: 10px; }
+.flow-palette-list { display: flex; flex-direction: column; gap: 4px; }
+.flow-palette-group { margin-top: 8px; color: var(--muted); font-size: 11px; text-transform: none; }
+.flow-palette-item { text-align: left; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; border-left-width: 3px; border-left-color: var(--flow-color); }
+.flow-palette-item:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); border-left-color: var(--flow-color); }
+.flow-canvas { position: relative; min-height: 0; overflow: auto; border: 1px solid var(--border); border-radius: 12px; background: color-mix(in srgb, var(--surface) 60%, var(--background)); }
+.flow-arrows { position: absolute; left: 0; top: 0; pointer-events: none; }
+.flow-arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+.flow-arrow.is-no { stroke-dasharray: 5 4; }
+.flow-block { position: absolute; box-sizing: border-box; padding: 8px 10px 6px; border: 1px solid var(--border); border-left: 3px solid var(--flow-color); border-radius: 10px; background: var(--surface); cursor: grab; user-select: none; touch-action: none; }
+.flow-block strong { display: block; font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-block small { display: block; color: var(--muted); font-size: 11px; }
+.flow-block.is-selected { box-shadow: 0 0 0 2px var(--accent); }
+.flow-block.is-current { background: var(--accent-surface); border-color: var(--accent); }
+.flow-block.is-passed { background: color-mix(in srgb, var(--success) 10%, var(--surface)); }
+.flow-ports { display: flex; justify-content: space-around; margin-top: 4px; }
+.flow-port { padding: 0 6px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 11px; cursor: crosshair; }
+.flow-port:hover, .flow-port.is-armed { color: var(--accent); }
+:is(.flow-editor, .function-dialog) .is-unavailable { opacity: .5; }
+:is(.flow-block, .flow-palette-item)[data-group="input"] { --flow-color: var(--success); }
+:is(.flow-block, .flow-palette-item)[data-group="process"] { --flow-color: var(--accent); }
+:is(.flow-block, .flow-palette-item)[data-group="logic"] { --flow-color: var(--warning); }
+:is(.flow-block, .flow-palette-item)[data-group="notify"] { --flow-color: #c08bf0; }
+:is(.flow-block, .flow-palette-item)[data-group="output"] { --flow-color: #5fd0c0; }
+.flow-log-line { display: block; color: var(--muted); }
+.plans-templates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 4px 0 12px; }
+.plans-templates .flow-card { min-width: 0; padding: 12px; }
+.plans-templates .flow-card small { font-size: 11px; }
+.plans-item-bar { grid-column: 1 / -1; height: 5px; margin-top: 6px; }
+.plans-item-bar[data-ready="true"] span { background: var(--success); }
+.plans-item-step { grid-column: 1 / -1; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Green dot next to "Plans" while a finished project waits to be opened (static, no pulsing). */
+.navigation [data-route="plans"].has-ready { position: relative; }
+.navigation [data-route="plans"].has-ready::after { content: ''; position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--success); }

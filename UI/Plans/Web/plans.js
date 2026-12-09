@@ -17,6 +17,10 @@
       intake: 'Внасяне в проекта', intakeAuto: 'Автоматично: всеки нов кадър на обектите', intakeManual: 'Ръчно: избирам проекта при внасяне', end: 'Край на проекта',
       e_never: 'Безкраен', e_goals: 'При постигнати цели', e_date: 'На дата', e_frames: 'След брой кадри', e_hours: 'След часове експозиция', endValue: 'Стойност', ended: 'Завършен на {date}',
       watchAsk: 'Първо питай с известие',
+      template: 'Започни от', blank: 'Празен проект', blankHint: 'Само име и описание; опциите се включват после.', t_iasc: 'IASC кампания', t_iascHint: 'Данни от кампанията → програма → готово ли е → архив и отчет. Името на проекта е името на кампанията.',
+      t_stacking: 'Стакване с проверка', t_stackingHint: 'Телескоп → край на нощта → оценка → махни лошите → Siril → одобрение → архив.', campaign: 'Име на кампанията',
+      newProject: 'Нов проект', optional: 'по желание', materials: 'Група материали', materialsDefault: 'Материали', materialsHint: 'Тук влиза всичко, внесено в проекта отвън.',
+      options: 'Опции', optWork: 'Работен план', optWorkHint: 'Цели, задачи, напредък и диаграми за файловете, по които има работа.', optAuto: 'Автоматизация', optAutoHint: 'План от блокове, които програмата следва и изпълнява.',
       title: 'Планове', add: 'Нов план', empty: 'Още няма планове', emptyHint: 'Планът събира всичко от архива за избраните обекти: кадри, стакове, снимки и материали. Добави цели по филтри и свои групи.',
       choose: 'Избери план отляво или създай нов.', overview: 'Преглед', files: 'Файлове', groups: 'Групи', transfer: 'Пренасяне',
       edit: 'Редактирай', remove: 'Изтрий плана', removeText: 'Планът, групите и списъците му ще бъдат изтрити. Файловете в архива остават.', removeButton: 'Изтрий',
@@ -53,6 +57,10 @@
       intake: 'Intake', intakeAuto: 'Automatic: every new frame of the objects', intakeManual: 'Manual: I choose the project when importing', end: 'Project end',
       e_never: 'Never ends', e_goals: 'When the goals are reached', e_date: 'On a date', e_frames: 'After a number of frames', e_hours: 'After exposure hours', endValue: 'Value', ended: 'Finished on {date}',
       watchAsk: 'Ask first with a notice',
+      template: 'Start from', blank: 'Blank project', blankHint: 'Only a name and a description; options are switched on later.', t_iasc: 'IASC campaign', t_iascHint: 'Campaign data → program → is it ready → archive and report. The project name is the campaign name.',
+      t_stacking: 'Stacking with checks', t_stackingHint: 'Telescope → end of night → rating → drop bad frames → Siril → approval → archive.', campaign: 'Campaign name',
+      newProject: 'New project', optional: 'optional', materials: 'Materials group', materialsDefault: 'Materials', materialsHint: 'Everything brought into the project from outside goes here.',
+      options: 'Options', optWork: 'Work plan', optWorkHint: 'Goals, tasks, progress and charts for the files you have work with.', optAuto: 'Automation', optAutoHint: 'A plan of blocks the program follows and carries out.',
       title: 'Plans', add: 'New plan', empty: 'No plans yet', emptyHint: 'A plan gathers everything in the archive for its objects: frames, stacks, images and materials. Add goals per filter and your own groups.',
       choose: 'Choose a plan on the left or create a new one.', overview: 'Overview', files: 'Files', groups: 'Groups', transfer: 'Transfer',
       edit: 'Edit', remove: 'Delete plan', removeText: 'The plan, its groups and lists will be deleted. The archive files stay.', removeButton: 'Delete',
@@ -95,7 +103,7 @@
   const option = (value, label) => { const o = node('option', label); o.value = value; return o; };
   const field = (label, input) => { const wrap = node('label', null, 'function-field'); wrap.append(node('span', label), input); return wrap; };
 
-  const state = { plans: [], plan: null, tab: 'overview', group: null, rows: [], total: 0, filters: { category: '', text: '' }, selected: new Map(), programs: [] };
+  const state = { auto: {}, plans: [], plan: null, tab: 'overview', group: null, rows: [], total: 0, filters: { category: '', text: '' }, selected: new Map(), programs: [] };
   let built = false, list, main, detail, empty, body, tabs, head;
 
   function build() {
@@ -130,10 +138,13 @@
   }
 
   async function refresh() {
-    const [result, settings] = await Promise.all([P.call('plans.list'), P.call('python.settings.get')]);
-    state.plans = result.plans; state.programs = settings.programs || [];
+    const [result, settings, auto] = await Promise.all([P.call('plans.list'), P.call('python.settings.get'), P.call('plans.automation.states').catch(() => ({}))]);
+    state.plans = result.plans; state.programs = settings.programs || []; state.auto = auto;
     renderList();
-    if (state.plan && state.plans.some(p => p.id === state.plan.id)) await open(state.plan.id, false);
+    // Beta 1.3 UI: the last project worked on opens by itself; without one, the first.
+    const last = state.plan?.id || remembered();
+    const id = state.plans.some(p => p.id === last) ? last : state.plans[0]?.id;
+    if (id) await open(id, !state.plan);
     else { state.plan = null; renderEmpty(); }
   }
 
@@ -144,6 +155,13 @@
       const meta = node('small', [plan.targets.join(', '), plan.files + ' · ' + hours(plan.exposure)].filter(Boolean).join(' · '));
       const status = node('span', L(plan.status), 'plans-status'); status.dataset.status = plan.status;
       item.append(node('strong', plan.name), meta, status);
+      const auto = state.auto[plan.id];
+      if (auto && auto.status !== 'off') {  // Beta 1.3 UI: progress of the automation and "Done"
+        const bar = node('div', null, 'plans-bar plans-item-bar'), fill = node('span'); fill.style.width = (auto.ready ? 100 : auto.progress || 0) + '%'; bar.append(fill);
+        bar.dataset.ready = String(!!auto.ready);
+        item.append(bar, node('small', auto.message || '', 'plans-item-step'));
+        if (auto.ready) { status.textContent = window.AstroArchiveFlowEditor?.L('ready') || 'Done'; status.dataset.status = 'done'; }
+      }
       item.onclick = () => open(plan.id).catch(fail);
       return item;
     }));
@@ -155,8 +173,11 @@
     if (!state.plans.length) empty.append(button('+ ' + L('add'), chooseType, 'primary-button'));
   }
 
+  const remembered = () => { try { return localStorage.getItem('astroarchive.plans.last') || ''; } catch { return ''; } };
   async function open(id, reset = true) {
     state.plan = await P.call('plans.get', { id });
+    try { localStorage.setItem('astroarchive.plans.last', id); } catch { /* private window */ }
+    if (state.auto[id]?.ready) { state.auto[id].ready = false; P.call('plans.automation.seen', { id }).then(() => window.AstroArchiveFlowEditor?.updateDot()).catch(() => {}); }
     if (reset) { state.group = null; state.selected.clear(); state.filters = { category: '', text: '' }; }
     renderList(); empty.hidden = true; detail.hidden = false;
     // Beta 1.3 UI: the Automation tab belongs to automated projects only.
@@ -171,7 +192,8 @@
     const plan = state.plan, title = node('div', null, 'plans-title');
     const chips = node('div', null, 'plans-chips');
     for (const target of plan.targets) chips.append(node('span', target, 'plans-chip'));
-    const status = node('span', L(plan.status), 'plans-status'); status.dataset.status = plan.status; chips.append(node('span', L(plan.type), 'plans-chip plans-type'), status);
+    const status = node('span', L(plan.status), 'plans-status'); status.dataset.status = plan.status; for (const option of plan.type === 'auto' ? ['optWork', 'optAuto'] : plan.type === 'work' ? ['optWork'] : []) chips.append(node('span', L(option), 'plans-chip plans-type'));
+    chips.append(status);
     if (plan.endedAt) chips.append(node('span', L('ended', { date: new Date(plan.endedAt * 1000).toLocaleDateString(i18n.locale) }), 'plans-chip'));
     title.append(node('h2', plan.name), chips);
     if (plan.description) title.append(node('p', plan.description, 'function-note'));
@@ -485,87 +507,56 @@
     body.replaceChildren(fields, cards);
   }
 
-  // Automation ---------------------------------------------------------------------------------------
-  async function renderAutomation() {
-    const data = await P.call('plans.automation.get', { id: state.plan.id });
-    const settings = structuredClone(data.settings), run = data.state || {};
-    const toggle = (label, checked, change) => {
-      const wrap = node('label', null, 'checkbox-field'), input = node('input'); input.type = 'checkbox'; input.checked = !!checked;
-      input.onchange = () => change(input.checked); wrap.append(input, node('span', label)); return wrap;
-    };
-    const number = (value, min, max, change) => { const input = node('input'); input.type = 'number'; input.min = min; input.max = max; input.value = value; input.oninput = () => change(Number(input.value)); return input; };
-    const top = node('section', null, 'plans-card plans-auto-top');
-    const pill = node('span', null, 'plans-status'), message = node('p', '', 'function-note');
-    const head = node('div', null, 'plans-inline');
-    head.append(toggle(L('autoOn'), settings.enabled, value => { settings.enabled = value; }), pill, node('span', null, 'plans-spacer'),
-      button(L('runNow'), async () => { await P.call('plans.automation.save', { id: state.plan.id, settings }); await P.call('plans.automation.run', { id: state.plan.id }); await renderAutomation(); }, 'primary-button'),
-      button(L('stopAuto'), async () => { await P.call('plans.automation.stop', { id: state.plan.id }); await renderAutomation(); }));
-    top.append(head, message);
-    const steps = node('div', null, 'plans-auto-steps');
-    const step = (title, ...children) => { const card = node('section', null, 'plans-card'); card.append(node('h3', title), ...children); steps.append(card); };
-    const folder = node('code', settings.watchFolder || '—', 'plans-path');
-    const kind = node('select'); for (const [value, label] of [['nina', 'N.I.N.A.'], ['asiair', 'ASIAIR'], ['siril', 'Siril'], ['folder', L('cat_frame')]]) kind.append(option(value, label));
-    kind.value = settings.watchKind; kind.onchange = () => { settings.watchKind = kind.value; };
-    const folderRow = node('div', null, 'plans-inline');
-    folderRow.append(folder, button(L('choose'), async () => { const chosen = await P.call('archive.sources.choose', { title: L('watchFolder') }); if (chosen?.path) { settings.watchFolder = chosen.path; folder.textContent = chosen.path; } }),
-      button(L('clear'), () => { settings.watchFolder = ''; folder.textContent = '—'; }));
-    step(L('stepImport'), toggle(L('telescopeAuto'), settings.telescope, v => { settings.telescope = v; }), node('small', L('watchFolder'), 'function-note'), folderRow, kind,
-      toggle(L('watchAsk'), settings.watchAsk, v => { settings.watchAsk = v; }));
-    const quiet = node('div', null, 'plans-inline'); quiet.append(node('span', L('quiet')), number(settings.quietMinutes, 0, 1440, v => { settings.quietMinutes = v; }), node('span', L('minutes')));
-    step(L('stepWait'), quiet);
-    const drop = node('div', null, 'plans-inline'); drop.append(node('span', L('drop')), number(settings.rate.dropPercent, 0, 60, v => { settings.rate.dropPercent = v; }), node('span', L('percentNight')));
-    step(L('stepRate'), toggle(L('rateOn'), settings.rate.enabled, v => { settings.rate.enabled = v; }), drop, ...(data.steps.rate ? [] : [node('p', L('missingAi'), 'function-note plans-warning')]));
-    step(L('stepStack'), toggle(L('stackOn'), settings.stack.enabled, v => { settings.stack.enabled = v; }), toggle(L('autoAccept'), settings.stack.autoAccept, v => { settings.stack.autoAccept = v; }),
-      ...(data.steps.stack ? [] : [node('p', L('missingSiril'), 'function-note plans-warning')]));
-    const saved = node('span', '', 'function-note');
-    const actions = node('div', null, 'plans-inline');
-    actions.append(button(L('saveAuto'), async () => { await P.call('plans.automation.save', { id: state.plan.id, settings }); saved.textContent = L('autoSaved'); }, 'primary-button'), saved);
-    const history = node('section', null, 'plans-card');
-    automationView = { plan: state.plan.id, pill, message, history };
-    showAutomationState(run);
-    body.replaceChildren(top, steps, actions, history);
-  }
-  let automationView = null;
-  // Only the status, message and history refresh by themselves; unsaved settings are never reset.
-  function showAutomationState(run) {
-    const { pill, message, history } = automationView, status = run.status || 'off';
-    pill.textContent = L('st_' + status);
-    pill.dataset.status = { waiting: 'active', rating: 'active', stacking: 'active', review: 'paused', error: 'paused', done: 'done', off: 'paused' }[status] || 'active';
-    message.textContent = run.message || L('autoHint');
-    history.replaceChildren(node('h3', L('history')));
-    if (!run.history?.length) history.append(node('p', L('noHistory'), 'function-note'));
-    for (const entry of run.history || []) {
-      const row = line(new Date(entry.finished * 1000).toLocaleString(i18n.locale), L('st_' + entry.status));
-      row.title = entry.message; row.append(node('small', entry.message, 'plans-history-note')); history.append(row);
-    }
-  }
-  async function updateAutomation() {
-    if (!automationView || automationView.plan !== state.plan?.id || state.tab !== 'automation') return;
-    const data = await P.call('plans.automation.get', { id: automationView.plan });
-    if (automationView?.plan === state.plan?.id) showAutomationState(data.state || {});
-  }
+  // Automation: the scheme of blocks lives in flow-editor.js (Beta 1.3 UI).
+  const renderAutomation = () => window.AstroArchiveFlowEditor.render(body, state.plan);
 
   // Plan editor ------------------------------------------------------------------------------------
-  // Beta 1.3 UI: a new project starts with its type.
+  // Beta 1.3 UI: a new project needs only a name; the description is optional.
+  // Work plan and automation are options switched on later in "Edit".
   function chooseType() {
-    U.modal(L('typeTitle'), (content, box) => {
-      const cards = node('div', null, 'flow-cards');
-      for (const [type, icon, hint] of [['simple', '◎', 'simpleHint'], ['work', '☑', 'workHint'], ['auto', '⟳', 'autoTypeHint']]) {
-        const card = node('button', null, 'flow-card'); card.type = 'button'; card.setAttribute('aria-pressed', 'false');
-        card.append(node('span', icon), node('strong', L(type)), node('small', L(hint)));
-        card.onclick = () => { box.close(); edit(null, type).catch(fail); };
+    U.modal(L('newProject'), (content, box) => {
+      box.classList.add('plans-dialog');
+      const name = node('input'); name.maxLength = 80;
+      const description = node('textarea'); description.rows = 4; description.maxLength = 600;
+      const materials = node('input'); materials.maxLength = 60; materials.value = L('materialsDefault');
+      // A ready scheme of blocks (template) or a blank project.
+      let template = '';
+      const nameField = field(L('name'), name);
+      const cards = node('div', null, 'flow-cards plans-templates');
+      for (const [key, icon, title, hint] of [['', '◎', 'blank', 'blankHint'], ['iasc', '⇄', 't_iasc', 't_iascHint'], ['stacking', '⟳', 't_stacking', 't_stackingHint']]) {
+        const card = node('button', null, 'flow-card'); card.type = 'button'; card.setAttribute('aria-pressed', String(key === template));
+        card.append(node('span', icon), node('strong', L(title)), node('small', L(hint)));
+        card.onclick = () => { template = key; for (const c of cards.children) c.setAttribute('aria-pressed', String(c === card)); nameField.firstChild.textContent = L(key === 'iasc' ? 'campaign' : 'name'); };
         cards.append(card);
       }
-      content.append(cards);
+      const actions = node('div', null, 'function-actions');
+      actions.append(button(L('cancel'), () => box.close()), button(L('save'), async () => {
+        if (template) {
+          const plan = await P.call('plans.template', { template, name: name.value, description: description.value, materials: materials.value });
+          box.close(); state.plan = plan; state.tab = 'automation'; await refresh(); switchTab('automation'); return;
+        }
+        const plan = await P.call('plans.save', { plan: { type: 'simple', name: name.value, description: description.value } });
+        if (materials.value.trim()) {
+          const group = await P.call('plans.group.save', { id: plan.id, group: { name: materials.value, kind: 'manual' } });
+          await P.call('plans.save', { plan: { id: plan.id, materials: group.id } });
+        }
+        box.close(); state.plan = plan; await refresh();
+      }, 'primary-button'));
+      name.addEventListener('keydown', event => { if (event.key === 'Enter') actions.lastChild.click(); });
+      content.append(node('small', L('template'), 'function-note'), cards, nameField, field(L('description') + ' (' + L('optional') + ')', description),
+        field(L('materials'), materials), node('p', L('materialsHint'), 'function-note'), actions);
+      setTimeout(() => name.focus());
     });
   }
 
-  async function edit(plan, type = plan?.type || 'work') {
+  async function edit(plan) {
+    // Options: automation always comes with the work plan.
+    const opts = { work: plan.type !== 'simple', auto: plan.type === 'auto' };
     const facets = await P.call('archive.search.facets', {}).catch(() => ({ object: [], filter: [] }));
     U.modal(plan ? L('editPlan') : L('newPlan'), (content, box) => {
       box.classList.add('plans-dialog');
       const name = node('input'); name.value = plan?.name || '';
-      const description = node('input'); description.value = plan?.description || '';
+      const description = node('textarea'); description.rows = 3; description.value = plan?.description || '';
       const targets = node('input'); targets.value = (plan?.targets || []).join(', '); targets.placeholder = L('targetsHint');
       targets.setAttribute('list', 'plans-objects');
       const objects = node('datalist'); objects.id = 'plans-objects'; objects.append(...(facets.object || []).map(o => option(o, o)));
@@ -585,7 +576,6 @@
       const grid = node('div', null, 'plans-form-grid');
       grid.append(field(L('name'), name), field(L('status'), status), field(L('targets'), targets), field(L('description'), description));
       const goalsBlock = node('div'); goalsBlock.append(node('h3', L('goals')), goalList, button('+ ' + L('addGoal'), () => { goals.push({ filter: '', hours: 1 }); drawGoals(); }));
-      goalsBlock.hidden = type === 'simple';
       // Automated projects: how files join and when the project ends.
       const intake = node('select'); intake.append(option('auto', L('intakeAuto')), option('manual', L('intakeManual'))); intake.value = plan?.intake || 'auto';
       const endKind = node('select'); endKind.append(...['never', 'goals', 'date', 'frames', 'hours'].map(k => option(k, L('e_' + k)))); endKind.value = plan?.end?.kind || 'never';
@@ -594,23 +584,34 @@
       const syncEnd = () => { endField.hidden = !['date', 'frames', 'hours'].includes(endKind.value); endValue.type = endKind.value === 'date' ? 'date' : 'number'; };
       endKind.onchange = syncEnd; syncEnd();
       const autoBlock = node('div', null, 'plans-form-grid'); autoBlock.append(field(L('intake'), intake), field(L('end'), endKind), endField);
-      autoBlock.hidden = type !== 'auto';
+      const optionBox = (label, hint, key) => {
+        const wrap = node('label', null, 'checkbox-field'), box = node('input'); box.type = 'checkbox';
+        box.onchange = () => { opts[key] = box.checked; if (key === 'work' && !box.checked) opts.auto = false; if (key === 'auto' && box.checked) opts.work = true; sync(); };
+        wrap.append(box, node('span', label)); wrap.title = hint; return [wrap, box];
+      };
+      const [workField, workBox] = optionBox(L('optWork'), L('optWorkHint'), 'work'), [autoField, autoBox] = optionBox(L('optAuto'), L('optAutoHint'), 'auto');
+      const optionsBlock = node('div'); optionsBlock.append(node('h3', L('options')), workField, node('small', L('optWorkHint'), 'function-note'), autoField, node('small', L('optAutoHint'), 'function-note'));
+      const sync = () => { workBox.checked = opts.work; autoBox.checked = opts.auto; goalsBlock.hidden = !opts.work; autoBlock.hidden = !opts.auto; };
+      sync();
       const actions = node('div', null, 'function-actions');
       actions.append(button(L('cancel'), () => box.close()), button(L('save'), async () => {
-        const saved = await P.call('plans.save', { plan: { id: plan?.id, type, name: name.value, description: description.value, status: status.value, notes: notes.value,
+        const type = opts.auto ? 'auto' : opts.work ? 'work' : 'simple';
+        const saved = await P.call('plans.save', { plan: { id: plan.id, type, name: name.value, description: description.value, status: status.value, notes: notes.value,
           targets: targets.value.split(',').map(v => v.trim()).filter(Boolean), goals: goals.filter(g => g.hours > 0),
           ...(type === 'auto' ? { intake: intake.value, end: { kind: endKind.value, value: endValue.value || null } } : {}) } });
         box.close(); state.plan = saved; await refresh();
       }, 'primary-button'));
-      content.append(node('p', L('projectType') + ': ' + L(type), 'function-note'), objects, filterList, grid, goalsBlock, autoBlock, field(L('notes'), notes), actions);
+      content.append(objects, filterList, grid, optionsBlock, goalsBlock, autoBlock, field(L('notes'), notes), actions);
     });
   }
 
   window.addEventListener('astroarchive-python-event', event => {
     const name = event.detail?.name;
     if (built && (name === 'plans.changed' || name === 'archive.changed') && !$('page-plans').hidden && state.tab !== 'automation') refresh().catch(() => {});
-    if (built && name === 'plans.automation' && state.plan?.id === event.detail.id && state.tab === 'automation' && !$('page-plans').hidden && !document.querySelector('dialog[open]')) updateAutomation().catch(() => {});
+    if (built && name === 'plans.automation' && state.plan?.id === event.detail.id && state.tab === 'automation' && !$('page-plans').hidden && !document.querySelector('dialog[open]')) window.AstroArchiveFlowEditor.refresh().catch(() => {});
   });
 
-  window.AstroArchivePlans = { show, refresh, L };
+  async function openProject(id) { if (!built) build(); state.plan = { id }; await refresh(); }
+  const states = map => { state.auto = map || {}; if (built) renderList(); };
+  window.AstroArchivePlans = { show, refresh, L, openProject, states };
 })();

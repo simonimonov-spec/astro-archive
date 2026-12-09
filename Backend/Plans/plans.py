@@ -106,7 +106,9 @@ def validate(document):
     return dict(name=name, description=_text(document.get('description'), LIMITS['description'], 'Описание'),
                 targets=targets, goals=clean_goals, status=status, notes=_text(document.get('notes'), LIMITS['notes'], 'Бележки'),
                 type=kind, shown=shown, tasks=clean_tasks, charts=clean_charts, intake=intake,
-                end=dict(kind=end_kind, value=end_value), endedAt=float(ended) if isinstance(ended, (int, float)) and end_kind != 'never' else None)
+                end=dict(kind=end_kind, value=end_value), endedAt=float(ended) if isinstance(ended, (int, float)) and end_kind != 'never' else None,
+                # Beta 1.3 UI: the manual group that everything imported into the project goes to.
+                materials=_text(document.get('materials'), 60, 'Група материали'))
 
 
 class Plans:

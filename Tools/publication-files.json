@@ -767,6 +767,18 @@
         "destination": "tests/test_plans.py"
       },
       {
+        "source": "Backend/Plans/flow.py",
+        "destination": "Backend/Plans/flow.py"
+      },
+      {
+        "source": "UI/Plans/Web/flow-editor.js",
+        "destination": "UI/Plans/Web/flow-editor.js"
+      },
+      {
+        "source": "tests/test_flow.py",
+        "destination": "tests/test_flow.py"
+      },
+      {
         "source": "Backend/Plans/automation.py",
         "destination": "Backend/Plans/automation.py"
       },

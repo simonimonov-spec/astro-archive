@@ -169,13 +169,16 @@ class Watcher:
 
     def _automatic(self, item):
         """Import a connected telescope at once when an automated plan asks for it (no cleanup)."""
-        if not any(self._wants(listener, item) for listener in self.listeners):
+        wanted = [w for w in (self._wants(listener, item) for listener in self.listeners) if w]
+        if not wanted:
             return False
+        # A listener may say what to take and whether to clean the card (Beta 1.3 UI: the "Внасяне" block).
+        options = next((w for w in wanted if isinstance(w, dict)), dict(preset='materials'))
         from Backend.Archive.sources import importer
         item['dismissed'] = True
         def work(cancel, progress):
             plan = layouts.detect(item['path'], item['kind'])
-            result = importer.run(self.catalog, plan, dict(preset='materials'), cancel, progress)
+            result = importer.run(self.catalog, plan, options, cancel, progress)
             self.events.emit('source.imported', path=item['path'], imported=result['imported'], duplicates=result['duplicates'], errors=len(result['errors']))
             return result
         self.jobs.submit('archive', 'Автоматично внасяне: ' + item['label'], work, 'normal')
@@ -184,7 +187,7 @@ class Watcher:
     @staticmethod
     def _wants(listener, item):
         try:
-            return bool(listener(item))
+            return listener(item)
         except Exception:
             return False
 

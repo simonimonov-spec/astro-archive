@@ -50,7 +50,7 @@ class Service:
         class Capabilities:
             def has(self,ident):return any(c['id']==ident for c in service.plugins.capabilities())
             def call(self,ident,parameters):return service.plugins.invoke_capability(ident,parameters)
-        self.automation=Automation(self.plans,Capabilities(),self.events,self.source_watcher)
+        self.automation=Automation(self.plans,Capabilities(),self.events,self.source_watcher,editor=lambda:self.archive_editor,open_program=self.open_program)
         if desktop_actions:self.automation.start()
         if desktop_actions:self.source_watcher.start()
         self._register_bridge()
@@ -121,6 +121,10 @@ class Service:
             'plans.automation.save':lambda p:self.automation.save(p.get('id'),p.get('settings')),
             'plans.automation.run':lambda p:self.automation.run_now(p.get('id')),
             'plans.automation.stop':lambda p:self.automation.stop(p.get('id')),
+            'plans.automation.answer':lambda p:self.automation.answer(p.get('id'),p.get('accept') is True),
+            'plans.automation.seen':lambda p:self.automation.seen(p.get('id')),
+            'plans.automation.states':lambda p:self.automation.states(),
+            'plans.template':lambda p:self.plan_from_template(p),
             'plans.group.save':lambda p:self.plans.save_group(p.get('id'),p.get('group')),
             'plans.group.delete':lambda p:self.plans.delete_group(p.get('id'),p.get('groupId')),
             'plans.items.add':lambda p:self.plans.add_items(p.get('id'),p.get('items'),p.get('groupId','')),
@@ -469,6 +473,17 @@ class Service:
         paths=self.dialogs.choose('files',title='Добави файлове към плана')
         if not paths:return dict(cancelled=True)
         return self.task('archive','Внасяне в плана',lambda c,r:self.plans.import_files(p.get('id'),list(paths),p.get('target'),c,r,p.get('groupId','')),'important')
+    def plan_from_template(self,p):
+        """Beta 1.3 UI: a new automated project from a ready scheme (IASC campaign, stacking with checks)."""
+        from Backend.Plans import flow
+        scheme=flow.template(p.get('template'))
+        plan=self.plans.save(dict(type='auto',name=p.get('name'),description=p.get('description','')))
+        group=self.plans.save_group(plan['id'],dict(name=p.get('materials') or 'Материали',kind='manual'))
+        for block in scheme['blocks']:
+            if block['type']=='use' and not block['settings']['group']:block['settings']['group']=group['id']
+        self.plans.save(dict(id=plan['id'],materials=group['id']))
+        self.automation.save(plan['id'],dict(enabled=False,askStart=True,flow=scheme))
+        return self.plans.get(plan['id'])
     def plan_export(self,p):
         """Copy plan files to a chosen folder, or to a saved program's folder and open it."""
         program=None
