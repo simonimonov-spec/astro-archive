@@ -87,7 +87,10 @@ def clean_settings(kind, given):
     if kind == 'confirm':
         return dict(text=_text(given.get('text')))
     if kind == 'filter':
-        return dict(field=_choice(given.get('field'), FILTER_FIELDS, 'filter'), value=_text(given.get('value'), 80))
+        field, value = _choice(given.get('field'), FILTER_FIELDS, 'filter'), _text(given.get('value'), 80)
+        if field.startswith('exposure') and value:
+            value = f"{_number(value.replace(',', '.'), 0, 100_000, 'Експозиция'):g}"  # checked at Save, not during a run
+        return dict(field=field, value=value)
     if kind == 'notify':
         items = given.get('items') if isinstance(given.get('items'), list) else []
         return dict(items=[dict(when=_choice(i.get('when'), NOTIFY_WHEN, 'reached'), text=_text(i.get('text'), 200))

@@ -85,7 +85,7 @@ class Automation:
 
     def steps(self):
         """Which blocks can run now (their plugins are installed and switched on)."""
-        return dict(rate=self.capabilities.has(AI), stack=self.capabilities.has(SIRIL), ai=self.capabilities.has(AI), siril=self.capabilities.has(SIRIL),
+        return dict(ai=self.capabilities.has(AI), siril=self.capabilities.has(SIRIL),
                     quality=False, programs=[dict(id=p['id'], name=p['name']) for p in self.catalog.settings.value.get('programs', [])])
 
     def save(self, plan, document):
@@ -502,8 +502,17 @@ class Automation:
         by_archive = {}
         for row in rows:
             by_archive.setdefault(row['archive'], []).append(row['relative'])
+        target = '/'.join(part for part in re.split(r'[\\/]', folder) if part)
         for archive, relatives in by_archive.items():
-            preview = editor.move_preview(archive, relatives, archive, folder.strip('/'))
+            # Missing folders are made level by level, with the same name checks as "Нова папка".
+            current = ''
+            for part in target.split('/'):
+                try:
+                    editor.local_path(archive, f'{current}/{part}'.strip('/'))
+                except FileNotFoundError:
+                    editor.create_folder(archive, current, part)
+                current = f'{current}/{part}'.strip('/')
+            preview = editor.move_preview(archive, relatives, archive, target)
             editor.commit(preview['token'], threading.Event(), lambda *a: None, True)
 
     def _email(self, plan, settings, count):

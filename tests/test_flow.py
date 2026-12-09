@@ -18,6 +18,11 @@ class FlowValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             flow.validate(scheme)  # "if" has only yes / no
 
+    def test_exposure_filter_needs_a_number(self):
+        with self.assertRaises(ValueError):
+            flow.clean_settings('filter', dict(field='exposureMin', value='abc'))
+        self.assertEqual(flow.clean_settings('filter', dict(field='exposureMin', value='30,5'))['value'], '30.5')
+
     def test_templates_and_old_settings(self):
         stacking = flow.template('stacking')
         self.assertEqual(flow.start(stacking)['settings']['source'], 'telescope')

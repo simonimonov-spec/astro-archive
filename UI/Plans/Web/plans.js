@@ -7,16 +7,13 @@
   const { node, number: n, time } = U;
   const TEXT = {
     bg: {
-      typeTitle: 'Какъв проект?', projectType: 'Вид проект', simple: 'Обикновен проект', simpleHint: 'Описание и всичко от архива за обектите. Избираш кои снимки и графики да се виждат.',
-      work: 'Работен план', workHint: 'Като обикновения, плюс цели, задачи, напредък и диаграми.', auto: 'Автоматизиран проект', autoTypeHint: 'Като работния, плюс автоматична подготовка на новите кадри по твои условия.',
       progress: 'Напредък', tasks: 'Задачи', addTask: 'Добави', taskPlaceholder: 'Нова задача…', tasksLeft: 'Остават задачи: {count}', noTasks: 'Няма задачи.',
       charts: 'Диаграми', newChart: 'Нова диаграма', metric: 'Показател', split: 'Разделяне', chartKind: 'Вид', bar: 'Стълбове', line: 'Линия',
       m_exposure: 'Часове експозиция', m_frames: 'Брой кадри', m_files: 'Брой файлове', s_filter: 'Филтър', s_night: 'Нощ', s_telescope: 'Телескоп', s_category: 'Вид файл', s_object: 'Обект',
       chartTitle: 'Заглавие', noCharts: 'Няма диаграми. Избери готова или направи нова.', presets: 'Готови:', removeChart: 'Махни',
-      shown: 'Показани', noShown: 'Отбележи с окото във „Файлове“ кои снимки и графики да се виждат тук.', show: 'Покажи в прегледа', openFile: 'Отвори',
+      shown: 'Показани', noShown: 'Отбележи с окото във „Файлове“ кои снимки и графики да се виждат тук.', show: 'Покажи в прегледа', 
       intake: 'Внасяне в проекта', intakeAuto: 'Автоматично: всеки нов кадър на обектите', intakeManual: 'Ръчно: избирам проекта при внасяне', end: 'Край на проекта',
       e_never: 'Безкраен', e_goals: 'При постигнати цели', e_date: 'На дата', e_frames: 'След брой кадри', e_hours: 'След часове експозиция', endValue: 'Стойност', ended: 'Завършен на {date}',
-      watchAsk: 'Първо питай с известие',
       template: 'Започни от', blank: 'Празен проект', blankHint: 'Само име и описание; опциите се включват после.', t_iasc: 'IASC кампания', t_iascHint: 'Данни от кампанията → програма → готово ли е → архив и отчет. Името на проекта е името на кампанията.',
       t_stacking: 'Стакване с проверка', t_stackingHint: 'Телескоп → край на нощта → оценка → махни лошите → Siril → одобрение → архив.', campaign: 'Име на кампанията',
       newProject: 'Нов проект', optional: 'по желание', materials: 'Група материали', materialsDefault: 'Материали', materialsHint: 'Тук влиза всичко, внесено в проекта отвън.',
@@ -25,7 +22,7 @@
       choose: 'Избери план отляво или създай нов.', overview: 'Преглед', files: 'Файлове', groups: 'Групи', transfer: 'Пренасяне',
       edit: 'Редактирай', remove: 'Изтрий плана', removeText: 'Планът, групите и списъците му ще бъдат изтрити. Файловете в архива остават.', removeButton: 'Изтрий',
       name: 'Име', description: 'Описание', targets: 'Обекти', targetsHint: 'Разделени със запетая, напр. M31, NGC 7000', goals: 'Цели', goalFilter: 'Филтър (празно = общо)',
-      goalHours: 'Часове', addGoal: 'Добави цел', status: 'Състояние', active: 'Активен', paused: 'На пауза', done: 'Завършен', notes: 'Бележки', save: 'Запази', cancel: 'Откажи',
+      addGoal: 'Добави цел', status: 'Състояние', active: 'Активен', paused: 'На пауза', done: 'Завършен', notes: 'Бележки', save: 'Запази', cancel: 'Откажи',
       newPlan: 'Нов план', editPlan: 'Редактиране на плана', filesCount: 'Файлове', size: 'Размер', exposure: 'Експозиция на кадрите', nights: 'Нощи',
       byFilter: 'По филтри', byType: 'По вид', recentNights: 'Последни нощи', noGoals: 'Няма цели. Добави ги от „Редактирай“.', all: 'Всички', search: 'Търси в плана…',
       addFiles: 'Добави файлове', addFilesHint: 'Внасят се в архива с обекта на плана.', toGroup: 'Към група', removeFromGroup: 'Махни от групата', selected: 'Избрани: {count}',
@@ -36,27 +33,18 @@
       toProgram: 'Изпрати към програма', programHint: 'Копира файловете в работната папка на програмата (подпапка с името на плана) и я отваря.', noPrograms: 'Няма запазени програми. Добави ги от Настройки → Папки и програми.',
       sent: 'Пренесени са {count} файла в {folder}.', imported: 'Внесени: {imported} · вече ги има: {duplicates} · грешки: {errors}', target: 'Обект за новите файлове',
       exp: 'Експ. [s]', object: 'Обект', night: 'Нощ', type: 'Вид', name_: 'Име', back: 'Целият план', groupFiles: 'Група: {name}',
-      automation: 'Автоматизация', autoOn: 'Автоматизацията е включена', runNow: 'Пусни сега', stopAuto: 'Спри', saveAuto: 'Запази', autoSaved: 'Запазено.',
-      stepImport: '1 · Внасяне', stepWait: '2 · Край на нощта', stepRate: '3 · AI оценка', stepStack: '4 · Siril стакване',
-      telescopeAuto: 'Внасяй сам от свързан смарт телескоп', watchFolder: 'Наблюдавана папка (N.I.N.A., ASIAIR…)', choose: 'Избери…', clear: 'Махни',
-      quiet: 'Стартирай, когато няма нови кадри от', minutes: 'мин.', rateOn: 'Оцени новите кадри с AI', drop: 'Отхвърли най-слабите', percentNight: '% от всяка нощ',
-      stackOn: 'Стаквай всяка нощ със Siril', autoAccept: 'Приемай стаковете сами (без преглед)', missingAi: 'AI оценителят не е включен. Стъпката ще бъде пропусната.',
-      missingSiril: 'Siril плъгинът (с автоматично стакване) не е включен. Стъпката ще бъде пропусната.', history: 'История', noHistory: 'Още няма изпълнения.',
-      autoHint: 'Новите кадри на плана минават сами през стъпките. Нищо не се изтрива: отхвърлените кадри остават в архива с решение „изключен“.',
-      st_off: 'Изключена', st_waiting: 'Чака', st_rating: 'AI оценка', st_stacking: 'Стакване', st_review: 'Чака преглед', st_done: 'Готово', st_error: 'Грешка',
+      automation: 'Автоматизация', 
+      choose: 'Избери…', 
       cat_frame: 'Кадри', cat_stack: 'Стакове', cat_photo: 'Снимки', cat_calibration: 'Калибрации', cat_video: 'Видео', cat_raw: 'RAW', cat_xisf: 'XISF', cat_spectrum: 'Спектри', cat_data: 'Данни', cat_chart: 'Графики', cat_document: 'Документи', cat_log: 'Логове', cat_processed: 'Обработени', cat_solve: 'Решения на полето'
     },
     en: {
-      typeTitle: 'What kind of project?', projectType: 'Project type', simple: 'Simple project', simpleHint: 'A description and everything in the archive for its objects. You choose which images and charts are shown.',
-      work: 'Work plan', workHint: 'Like the simple one, plus goals, tasks, progress and charts.', auto: 'Automated project', autoTypeHint: 'Like the work plan, plus automatic preparation of new frames by your rules.',
       progress: 'Progress', tasks: 'Tasks', addTask: 'Add', taskPlaceholder: 'New task…', tasksLeft: 'Tasks left: {count}', noTasks: 'No tasks.',
       charts: 'Charts', newChart: 'New chart', metric: 'Measure', split: 'Split by', chartKind: 'Kind', bar: 'Bars', line: 'Line',
       m_exposure: 'Exposure hours', m_frames: 'Frames', m_files: 'Files', s_filter: 'Filter', s_night: 'Night', s_telescope: 'Telescope', s_category: 'File type', s_object: 'Object',
       chartTitle: 'Title', noCharts: 'No charts. Pick a ready one or make a new one.', presets: 'Ready:', removeChart: 'Remove',
-      shown: 'Shown', noShown: 'Mark images and charts with the eye in “Files” to show them here.', show: 'Show in the overview', openFile: 'Open',
+      shown: 'Shown', noShown: 'Mark images and charts with the eye in “Files” to show them here.', show: 'Show in the overview', 
       intake: 'Intake', intakeAuto: 'Automatic: every new frame of the objects', intakeManual: 'Manual: I choose the project when importing', end: 'Project end',
       e_never: 'Never ends', e_goals: 'When the goals are reached', e_date: 'On a date', e_frames: 'After a number of frames', e_hours: 'After exposure hours', endValue: 'Value', ended: 'Finished on {date}',
-      watchAsk: 'Ask first with a notice',
       template: 'Start from', blank: 'Blank project', blankHint: 'Only a name and a description; options are switched on later.', t_iasc: 'IASC campaign', t_iascHint: 'Campaign data → program → is it ready → archive and report. The project name is the campaign name.',
       t_stacking: 'Stacking with checks', t_stackingHint: 'Telescope → end of night → rating → drop bad frames → Siril → approval → archive.', campaign: 'Campaign name',
       newProject: 'New project', optional: 'optional', materials: 'Materials group', materialsDefault: 'Materials', materialsHint: 'Everything brought into the project from outside goes here.',
@@ -65,7 +53,7 @@
       choose: 'Choose a plan on the left or create a new one.', overview: 'Overview', files: 'Files', groups: 'Groups', transfer: 'Transfer',
       edit: 'Edit', remove: 'Delete plan', removeText: 'The plan, its groups and lists will be deleted. The archive files stay.', removeButton: 'Delete',
       name: 'Name', description: 'Description', targets: 'Objects', targetsHint: 'Separated by commas, e.g. M31, NGC 7000', goals: 'Goals', goalFilter: 'Filter (empty = total)',
-      goalHours: 'Hours', addGoal: 'Add goal', status: 'Status', active: 'Active', paused: 'Paused', done: 'Done', notes: 'Notes', save: 'Save', cancel: 'Cancel',
+      addGoal: 'Add goal', status: 'Status', active: 'Active', paused: 'Paused', done: 'Done', notes: 'Notes', save: 'Save', cancel: 'Cancel',
       newPlan: 'New plan', editPlan: 'Edit plan', filesCount: 'Files', size: 'Size', exposure: 'Frame exposure', nights: 'Nights',
       byFilter: 'By filter', byType: 'By type', recentNights: 'Recent nights', noGoals: 'No goals. Add them with “Edit”.', all: 'All', search: 'Search the plan…',
       addFiles: 'Add files', addFilesHint: 'They are imported into the archive with the plan object.', toGroup: 'To group', removeFromGroup: 'Remove from group', selected: 'Selected: {count}',
@@ -76,14 +64,8 @@
       toProgram: 'Send to a program', programHint: 'Copies the files to the program working folder (a subfolder named after the plan) and opens it.', noPrograms: 'No saved programs. Add them in Settings → Folders and programs.',
       sent: '{count} files transferred to {folder}.', imported: 'Imported: {imported} · already present: {duplicates} · errors: {errors}', target: 'Object for the new files',
       exp: 'Exp. [s]', object: 'Object', night: 'Night', type: 'Type', name_: 'Name', back: 'Whole plan', groupFiles: 'Group: {name}',
-      automation: 'Automation', autoOn: 'Automation is on', runNow: 'Run now', stopAuto: 'Stop', saveAuto: 'Save', autoSaved: 'Saved.',
-      stepImport: '1 · Import', stepWait: '2 · End of the night', stepRate: '3 · AI rating', stepStack: '4 · Siril stacking',
-      telescopeAuto: 'Import a connected smart telescope by itself', watchFolder: 'Watched folder (N.I.N.A., ASIAIR…)', choose: 'Choose…', clear: 'Remove',
-      quiet: 'Start when no new frames arrived for', minutes: 'min.', rateOn: 'Rate new frames with AI', drop: 'Reject the weakest', percentNight: '% of each night',
-      stackOn: 'Stack each night with Siril', autoAccept: 'Accept stacks automatically (no review)', missingAi: 'The AI evaluator is not on. This step will be skipped.',
-      missingSiril: 'The Siril plugin (with automatic stacking) is not on. This step will be skipped.', history: 'History', noHistory: 'No runs yet.',
-      autoHint: 'New frames of the plan go through the steps by themselves. Nothing is deleted: rejected frames stay in the archive marked “excluded”.',
-      st_off: 'Off', st_waiting: 'Waiting', st_rating: 'AI rating', st_stacking: 'Stacking', st_review: 'Waiting for review', st_done: 'Done', st_error: 'Error',
+      automation: 'Automation', 
+      choose: 'Choose…', 
       cat_frame: 'Frames', cat_stack: 'Stacks', cat_photo: 'Images', cat_calibration: 'Calibration', cat_video: 'Video', cat_raw: 'RAW', cat_xisf: 'XISF', cat_spectrum: 'Spectra', cat_data: 'Data', cat_chart: 'Charts', cat_document: 'Documents', cat_log: 'Logs', cat_processed: 'Processed', cat_solve: 'Plate solutions'
     }
   };
@@ -611,7 +593,8 @@
     if (built && name === 'plans.automation' && state.plan?.id === event.detail.id && state.tab === 'automation' && !$('page-plans').hidden && !document.querySelector('dialog[open]')) window.AstroArchiveFlowEditor.refresh().catch(() => {});
   });
 
-  async function openProject(id) { if (!built) build(); state.plan = { id }; await refresh(); }
+  // From a notice: a clean start in that project (no group or filters left from another one).
+  async function openProject(id) { if (!built) build(); await refresh(); await open(id); }
   const states = map => { state.auto = map || {}; if (built) renderList(); };
   window.AstroArchivePlans = { show, refresh, L, openProject, states };
 })();

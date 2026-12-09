@@ -93,6 +93,23 @@ class ExplorerActionTests(unittest.TestCase):
         self.assertEqual(self.header(placed), 'M31')
         self.assertTrue(outside.exists())  # a copy: the original stays
 
+    def test_automation_output_moves_results_into_an_archive_folder(self):
+        # Beta 1.3 UI: "Изход → Връщане в архива" with a folder moves the results there and the header follows.
+        from Backend.Plans import flow
+        plan = self.service.plans.save(dict(type='auto', name='Проект'))
+        group = self.service.plans.save_group(plan['id'], dict(name='Материали', kind='manual'))
+        refs = [dict(source='files', id=r['id']) for r in self.catalog.query(dict(archive='f1'))]
+        self.service.plans.add_items(plan['id'], refs, group['id'])
+        telescope = Path(self.relative('M31.fit')).parts[0]
+        scheme = flow.chain(('use', dict(group=group['id'], category='')), ('output', dict(target='archive', folder=telescope + '/M33')))
+        self.service.automation.save(plan['id'], dict(enabled=False, flow=scheme))
+        state = self.service.automation.run_now(plan['id'])['state']
+        self.assertEqual(state['history'][0]['status'], 'done', state.get('message'))
+        moved = [r['relative'] for r in self.catalog.query(dict(archive='f1'))]
+        self.assertEqual(len(moved), 2)
+        self.assertTrue(all(r.startswith(telescope + '/M33/') for r in moved), moved)
+        self.assertTrue(all(self.header(r) == 'M33' for r in moved))
+
     def test_paste_setting(self):
         self.assertTrue(self.service.call('archive.paste.setting', {})['ask'])
         self.assertFalse(self.service.call('archive.paste.setting', dict(ask=False))['ask'])
