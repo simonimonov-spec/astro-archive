@@ -294,7 +294,8 @@
     // The backend reports `missing` only for archives that take manual placement.
     const place = preview.groups.some(g => g.files.some(f => f.missing?.length));
     const projects = ((await P.call('plans.list').catch(() => null))?.plans || []).filter(plan => plan.type === 'auto' && plan.intake === 'manual' && plan.status !== 'done');
-    const choice = await chooseImport(preview, { archives, next: place, projects });
+    // A fixed mode (dropped files, a cut in Explorer) hides the "Копие / Премести" row.
+    const choice = await chooseImport(params?.mode ? { ...preview, targets: {} } : preview, { archives, next: place, projects });
     if (!choice) return null;
     let placements;
     if (place) { placements = await choosePlacement(preview, archives, params?.archiveId); if (!placements) return null; }

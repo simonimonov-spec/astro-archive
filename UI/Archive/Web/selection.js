@@ -7,13 +7,18 @@
   const t = (key, values) => window.AstroArchiveI18n.t(key, values);
   const view = () => window.AstroArchiveArchiveView.current();
   let rows = [], selected = new Set(), anchor = -1, folderKey = '', internal = null;
+  // Windows clipboard: how many outside files it holds; a cut cancelled with Esc is ignored there.
+  let outsideCount = 0, dismissed = null;
   const key = entry => (entry.archiveId || '') + '|' + (entry.relativePath || '');
   const movable = entry => ['folder', 'fits', 'image'].includes(entry.kind) && !entry.isLink;
 
+  // Cut rows look dimmed until they are pasted, as in Explorer.
+  const isCut = entry => Boolean(internal?.cut && entry.archiveId === internal.archiveId && internal.relativePaths.includes(entry.relativePath));
   function paint() {
     for (const { tr, entry } of rows) {
       const on = selected.has(key(entry));
       tr.classList.toggle('is-selected', on); tr.setAttribute('aria-selected', String(on));
+      tr.classList.toggle('is-cut', isCut(entry));
     }
     buttons();
   }
@@ -41,6 +46,7 @@
       if (!selected.has(key(rows[index].entry))) { selected.clear(); selected.add(key(rows[index].entry)); anchor = index; paint(); }
     });
     if (selected.has(key(rows[index].entry))) { tr.classList.add('is-selected'); tr.setAttribute('aria-selected', 'true'); }
+    if (isCut(rows[index].entry)) tr.classList.add('is-cut');
     if (entry.kind === 'archive') dropTarget(tr, () => ({ archiveId: entry.archiveId, path: '' }));
     else if (entry.kind === 'folder' && !entry.isLink) dropTarget(tr, () => ({ archiveId, path: entry.relativePath }));
   }
@@ -52,12 +58,23 @@
     list = list.filter(movable);
     if (!list.length) throw new Error(t('archive.nothingSelected'));
     const archiveId = list[0].archiveId, relativePaths = list.map(e => e.relativePath);
-    internal = { archiveId, relativePaths, cut };
+    internal = { archiveId, relativePaths, cut }; outsideCount = 0; dismissed = null;
     try { internal.paths = (await P().call('clipboard.files.put', { archiveId, relativePaths, cut })).paths; } catch { /* only inside the program */ }
     U().log?.(t(cut ? 'archive.cutDone' : 'archive.copied', { count: list.length }));
-    buttons();
+    paint();
   }
   const same = (a, b) => a.length === b.length && a.every(x => b.some(y => x.toLowerCase() === y.toLowerCase()));
+  // Looks at the Windows clipboard when the window gets focus: Paste is on only when there is something to paste.
+  async function refreshClipboard() {
+    if (!window.AstroArchivePython) return;
+    let files = [];
+    try { files = (await P().call('clipboard.files.get', {})).files || []; } catch { /* not on Windows */ }
+    if (internal?.paths && !same(files, internal.paths)) internal = null; // something else was copied since
+    if (dismissed && !same(files, dismissed)) dismissed = null;
+    outsideCount = internal || dismissed ? 0 : files.length;
+    paint();
+  }
+  function cancelCut() { dismissed = internal.paths || null; internal = null; paint(); }
 
   function chooseArchive() {
     return new Promise(async resolve => {
@@ -99,13 +116,14 @@
       window.AstroArchiveArchiveSchema.showPreview(data, {
         title: t(source.cut ? 'archive.context.previewMove' : 'archive.previewCopy'),
         action: t(source.cut ? 'archive.context.moveFiles' : 'archive.copyFiles'),
-        onSaved: () => { if (source.cut && internal === source) internal = null; buttons(); }
+        onSaved: () => { if (source.cut && internal === source) internal = null; paint(); }
       });
       return;
     }
     if (internal?.paths && !files.length) internal = null; // already pasted elsewhere
     if (!files.length) throw new Error(t('archive.nothingToPaste'));
-    await bringIn(files, archiveId, path, outside.cut ? 'move' : 'copy');
+    // Cut in Explorer means move; after a copy the "Копие / Премести" choice decides.
+    await bringIn(files, archiveId, path, outside.cut ? 'move' : undefined);
   }
 
   async function newFolder() {
@@ -181,7 +199,14 @@
     const any = items().some(movable), writable = !current.shared && window.AstroArchivePython;
     const set = (id, enabled) => { const b = document.getElementById(id); if (b) b.disabled = !enabled; };
     set('archive-copy', any && writable); set('archive-cut', any && writable);
-    set('archive-paste', writable); set('archive-new-folder', writable && current.entered);
+    set('archive-paste', writable && Boolean(internal || outsideCount)); set('archive-new-folder', writable && current.entered);
+    // Files from the archive colour Paste: blue after Copy, orange after Cut.
+    const paste = document.getElementById('archive-paste');
+    if (paste) {
+      if (internal) paste.dataset.clip = internal.cut ? 'cut' : 'copy'; else delete paste.dataset.clip;
+      const label = t('archive.context.paste');
+      paste.title = internal ? label + ' · ' + t(internal.cut ? 'archive.cutDone' : 'archive.copied', { count: internal.relativePaths.length }) : label;
+    }
   }
   const run = action => async () => { try { await action(); } catch (error) { U().error('archive', error); } };
   function connect() {
@@ -213,13 +238,16 @@
         : ctrl && letter === 'x' ? () => put(items(), true)
         : ctrl && letter === 'v' ? () => paste()
         : event.key === 'Delete' ? () => remove(items())
+        : event.key === 'Escape' && internal?.cut ? cancelCut
         : event.key === 'F2' && items().length === 1 ? () => window.AstroArchiveArchiveMenu.rename(items()[0].archiveId, items()[0])
         : null;
       if (!action) return;
       event.preventDefault(); run(action)();
     });
-    buttons();
+    window.addEventListener('focus', () => refreshClipboard());
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshClipboard(); });
+    refreshClipboard();
   }
   document.addEventListener('DOMContentLoaded', connect);
-  window.AstroArchiveSelection = { reset, row, items, forMenu, put, paste, remove, newFolder, dropTarget, buttons, hasClipboard: () => Boolean(internal) };
+  window.AstroArchiveSelection = { reset, row, items, forMenu, put, paste, remove, newFolder, dropTarget, buttons, refreshClipboard, hasClipboard: () => Boolean(internal) };
 })();
