@@ -195,7 +195,8 @@
   }
 
   function buttons() {
-    const current = window.AstroArchiveArchiveView?.current(); if (!current) return;
+    const current = window.AstroArchiveArchiveView?.current();
+    if (!current) { window.dispatchEvent(new CustomEvent('astroarchive-clipboard')); return; }
     const any = items().some(movable), writable = !current.shared && window.AstroArchivePython;
     const set = (id, enabled) => { const b = document.getElementById(id); if (b) b.disabled = !enabled; };
     set('archive-copy', any && writable); set('archive-cut', any && writable);
@@ -207,6 +208,7 @@
       const label = t('archive.context.paste');
       paste.title = internal ? label + ' · ' + t(internal.cut ? 'archive.cutDone' : 'archive.copied', { count: internal.relativePaths.length }) : label;
     }
+    window.dispatchEvent(new CustomEvent('astroarchive-clipboard'));  // Plans shows the same Paste state
   }
   const run = action => async () => { try { await action(); } catch (error) { U().error('archive', error); } };
   function connect() {
@@ -249,5 +251,7 @@
     refreshClipboard();
   }
   document.addEventListener('DOMContentLoaded', connect);
-  window.AstroArchiveSelection = { reset, row, items, forMenu, put, paste, remove, newFolder, dropTarget, buttons, refreshClipboard, hasClipboard: () => Boolean(internal) };
+  window.AstroArchiveSelection = { reset, row, items, forMenu, put, paste, remove, newFolder, dropTarget, buttons, refreshClipboard, hasClipboard: () => Boolean(internal),
+    // Beta 1.3 UI: Plans copies archive files and pastes them into projects as references.
+    clipboard: () => internal && { ...internal }, canPaste: () => Boolean(internal || outsideCount) };
 })();

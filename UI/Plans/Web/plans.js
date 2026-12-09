@@ -16,6 +16,8 @@
       e_never: 'Безкраен', e_goals: 'При постигнати цели', e_date: 'На дата', e_frames: 'След брой кадри', e_hours: 'След часове експозиция', endValue: 'Стойност', ended: 'Завършен на {date}',
       template: 'Започни от', blank: 'Празен проект', blankHint: 'Само име и описание; опциите се включват после.', t_iasc: 'IASC кампания', t_iascHint: 'Данни от кампанията → програма → готово ли е → архив и отчет. Името на проекта е името на кампанията.',
       t_stacking: 'Стакване с проверка', t_stackingHint: 'Телескоп → край на нощта → оценка → махни лошите → Siril → одобрение → архив.', campaign: 'Име на кампанията',
+      copy: 'Копирай', paste: 'Постави', pasted: 'В проекта са добавени {count} файла (без копиране).', pasteReport: 'Добавени от архива: {linked} · внесени: {imported} · вече ги има: {duplicates} · грешки: {errors}',
+      oneArchive: 'Копирани са само файловете от първия архив.', nothingToPaste: 'Няма нищо за поставяне.',
       newProject: 'Нов проект', optional: 'по желание', materials: 'Група материали', materialsDefault: 'Материали', materialsHint: 'Тук влиза всичко, внесено в проекта отвън.',
       options: 'Опции', optWork: 'Работен план', optWorkHint: 'Цели, задачи, напредък и диаграми за файловете, по които има работа.', optAuto: 'Автоматизация', optAutoHint: 'План от блокове, които програмата следва и изпълнява.',
       title: 'Планове', add: 'Нов план', empty: 'Още няма планове', emptyHint: 'Планът събира всичко от архива за избраните обекти: кадри, стакове, снимки и материали. Добави цели по филтри и свои групи.',
@@ -47,6 +49,8 @@
       e_never: 'Never ends', e_goals: 'When the goals are reached', e_date: 'On a date', e_frames: 'After a number of frames', e_hours: 'After exposure hours', endValue: 'Value', ended: 'Finished on {date}',
       template: 'Start from', blank: 'Blank project', blankHint: 'Only a name and a description; options are switched on later.', t_iasc: 'IASC campaign', t_iascHint: 'Campaign data → program → is it ready → archive and report. The project name is the campaign name.',
       t_stacking: 'Stacking with checks', t_stackingHint: 'Telescope → end of night → rating → drop bad frames → Siril → approval → archive.', campaign: 'Campaign name',
+      copy: 'Copy', paste: 'Paste', pasted: '{count} files added to the project (nothing copied).', pasteReport: 'Added from the archive: {linked} · imported: {imported} · already there: {duplicates} · errors: {errors}',
+      oneArchive: 'Only the files of the first archive were copied.', nothingToPaste: 'Nothing to paste.',
       newProject: 'New project', optional: 'optional', materials: 'Materials group', materialsDefault: 'Materials', materialsHint: 'Everything brought into the project from outside goes here.',
       options: 'Options', optWork: 'Work plan', optWorkHint: 'Goals, tasks, progress and charts for the files you have work with.', optAuto: 'Automation', optAutoHint: 'A plan of blocks the program follows and carries out.',
       title: 'Plans', add: 'New plan', empty: 'No plans yet', emptyHint: 'A plan gathers everything in the archive for its objects: frames, stacks, images and materials. Add goals per filter and your own groups.',
@@ -350,7 +354,11 @@
     toolbar.append(field(L('category'), category), search);
     if (state.filters.night) toolbar.append(button(L('night') + ': ' + state.filters.night + ' ×', () => { delete state.filters.night; return renderFiles(true); }));
     const spacer = node('span', null, 'plans-spacer'); toolbar.append(spacer);
-    toolbar.append(button('+ ' + L('addFiles'), addFiles, 'primary-button'));
+    // Beta 1.3 UI: Copy and Paste like in the Archive. Pasted files join the open group (or "Materials")
+    // as references to the archive; nothing is copied and there is no Cut in a project.
+    const copy = iconButton('copy', L('copy'), copySelected), paste = iconButton('paste', L('paste'), pasteHere);
+    copy.disabled = !state.selected.size; paste.id = 'plans-paste'; syncPaste(paste);
+    toolbar.append(copy, paste, button('+ ' + L('addFiles'), addFiles, 'primary-button'));
     const selectionBar = node('div', null, 'plans-selection');
     const count = node('span', L('selected', { count: n(state.selected.size, 0) }));
     const manual = state.plan.groups.filter(g => g.kind === 'manual');
@@ -375,7 +383,7 @@
     thead.append(headRow);
     for (const row of state.rows) {
       const tr = node('tr'), box = node('input'); box.type = 'checkbox'; box.checked = state.selected.has(row.id);
-      box.onchange = () => { box.checked ? state.selected.set(row.id, row.source) : state.selected.delete(row.id); count.textContent = L('selected', { count: n(state.selected.size, 0) }); selectionBar.hidden = !state.selected.size || (!manual.length && state.group?.kind !== 'manual'); };
+      box.onchange = () => { box.checked ? state.selected.set(row.id, row.source) : state.selected.delete(row.id); copy.disabled = !state.selected.size; count.textContent = L('selected', { count: n(state.selected.size, 0) }); selectionBar.hidden = !state.selected.size || (!manual.length && state.group?.kind !== 'manual'); };
       const cell = node('td'); cell.append(box);
       // Beta 1.3 UI: the eye shows the file in the overview.
       const shown = state.plan.shown.some(r => r.id === row.id), eye = node('button', shown ? '👁' : '·', 'text-button plans-eye');
@@ -400,6 +408,48 @@
     body.replaceChildren(toolbar, selectionBar, scroll, footer);
   }
   const refs = () => [...state.selected].map(([id, source]) => ({ id, source }));
+  const iconButton = (icon, label, action) => {
+    const b = node('button', null, 'quiet-button archive-icon-button'); b.type = 'button';
+    window.AstroArchiveIcons.mount(b, icon, label); b.onclick = () => Promise.resolve(action()).catch(fail); return b;
+  };
+  function syncPaste(b = $('plans-paste')) {
+    const clip = window.AstroArchiveSelection?.clipboard?.(); if (!b) return;
+    b.disabled = !window.AstroArchiveSelection?.canPaste?.();
+    if (clip) b.dataset.clip = 'copy'; else delete b.dataset.clip;
+  }
+  window.addEventListener('astroarchive-clipboard', () => syncPaste());
+  async function copySelected() {
+    const rows = state.rows.filter(r => state.selected.has(r.id));
+    if (!rows.length) return;
+    const same = rows.filter(r => r.archive === rows[0].archive);
+    await window.AstroArchiveSelection.put(same.map(r => ({ archiveId: r.archive, relativePath: r.relative, kind: 'fits' })), false);
+    if (same.length < rows.length) U.log?.(L('oneArchive'));
+  }
+  async function pasteHere() {
+    const plan = state.plan, group = state.group?.kind === 'manual' ? state.group.id : (plan.materials || '');
+    const clip = window.AstroArchiveSelection?.clipboard?.();
+    if (clip) {
+      const result = await P.call('plans.paste', { id: plan.id, groupId: group, archiveId: clip.archiveId, relativePaths: clip.relativePaths });
+      U.log?.(L('pasted', { count: n(result.pasted, 0) }));
+    } else {
+      const outside = await P.call('clipboard.files.get', {}).catch(() => ({ files: [] }));
+      if (!outside.files?.length) throw new Error(L('nothingToPaste'));
+      const report = await P.task('plans.paste.files', { id: plan.id, groupId: group, paths: outside.files, target: plan.targets[0] || '' });
+      if (!report || report.cancelled) return;
+      U.modal(L('paste'), content => content.append(node('p', L('pasteReport', { linked: n(report.linked, 0), imported: n(report.imported, 0), duplicates: n(report.duplicates, 0), errors: n(report.errors.length, 0) }))));
+    }
+    state.plan = await P.call('plans.get', { id: plan.id });
+    await renderFiles(true);
+  }
+  // Ctrl+C / Ctrl+V in the Files tab of a project.
+  document.addEventListener('keydown', event => {
+    const page = $('page-plans');
+    if (!built || !page || page.hidden || state.tab !== 'files' || document.querySelector('dialog[open]') || event.target.closest?.('input,textarea,select,[contenteditable]')) return;
+    if (!(event.ctrlKey || event.metaKey) || String(window.getSelection?.() || '')) return;
+    const key = event.key.toLowerCase();
+    if (key === 'c' && state.selected.size) { event.preventDefault(); copySelected().catch(fail); }
+    if (key === 'v') { event.preventDefault(); pasteHere().catch(fail); }
+  });
 
   async function addFiles() {
     const plan = state.plan;

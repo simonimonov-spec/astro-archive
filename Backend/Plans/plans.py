@@ -382,6 +382,29 @@ class Plans:
             self.add_items(plan['id'], refs, group)
         return report
 
+    # Beta 1.3 UI: paste into a project. A project only points to archive files; nothing is copied.
+    def paste(self, plan, group, archive, relatives):
+        """Archive files or whole folders (copied in the Archive) join the project group as references."""
+        if not isinstance(relatives, list) or not relatives or len(relatives) > 1000:
+            raise ValueError('Няма нищо за поставяне.')
+        refs = []
+        for relative in relatives:
+            rows = self.catalog.search.search(dict(archive=str(archive or ''), relative=str(relative)), limit=LIMITS['items'])['rows']
+            refs += [dict(source=r['source'], id=r['id']) for r in rows]
+        if not refs:
+            raise ValueError('Тези файлове ги няма в базата на архива.')
+        return dict(self.add_items(plan, refs[:LIMITS['items']], group), pasted=len(refs))
+
+    def archived(self, paths):
+        """Split Windows paths into files already inside an archive folder ((archive, relative) pairs) and the rest."""
+        roots = [(a['id'], Path(a['path']).resolve()) for a in self.catalog.settings.value.get('archives', []) if a.get('path')]
+        inside, outside = [], []
+        for path in paths:
+            full = Path(path).resolve()
+            found = next(((ident, full.relative_to(root).as_posix()) for ident, root in roots if full.is_relative_to(root)), None)
+            (inside.append(found) if found else outside.append(str(path)))
+        return inside, outside
+
     # Hand-over to other programs -----------------------------------------------------------
     def export(self, plan, folder, cancel, progress, refs=None, group=None, format='original'):
         """Copy the chosen files into folder; images via the Preparation export, materials verified."""

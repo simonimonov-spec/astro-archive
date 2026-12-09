@@ -110,6 +110,24 @@ class ExplorerActionTests(unittest.TestCase):
         self.assertTrue(all(r.startswith(telescope + '/M33/') for r in moved), moved)
         self.assertTrue(all(self.header(r) == 'M33' for r in moved))
 
+    def test_paste_into_a_project_adds_references(self):
+        # Beta 1.3 UI: pasting into a project never copies files; it only points to them.
+        plan = self.service.plans.save(dict(name='Проект'))
+        group = self.service.plans.save_group(plan['id'], dict(name='Материали', kind='manual'))
+        telescope = Path(self.relative('M31.fit')).parts[0]
+        result = self.service.call('plans.paste', dict(id=plan['id'], groupId=group['id'], archiveId='f1', relativePaths=[telescope]))
+        self.assertEqual(result['pasted'], 2)  # a whole folder: both frames
+        self.assertEqual(self.service.plans.files(plan['id'], group['id'])['total'], 2)
+        self.assertEqual(len(list(self.archive.rglob('*.fit'))), 2)  # nothing was copied
+
+        other = self.service.plans.save(dict(name='Друг'))
+        mine = self.service.plans.save_group(other['id'], dict(name='Материали', kind='manual'))
+        inside = str(self.archive / self.relative('M42.fit'))
+        outside = write_fits(self.tmp / 'outside' / 'M51.fit', obj='M51', extra={'FILTER': 'L'})
+        report = self.service.wait_task(self.service.call('plans.paste.files', dict(id=other['id'], groupId=mine['id'], paths=[inside, str(outside)])))
+        self.assertEqual((report['linked'], report['imported']), (1, 1))
+        self.assertEqual(self.service.plans.files(other['id'], mine['id'])['total'], 2)
+
     def test_paste_setting(self):
         self.assertTrue(self.service.call('archive.paste.setting', {})['ask'])
         self.assertFalse(self.service.call('archive.paste.setting', dict(ask=False))['ask'])

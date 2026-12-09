@@ -131,6 +131,8 @@ class Service:
             'plans.items.remove':lambda p:self.plans.remove_items(p.get('id'),p.get('items'),p.get('groupId','')),
             'plans.files':lambda p:self.plans.files(p.get('id'),p.get('groupId'),p.get('filters'),p.get('sort'),p.get('limit',200),p.get('offset',0)),
             'plans.import':lambda p:self.plan_import(p),
+            'plans.paste':lambda p:self.plans.paste(p.get('id'),p.get('groupId',''),p.get('archiveId'),p.get('relativePaths')),
+            'plans.paste.files':lambda p:self.plan_paste_files(p),
             'plans.export':lambda p:self.plan_export(p),
             'dialog.focus':lambda p:self.dialogs.focus(),
             'diagnostics.database':lambda p:self.database_diagnostics.summary(),
@@ -473,6 +475,23 @@ class Service:
         paths=self.dialogs.choose('files',title='Добави файлове към плана')
         if not paths:return dict(cancelled=True)
         return self.task('archive','Внасяне в плана',lambda c,r:self.plans.import_files(p.get('id'),list(paths),p.get('target'),c,r,p.get('groupId','')),'important')
+    def plan_paste_files(self,p):
+        """Beta 1.3 UI: files from Explorer pasted into a project. Files already in an archive only join the
+        project; the others are imported into the archive first (as with "Добави файлове")."""
+        paths=[str(x) for x in (p.get('paths') or []) if isinstance(x,str)]
+        if not paths:raise ValueError('Няма нищо за поставяне.')
+        plan,group=p.get('id'),p.get('groupId','')
+        inside,outside=self.plans.archived(paths)
+        def work(cancel,progress):
+            report=dict(imported=0,duplicates=0,errors=[],skipped=[],linked=0)
+            by_archive={}
+            for archive,relative in inside:by_archive.setdefault(archive,[]).append(relative)
+            for archive,relatives in by_archive.items():report['linked']+=self.plans.paste(plan,group,archive,relatives)['pasted']
+            if outside:
+                found=self.plans.import_files(plan,outside,p.get('target'),cancel,progress,group)
+                report.update(imported=found['imported'],duplicates=found['duplicates'],errors=found['errors'],skipped=found['skipped'])
+            return report
+        return self.task('archive','Поставяне в проекта',work,'important')
     def plan_from_template(self,p):
         """Beta 1.3 UI: a new automated project from a ready scheme (IASC campaign, stacking with checks)."""
         from Backend.Plans import flow

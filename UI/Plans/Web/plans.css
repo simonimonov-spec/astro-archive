@@ -171,3 +171,4 @@
 /* Green dot next to "Plans" while a finished project waits to be opened (static, no pulsing). */
 .navigation [data-route="plans"].has-ready { position: relative; }
 .navigation [data-route="plans"].has-ready::after { content: ''; position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--success); }
+#plans-paste[data-clip="copy"]:not(:disabled) { color: var(--accent); border-color: var(--accent); background: var(--accent-surface); }
