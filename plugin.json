@@ -67,5 +67,16 @@
         ]
       }
     }
-  ]
+  ],
+  "translations": {
+    "en": {
+      "AI оценител": "AI frame inspector",
+      "AI оценител на FITS кадри: облаци, следи и препятствия. Евристичен режим без активен обучен модел; незадължителен ResNet анализ.": "Inspect FITS frames for clouds, trails and obstructions. Supports heuristic inspection and optional ResNet analysis.",
+      "AI проверка": "AI inspection",
+      "Облаци, следи и препятствия": "Clouds, trails and obstructions",
+      "AI инспектор · подробни резултати": "AI inspector · Detailed results",
+      "Ръчна проверка и обратна връзка": "Manual inspection and feedback",
+      "AI инспектор · настройки": "AI inspector · Settings"
+    }
+  }
 }
