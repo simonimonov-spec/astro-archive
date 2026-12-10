@@ -6,16 +6,12 @@
  const tabs=node('nav',null,'function-segmented chart-tool-tabs');tabs.id='q-tool-tabs';tabs.setAttribute('aria-label','Инструменти за анализа');
  const control=node('select');control.id='q-tool-view';control.hidden=true;
  const panels=node('div',null,'chart-tool-panels'),views={};
- for(const[id,label]of[['chart','Диаграма'],['quality','Качество'],['export','Изнасяне']]){
+ for(const[id,label]of[['chart','Диаграма'],['quality','Качество'],['export','Запазване']]){
   const o=node('option',label);o.value=id;control.append(o);const b=node('button',label);b.type='button';b.dataset.tool=id;b.onclick=()=>{control.value=id;refresh();window.AstroArchiveSession.changed('analysis');};tabs.append(b);const panel=node('div');panel.dataset.toolPanel=id;views[id]=panel;panels.append(panel);
  }
  tools.prepend(tabs,control,panels);
  const chart=$('q-chart-tools');views.chart.append(scope,chart);chart.querySelector('h3')?.remove();
  const warningToggle=$('q-plot-warnings').closest('label');warningToggle.classList.add('chart-warning-toggle');warningToggle.querySelector('span').textContent='Показвай знаците за проблеми';warningToggle.title='Показва или скрива стандартните и AI знаци върху диаграмата. Оценките и подборът се запазват.';plot.querySelector('.flow-view-buttons').append(warningToggle);
- const wizardFile=node('input');wizardFile.id='q-wizard-csv';wizardFile.type='file';wizardFile.accept='.csv,text/csv';wizardFile.hidden=true;
- const wizardImport=node('button','Внеси CSV от StackingWizard','quiet-button');wizardImport.type='button';wizardImport.title='Избери отчета от Save the grades за същите кадри';wizardImport.onclick=()=>wizardFile.click();
- wizardFile.onchange=()=>{const file=wizardFile.files[0];wizardFile.value='';if(file)A.importWizard(file);};
- chart.querySelector('#q-preset').closest('label').after(wizardImport,wizardFile);
  const advanced=node('label',null,'checkbox-field advanced-unlock'),check=node('input');check.type='checkbox';check.id='q-advanced';advanced.append(check,node('span','Разширени настройки · избор на осите'));chart.querySelector('#q-preset').closest('label').after(advanced);
  const description=node('p','','function-note');description.id='q-preset-description';advanced.before(description);
  function describe(){const x=$('q-x').selectedOptions[0]?.textContent||'№ кадър',y=$('q-metric').selectedOptions[0]?.textContent||'FWHM';description.textContent='Хоризонтално: '+x+'. Вертикално: '+y+'. Натисни „Разширени настройки“, за да избереш осите ръчно.';}
@@ -52,7 +48,7 @@
  function refresh(){
   const legacy={basic:'chart',advanced:'chart',ai:'quality',coverage:'chart',stars:'chart'};if(legacy[control.value])control.value=legacy[control.value];if(!['chart','quality','export'].includes(control.value))control.value='chart';
   for(const b of tabs.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.tool===control.value));for(const[id,panel]of Object.entries(views))panel.hidden=id!==control.value;
-  $('q-x').closest('label').hidden=$('q-metric').closest('label').hidden=!check.checked;$('q-star-tools').hidden=!A.hasStars?.();classic.hidden=qualityMode.value!=='classic';aiPanel.hidden=qualityMode.value!=='ai';for(const b of modeTabs.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.qualityMode===qualityMode.value));describe();
+  $('q-x').closest('label').hidden=$('q-metric').closest('label').hidden=!check.checked;classic.hidden=qualityMode.value!=='classic';aiPanel.hidden=qualityMode.value!=='ai';for(const b of modeTabs.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.qualityMode===qualityMode.value));describe();
  }
  window.AstroArchiveAnalysisWorkbench={refresh};refresh();refreshAIAvailability();
 })();

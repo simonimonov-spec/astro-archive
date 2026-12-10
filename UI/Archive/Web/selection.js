@@ -21,10 +21,11 @@
       tr.classList.toggle('is-cut', isCut(entry));
     }
     buttons();
+    window.dispatchEvent(new CustomEvent('astroarchive-selection'));  // Beta 1.3 UI: the Tools panel follows it
   }
   function reset(archiveId, path) {
     const next = archiveId + '|' + (path || '');
-    if (next !== folderKey) { selected.clear(); anchor = -1; folderKey = next; }
+    if (next !== folderKey) { selected.clear(); anchor = -1; folderKey = next; window.dispatchEvent(new CustomEvent('astroarchive-selection')); }
     rows = [];
   }
   function row(tr, entry, archiveId) {

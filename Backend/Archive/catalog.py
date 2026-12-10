@@ -509,6 +509,10 @@ class Catalog:
         if filters.get('relative'):
             prefix=filters['relative'].replace('\\','/').rstrip('/')
             where.append('(f.relative=? OR substr(f.relative,1,?)=?)');args.extend([prefix,len(prefix)+1,prefix+'/'])
+        if filters.get('ids') is not None:  # Beta 1.3 UI: the Tools panel passes a project's chosen files
+            ids=filters['ids']
+            if not isinstance(ids,list) or len(ids)>20000:raise ValueError('Невалиден списък с файлове.')
+            where.append('f.id IN (SELECT value FROM json_each(?))');args.append(json.dumps([str(i) for i in ids]))
         fields="f.id,f.archive,f.relative,f.size,f.mtime,f.added,f.fingerprint,json_remove(f.meta,'$.headers','$.sourceFiles') AS meta,f.deleted" if slim else 'f.id,f.archive,f.relative,f.size,f.mtime,f.added,f.fingerprint,f.meta,f.deleted'
         with self.store.db() as db:
             rows=db.execute('SELECT '+fields+',d.decision FROM files f LEFT JOIN decisions d ON d.file=f.id WHERE '+' AND '.join(where)+' ORDER BY f.relative',args).fetchall()
@@ -517,7 +521,7 @@ class Catalog:
         wanted=filters.get('tag') or ''
         for row in rows:
             r=dict(row);r['meta']=json.loads(r['meta']);result.append(r)
-        if self.shared_sources:
+        if self.shared_sources and filters.get('ids') is None:
             for archive in shared:
                 if not filters.get('archive') or filters['archive']==archive:
                     result.extend(r for r in self.shared_sources.records(archive,filters) if tag_model.matches(r.get('meta',{}).get('tag'),wanted))

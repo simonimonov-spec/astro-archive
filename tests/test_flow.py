@@ -27,7 +27,9 @@ class FlowValidationTests(unittest.TestCase):
         stacking = flow.template('stacking')
         self.assertEqual(flow.start(stacking)['settings']['source'], 'telescope')
         self.assertEqual([l['port'] for l in stacking['links'] if l['from'] == 'b6'], ['yes', 'no'])
-        self.assertEqual(flow.template('iasc')['blocks'][1]['type'], 'program')
+        self.assertEqual(flow.template('iasc')['blocks'][1]['type'], 'tool')
+        older = flow.validate(dict(blocks=[dict(id='b1', type='import'), dict(id='b2', type='program', settings=dict(program='p1'))], links=[]))
+        self.assertEqual((older['blocks'][1]['type'], older['blocks'][1]['settings']), ('tool', dict(tool='program', program='p1')))
         old = flow.from_legacy(dict(watchFolder='C:/capture', quietMinutes=30, rate=dict(enabled=False), stack=dict(enabled=True)))
         self.assertEqual([b['type'] for b in old['blocks']], ['import', 'wait', 'siril', 'output'])
 

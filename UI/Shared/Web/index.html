@@ -37,7 +37,7 @@
   <link rel="stylesheet" href="sources.css">
   <link rel="stylesheet" href="archive-create.css">
   <link rel="stylesheet" href="Plans/plans.css">
-  <link rel="stylesheet" href="preparation-layout.css">
+  <link rel="stylesheet" href="Tools/tools.css">
   <link rel="stylesheet" href="Analysis/viewer-layout.css">
   <link rel="stylesheet" href="fit.css">
   <script src="python/transport.js"></script>
@@ -63,7 +63,7 @@
   <script src="Analysis/workbench.js" defer></script>
   <script src="Analysis/frame-list.js" defer></script>
   <script src="Analysis/viewer.js" defer></script>
-  <script src="Processing/preparation.js" defer></script>
+  <script src="Tools/tools.js" defer></script>
   <script src="extensions.js" defer></script>
   <script src="monitoring.js" defer></script>
   <script src="Archive/navigation.js" defer></script>
@@ -101,8 +101,7 @@
       <nav class="navigation" aria-label="Основни функции">
         <button type="button" data-route="archive" aria-current="page">Архив</button>
         <button type="button" data-route="plans">Планове</button>
-        <button type="button" data-route="analysis">Анализ</button>
-        <button type="button" data-route="preparation">Подготовка</button>
+        <button type="button" id="tools-toggle" class="tools-toggle" aria-expanded="false" aria-controls="tools-panel" data-i18n="tools.title">Инструменти</button>
       </nav>
       <button type="button" class="quiet-button settings-button" id="settings-open">Настройки <span aria-hidden="true">⚙</span></button>
     </header>
@@ -141,18 +140,25 @@
         <div id="plans-problem" class="error-banner function-error" role="alert" hidden></div><div id="plans-content" class="function-content"></div>
       </section>
 
-      <section id="page-analysis" class="page" aria-labelledby="analysis-heading" hidden>
-        <div class="page-heading"><div><p class="eyebrow">КАЧЕСТВО НА НАБЛЮДЕНИЯТА</p><h1 id="analysis-heading">Анализ</h1><p class="subtitle">Измервания, диаграми и сравнение на вечерите.</p></div><span id="analysis-loader" class="function-loader" role="status" hidden><span class="function-spinner" aria-hidden="true"></span><span data-i18n="settings.loadingWorkspace">Зареждане на изгледа…</span></span></div>
-        <div id="analysis-problem" class="error-banner function-error" role="alert" hidden></div><div id="analysis-content" class="function-content"></div>
-      </section>
-
-      <section id="page-preparation" class="page" aria-labelledby="preparation-heading" hidden>
-        <div class="page-heading"><div><p class="eyebrow">РАБОТЕН ПОТОК</p><h1 id="preparation-heading">Подготовка за обработване</h1><p class="subtitle">Подбор, опашка и връщане на резултатите.</p></div><span id="preparation-loader" class="function-loader" role="status" hidden><span class="function-spinner" aria-hidden="true"></span><span data-i18n="settings.loadingWorkspace">Зареждане на изгледа…</span></span></div>
-        <div id="preparation-problem" class="error-banner function-error" role="alert" hidden></div><div id="preparation-content" class="function-content"></div>
+      <section id="page-tools" class="page" aria-labelledby="tool-title" hidden>
+        <div class="tool-bar">
+          <button type="button" id="tool-back" class="quiet-button" data-i18n="tools.back">← Назад</button>
+          <h1 id="tool-title"></h1><span id="tool-count" class="muted"></span>
+          <span class="tool-bar-actions"><button type="button" id="tool-history-button" class="quiet-button" data-i18n="tools.history">История</button><button type="button" id="tool-save" class="quiet-button" data-i18n="tools.save">Запази</button></span>
+        </div>
+        <div class="tool-body">
+          <div id="tool-host" class="tool-host">
+            <div id="tool-analysis" hidden><span id="analysis-loader" class="function-loader" role="status" hidden><span class="function-spinner" aria-hidden="true"></span><span data-i18n="settings.loadingWorkspace">Зареждане на изгледа…</span></span><div id="analysis-problem" class="error-banner function-error" role="alert" hidden></div><div id="analysis-content" class="function-content"></div></div>
+          </div>
+          <aside id="tool-history" class="tool-history panel" hidden></aside>
+        </div>
       </section>
 
     </main>
+    <aside id="tools-panel" class="tools-panel panel" aria-label="Инструменти" hidden></aside>
   </div>
+
+  <dialog id="tool-save-dialog" class="tool-save-dialog" aria-labelledby="tool-save-title"><form method="dialog"><h2 id="tool-save-title" data-i18n="tools.saveTitle">Запази работата</h2><label class="function-field"><span data-i18n="tools.name">Име</span><input maxlength="80" required></label><div class="dialog-actions"><button value="cancel" class="quiet-button" formnovalidate data-i18n="tools.cancel">Отказ</button><button value="save" class="primary-button" data-i18n="tools.save">Запази</button></div></form></dialog>
 
   <dialog id="settings-dialog" aria-labelledby="settings-heading">
     <div class="panel-heading"><h2 id="settings-heading" data-i18n="settings.title">Настройки</h2><button type="button" class="icon-button" id="settings-close" data-i18n-aria-label="settings.close" aria-label="Затвори настройките">×</button></div>
@@ -233,7 +239,7 @@
         <section id="archive-audit" class="archive-audit"><div class="archive-audit-heading"><h3 id="archive-audit-heading" data-i18n="diagnostics.audit">Проверка на архивите</h3><button type="button" id="archive-audit-run" class="quiet-button" data-i18n="diagnostics.auditRun">Провери и обнови архива</button><button type="button" id="archive-audit-stop" class="text-button" hidden data-i18n="activity.stop">Спри безопасно</button></div><p id="archive-audit-scope" class="settings-note" data-i18n="diagnostics.auditScope">Последователна проверка на FITS хедъри, размери, PNG структура и разположение. Обновява справочните файлове; оригиналите не се променят.</p><progress id="archive-audit-progress" max="100" hidden></progress><p id="archive-audit-status" class="settings-note" data-i18n="diagnostics.auditNone">Няма извършена проверка.</p><button type="button" id="archive-audit-open" class="text-button" hidden data-i18n="diagnostics.auditReport">Покажи подробния отчет ↗</button><details id="archive-audit-issues" hidden><summary id="archive-audit-issues-title"></summary><ul id="archive-audit-issue-list"></ul></details></section>
         <div class="plugins-heading"><h3 data-i18n="diagnostics.heading">Бъгове и дневници</h3><button type="button" class="quiet-button" id="diagnostics-folder" data-i18n="diagnostics.folder">Подробни лог файлове</button><button type="button" class="text-button" id="diagnostics-clear" data-i18n="journal.clear">Изчисти изгледа</button></div>
         <div class="diary-filters" role="radiogroup" data-i18n-aria-label="diagnostics.choose" aria-label="Избери дневник">
-          <label><input type="radio" name="diagnostic-diary" value="archive" data-log-section checked><span data-i18n="nav.archive">Архив</span></label><label><input type="radio" name="diagnostic-diary" value="analysis" data-log-section><span data-i18n="nav.analysis">Анализ</span></label><label><input type="radio" name="diagnostic-diary" value="preparation" data-log-section><span data-i18n="nav.preparation">Подготовка</span></label>
+          <label><input type="radio" name="diagnostic-diary" value="archive" data-log-section checked><span data-i18n="nav.archive">Архив</span></label><label><input type="radio" name="diagnostic-diary" value="analysis" data-log-section><span data-i18n="tools.quality">Качество на кадрите</span></label><label><input type="radio" name="diagnostic-diary" value="preparation" data-log-section><span data-i18n="tools.title">Инструменти</span></label>
         </div>
         <ol id="diagnostics-entries" class="activity-log-list" aria-label="Записи в избрания дневник" data-i18n-aria-label="diagnostics.logEntries"></ol>
         <details class="legacy-debug"><summary data-i18n="diagnostics.legacy">Стар интерфейс · само за диагностика</summary><p class="settings-note" data-i18n="diagnostics.legacyNote">Помощен изглед за откриване на проблеми. Основните функции работят независимо от него.</p><div class="plugin-actions"><button type="button" class="quiet-button" data-debug-section="archive" data-i18n="nav.archive">Архив</button><button type="button" class="quiet-button" data-debug-section="analysis" data-i18n="nav.analysis">Анализ</button><button type="button" class="quiet-button" data-debug-section="preparation" data-i18n="nav.preparation">Подготовка</button></div></details>
@@ -247,7 +253,7 @@
     <section id="activity-task" class="activity-task"><p id="activity-phase"></p><div class="activity-progress-row"><progress id="activity-progress" max="100"></progress><span id="activity-percent"></span></div><div id="activity-overall" hidden><div class="activity-progress-row"><progress id="activity-overall-progress" max="100"></progress><span id="activity-overall-percent"></span></div></div><small id="activity-time" class="muted"></small><p id="activity-detail" class="activity-detail"></p><p id="activity-problem" class="activity-problem" hidden></p></section>
     <section id="activity-completion" hidden><p id="activity-completion-summary"></p><ul id="activity-completion-details"></ul></section>
     <div id="activity-controls" class="activity-controls"><button type="button" id="activity-stop" class="quiet-button" data-i18n="activity.stop">Спри безопасно</button><button type="button" id="activity-abandon" class="quiet-button" data-i18n="activity.abandon" hidden>Прекрати задачата</button><button type="button" id="activity-restart" class="text-button" data-i18n="activity.restart" hidden>Рестартирай приложението</button></div>
-    <section id="activity-diary"><div class="diary-filters" role="radiogroup" data-i18n-aria-label="diagnostics.choose" aria-label="Избери дневник"><label><input type="radio" name="popup-diary" value="archive" data-log-section checked><span data-i18n="nav.archive">Архив</span></label><label><input type="radio" name="popup-diary" value="analysis" data-log-section><span data-i18n="nav.analysis">Анализ</span></label><label><input type="radio" name="popup-diary" value="preparation" data-log-section><span data-i18n="nav.preparation">Подготовка</span></label></div><ol id="activity-log-entries" class="activity-log-list"></ol></section>
+    <section id="activity-diary"><div class="diary-filters" role="radiogroup" data-i18n-aria-label="diagnostics.choose" aria-label="Избери дневник"><label><input type="radio" name="popup-diary" value="archive" data-log-section checked><span data-i18n="nav.archive">Архив</span></label><label><input type="radio" name="popup-diary" value="analysis" data-log-section><span data-i18n="tools.quality">Качество на кадрите</span></label><label><input type="radio" name="popup-diary" value="preparation" data-log-section><span data-i18n="tools.title">Инструменти</span></label></div><ol id="activity-log-entries" class="activity-log-list"></ol></section>
     <footer class="activity-popover-footer"><button type="button" class="text-button" id="activity-open-diagnostics" data-i18n="diagnostics.open">Отвори Диагностика</button><button type="button" class="text-button" id="activity-show-diary" data-i18n="activity.showDiary" hidden>Покажи дневника</button></footer>
   </aside>
   <div id="announcements" class="sr-only" aria-live="polite" aria-atomic="true"></div>

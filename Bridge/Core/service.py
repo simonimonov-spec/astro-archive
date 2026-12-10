@@ -10,7 +10,6 @@ from Backend.Archive.editing import ArchiveEditor
 from Backend.Archive.structure import schema,validate,FIELDS
 from Backend.Archive import formats, templates
 from Backend.Analysis.quality import Quality
-from Backend.Analysis.timeseries import TimeSeries
 from Backend.Imaging.viewer import Viewer
 from Backend.Preparation.workflow import Workflow
 from Backend.Preparation.exchange import Exchange
@@ -27,7 +26,7 @@ from Bridge.Desktop import clipboard
 class Service:
     def __init__(self,store=None,plugin_folder=None,desktop_actions=None):
         self.store=store or Store();self.settings=Settings(self.store);self.events=Events();self.jobs=Jobs(self.events)
-        self.catalog=Catalog(self.store,self.settings,self.events);self.quality=Quality(self.catalog,self.jobs);self.timeseries=TimeSeries(self.quality)
+        self.catalog=Catalog(self.store,self.settings,self.events);self.quality=Quality(self.catalog,self.jobs)
         self.archive_editor=ArchiveEditor(self.catalog)
         self.viewer_state=ViewerState(self.store);self.viewer_epoch=0;self.viewer_loading_epoch=None;self.viewer_guard=threading.RLock()
         self.viewer=Viewer(self.catalog,self.events,self.viewer_state.display);self.workflow=Workflow(self.catalog,self.jobs);self.exchange=Exchange(self)
@@ -45,12 +44,16 @@ class Service:
         self.source_watcher=Watcher(self.catalog,self.events,self.jobs);self.source_plans=Plans()
         from Backend.Plans.plans import Plans as ObservationPlans
         self.plans=ObservationPlans(self.catalog,self.workflow)
+        from Backend.Tools.history import History as ToolHistory
+        self.tool_history=ToolHistory(self.store)
+        from Backend.Tools.programs import Programs as ToolPrograms
+        self.tool_programs=ToolPrograms(self.settings,self.catalog,lambda:self.dialogs.choose('file',title='Избери програма',filetypes=[('Програми','*.exe')]))
         from Backend.Plans.automation import Automation
         service=self
         class Capabilities:
             def has(self,ident):return any(c['id']==ident for c in service.plugins.capabilities())
             def call(self,ident,parameters):return service.plugins.invoke_capability(ident,parameters)
-        self.automation=Automation(self.plans,Capabilities(),self.events,self.source_watcher,editor=lambda:self.archive_editor,open_program=self.open_program)
+        self.automation=Automation(self.plans,Capabilities(),self.events,self.source_watcher,editor=lambda:self.archive_editor,run_program=lambda ident,ids:self.tool_programs.run(ident,ids))
         if desktop_actions:self.automation.start()
         if desktop_actions:self.source_watcher.start()
         self._register_bridge()
@@ -63,14 +66,13 @@ class Service:
             for command in commands
         }
         external={**{name:'archive.read' for name in ('python.archive.query','python.archive.facets','python.archive.info','archive.summary')},
-                  'python.analysis.result':'analysis.read','python.preparation.state':'preparation.read',
+                  'python.analysis.result':'analysis.read',
                   'bridge.capabilities':'capabilities.invoke','bridge.capability.call':'capabilities.invoke'}
         overrides={
             'ui.session.get':lambda p:self.session.snapshot(p),
             'ui.session.publish':lambda p:self.session.publish(p),
             'ui.session.resource':lambda p:self.session.resource(p),
             'ui.session.export':lambda p:self.session.export(p),
-            'ui.session.sources':lambda p:self.session.sources(p),
             'ui.appearance.get':lambda p:self.configuration(),
             'ui.appearance.save':lambda p:save_appearance(self,p),
             'viewer.compare':self.compare_viewer,
@@ -134,6 +136,15 @@ class Service:
             'plans.paste':lambda p:self.plans.paste(p.get('id'),p.get('groupId',''),p.get('archiveId'),p.get('relativePaths')),
             'plans.paste.files':lambda p:self.plan_paste_files(p),
             'plans.export':lambda p:self.plan_export(p),
+            'tools.history.list':lambda p:self.tool_history.list(),
+            'tools.history.save':lambda p:self.tool_history.save(p.get('tool'),p.get('files') or [],p.get('state') or {},p.get('name',''),p.get('saved') is True),
+            'tools.history.open':lambda p:self.tool_history.get(p.get('id')),
+            'tools.history.delete':lambda p:self.tool_history.delete(p.get('id')),
+            'tools.programs.list':lambda p:self.tool_programs.list(),
+            'tools.programs.add':lambda p:self.tool_programs.add(),
+            'tools.programs.update':lambda p:self.tool_programs.update(p.get('id'),p.get('name'),p.get('stacksOnly')),
+            'tools.programs.remove':lambda p:self.tool_programs.remove(p.get('id')),
+            'tools.programs.run':lambda p:self.tool_programs.run(p.get('id'),p.get('ids') or []),
             'dialog.focus':lambda p:self.dialogs.focus(),
             'diagnostics.database':lambda p:self.database_diagnostics.summary(),
             'diagnostics.database.find':lambda p:self.database_diagnostics.find(p.get('name'),p.get('limit',20)),
@@ -165,16 +176,11 @@ class Service:
             'plugin.ui.input':lambda p:self.plugins.input(p['pluginId'],p['contributionId'],p['element'],p.get('values',{}),p.get('row'),p.get('context'),p.get('itemId')),
             'plugin.ui.activate':lambda p:self.plugins.activate(p['pluginId'],p['contributionId'],p.get('context',{})),
             'plugin.ui.state':lambda p:dict(plugins=self.plugins.list()),
-            'python.preparation.program.open':lambda p:self.open_program(p['id']),
         }
-        for name in ('python.analysis.run','python.analysis.coverage','python.analysis.reference','python.analysis.timeseries'):
+        for name in ('python.analysis.run','python.analysis.coverage'):
             overrides[name]=lambda p,name=name:self.session.track(name,p,lambda:self._core_call(name,p))
         for name in ('function.image','image.open','viewer.render','viewer.neighbor','viewer.close'):
             overrides[name]=lambda p,name=name:self.shared_viewer(name,p)
-        for name in ('python.preparation.start','python.preparation.export','python.preparation.finish'):
-            overrides[name]=lambda p,name=name:self.session.preparation_task(name,p,lambda:self._core_call(name,p))
-        for name in ('python.preparation.complete','python.preparation.cancel'):
-            overrides[name]=lambda p,name=name:self.shared_preparation_done(name,p)
         overrides['python.archive.decide']=self.shared_decision
         for name in sorted(set(CORE_COMMANDS)|set(overrides)):
             callback=overrides.get(name) or (lambda p,name=name:self._core_call(name,p))
@@ -185,8 +191,6 @@ class Service:
         finally:self.jobs.leave_call()
     def shared_decision(self,p):
         result=self._core_call('python.archive.decide',p);self.session.decisions(p.get('ids'));return result
-    def shared_preparation_done(self,method,p):
-        result=self._core_call(method,p);self.session.preparation_done(p['id']);return result
     def shared_viewer(self,method,p):
         p=dict(p);snapshot=p.pop('viewState',None)
         with self.viewer_guard:
@@ -843,8 +847,6 @@ class Service:
 
     def _analysis_command(self, method, p):
         if method=='python.analysis.thumbnail':return self.viewer.thumbnail(p['id'])
-        if method=='python.analysis.reference':return self.task('analysis','Изображение за избор на звезди',lambda c,r:self.timeseries.reference(p['resultId'],p['ids'],c,r),'normal')
-        if method=='python.analysis.timeseries':return self.task('analysis','Звезди във времето',lambda c,r:self.timeseries.run(p['referenceId'],p['starIds'],c,r,p.get('radius',5)),'normal')
         if method=='python.analysis.qualityConfig':
             import math
             defaults=dict(threshold=20,weights=dict(fwhm=1,fwhmY=1,roundness=1,stars=1,background=1))
@@ -871,11 +873,7 @@ class Service:
         if method=='python.analysis.coverage':return self.task('analysis','Маска на покритието',lambda c,r:self.quality.coverage(p['resultId'],c,r,p.get('ids')),'normal')
         if method=='python.analysis.coverage.attach':return self.quality.attach_coverage(p['resultId'],p['stackId'])
         if method=='python.analysis.export':return self.export_report(p)
-        if method=='python.analysis.stackingWizard.import':
-            imported = self.quality.import_stackingwizard(p['id'], p['csv'])
-            self.events.emit('analysis.stackingWizard.changed', id=p['id'])
-            return imported
-        if method=='python.analysis.result':return self.quality.display_result(p['id'],bool(p.get('compact')))
+        if method=='python.analysis.result':return self.quality.load(p['id'],bool(p.get('compact')))
         raise ValueError('Неподдържана команда: '+method)
 
     def open_viewer(self, p, comparison=False):
@@ -932,33 +930,6 @@ class Service:
         if method=='viewer.presented':return dict(accepted=True)
         raise ValueError('Неподдържана команда: '+method)
 
-    def _preparation_command(self, method, p):
-        if method in ('python.artifact.create','python.artifact.preview'):
-            report=(self.timeseries.results if p.get('source')=='timeseries' else self.quality.results)[p['resultId']]
-            action=self.workflow.artifacts.preview if method.endswith('preview') else self.workflow.artifacts.report
-            return action(report,p.get('format','csv'),p.get('ids'),p.get('png'))
-        if method=='python.artifact.list':return self.workflow.artifacts.list()
-        if method=='python.preparation.state':return dict(jobs=self.workflow.list(),programs=self.settings.value['programs'])
-        if method=='python.preparation.enqueue':return self.workflow.enqueue(p['ids'],p['options'])
-        if method=='python.preparation.reorder':return self.workflow.reorder(p['id'],p['delta'])
-        if method=='python.preparation.start':return self.task('preparation','Подготовка на работната папка',lambda c,r:self.workflow.start_queued(p['id'],c,r),'important')
-        if method=='python.preparation.export':
-            folder=p.get('folder')
-            if not folder:
-                folder=self.dialogs.choose('folder',title='Избери папка за копията')
-                if not folder:return dict(cancelled=True)
-            owned_copies = {}
-            return self.task('preparation','Изнасяне на копия',
-                             lambda c,r:self.workflow.export(p['ids'],folder,c,r,p.get('format','original'),owned_copies=owned_copies),
-                             'important',on_update_cancel=lambda:self.workflow.cleanup_export(owned_copies))
-        if method=='python.preparation.outputs':return self.workflow.outputs(p['id'])
-        if method=='python.preparation.finish':return self.task('preparation','Прибиране на резултати',lambda c,r:self.workflow.finish(p['id'],p['outputs'],c,r,p.get('confirmed',False)),'important')
-        if method=='python.preparation.complete':return self.workflow.complete(p['id'],p.get('confirmed',False))
-        if method=='python.preparation.cancel':return self.workflow.cancel(p['id'],p.get('clean',False),p.get('confirmed',False))
-        if method=='python.preparation.folder':
-            job=self.workflow.get(p['id']);os.startfile(job['workspace']);return dict(opened=True)
-        raise ValueError('Неподдържана команда: '+method)
-
     def _activity_command(self, method, p):
         if method=='python.task':
             with self.jobs.lock:
@@ -1013,7 +984,7 @@ class Service:
             ids.add(program['id'])
             exe=Path(program.get('executable',''))
             if not exe.is_file() or exe.suffix.lower()!='.exe':raise ValueError('Липсва изпълним .exe файл за '+program.get('name','програмата'))
-            self.workflow.validate_folder(program['workingFolder'],archives=archives,create=False)
+            if program.get('workingFolder'):self.workflow.validate_folder(program['workingFolder'],archives=archives,create=False)
         aliases=p.get('aliases',self.settings.value['aliases'])
         if not isinstance(aliases,dict) or any(not isinstance(k,str) or not isinstance(v,str) for k,v in aliases.items()):raise ValueError('Имената на телескопите трябва да са текстови двойки.')
         workers=max(1,min(os.cpu_count() or 1,int(p.get('workers',self.settings.value['workers']))));memory=max(128,min(65536,int(p.get('memoryMb',self.settings.value['memoryMb']))))

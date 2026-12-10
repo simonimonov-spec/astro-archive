@@ -17,7 +17,7 @@
   let date = new Intl.DateTimeFormat("bg", { dateStyle: "short", timeStyle: "short" });
   let requestNumber = 0;
   let searchTimer;
-  const routes = ["archive", "plans", "analysis", "preparation"]; // Beta 1.3 UI: Plans is second
+  const routes = ["archive", "plans", "tools"]; // Beta 1.3 UI: Plans is second; Tools shows the open tool
   let routeTransition, routeRequest = 0;
 
   function element(tag, className, content) {
@@ -72,8 +72,6 @@
     if (message.type === "event" && message.name === "archive.summary.changed") { window.AstroArchiveMonitoring.reloadSummary(); refreshRows(); return; }
     if (message.type === "event" && message.name === "archive.changed") { call('plugin.archives').then(result=>{state.archives=result.archives;return loadFolder(true);}).catch(problem); return; }
     if (message.type === "event" && message.name === "function.navigate") { showRoute(message.section); return; }
-    if (message.type === "event" && message.name === "preparation.changed") { window.AstroArchiveFunctions.preparationChanged(); window.AstroArchiveExtensions.broadcast("preparation.changed",{}); return; }
-    if (message.type === "event" && message.name === "preparation.automatic") { window.AstroArchiveFunctions.automatic(message.all); showRoute("preparation"); return; }
     if (message.type === "event" && message.name === "action.problem") {
       window.AstroArchiveMonitoring.checkPending(true);
       activity.add([{ section: message.section, time: new Date().toISOString(), category: t("activity.control"), level: "error", message: message.message }]);
@@ -158,6 +156,7 @@
     window.AstroArchiveViewer.languageChanged();
     window.AstroArchiveExtensions.translate();
     window.AstroArchiveCustomization?.languageChanged?.(); // Beta 1.3 UI: rows of Settings → Архиви
+    window.AstroArchiveTools?.translate();
     archiveNavigation?.translate(); drawBreadcrumbs();
     if (!state.entered && state.folder) { loadFolder(); return; }
     if (state.folder) drawFiles(state.folder);
@@ -179,7 +178,7 @@
     try {
       if (window.AstroArchivePreferences.isOpen && !(await window.AstroArchivePreferences.close())) return;
       const result = await call("ui.storage"); state.archives = result.archives; if (result.problem) problem(new Error(result.problem));
-      await loadFolder(true); window.AstroArchiveAnalysis.reset(); window.AstroArchivePreparation.reset();
+      await loadFolder(true); window.AstroArchiveAnalysis.reset();
       if (state.route !== "archive") await window.AstroArchiveFunctions.show(state.route);
     } catch (error) { problem(error); }
   }
@@ -484,13 +483,13 @@ const chip=element('span','archive-filter-chip'),copy=element('span','');chip.ap
   window.AstroArchivePreferences.connect({ call, log, languageChanged, pluginsChanged, desktop: !!webview });
   window.addEventListener('astroarchive-customization',()=>{if(state.folder)drawFiles(state.folder);drawBreadcrumbs();drawRoots(true);});
   window.addEventListener('astroarchive-customization-saved',()=>loadFolder(true));
-  window.addEventListener('astroarchive-locations-saved',event=>{state.archives=event.detail.archives;window.AstroArchiveAnalysis.reset();window.AstroArchivePreparation.reset();if(!state.archives.some(a=>a.id===state.archiveId))showArchiveHome();else loadFolder(true);});
+  window.addEventListener('astroarchive-locations-saved',event=>{state.archives=event.detail.archives;window.AstroArchiveAnalysis.reset();if(!state.archives.some(a=>a.id===state.archiveId))showArchiveHome();else loadFolder(true);});
   window.AstroArchiveArchiveView={
     navigate:navigateFolder,
     current:()=>({archiveId:state.archiveId,path:state.path,entered:state.entered,shared:!!state.archives.find(row=>row.id===state.archiveId)?.sharedSource}),
     filter(filters){if(filters&&!archiveFilter){manualArchive={archiveId:state.archiveId,entered:state.entered,path:state.path,offset:state.offset,search:state.search};state.search='';}archiveFilter=filters;if(filters){state.archiveId=filters.archive;state.entered=true;state.path='';state.offset=0;}else if(manualArchive){Object.assign(state,manualArchive);manualArchive=null;}$("search").value=state.search;window.AstroArchiveSession?.changed('archive');return loadFolder(true);}
   };
-  window.AstroArchiveSession.register('route',{read:()=>({section:state.route}),write:value=>showRoute(value.section)});
+  window.AstroArchiveSession.register('route',{read:()=>({section:state.route}),write:value=>{if(value.section!=='tools'||window.AstroArchiveTools?.current())return showRoute(value.section);}});
   window.AstroArchiveSession.register('archive',{
     visible:()=>state.route==='archive',
     read:()=>({entered:state.entered,archiveId:state.archiveId,path:state.path,offset:state.offset,search:state.search,filters:archiveFilter}),

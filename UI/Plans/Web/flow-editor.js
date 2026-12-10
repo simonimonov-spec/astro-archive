@@ -9,7 +9,7 @@
     bg: {
       g_input: 'Вход', g_process: 'Обработка', g_logic: 'Логика', g_notify: 'Уведомяване', g_output: 'Изход',
       t_import: 'Внасяне', t_use: 'Използвай', t_wait: 'Изчакай края на нощта', t_quality: 'Оценка на качеството', t_ai: 'AI оценка', t_siril: 'Siril стакване',
-      t_program: 'Към програма и чакай', t_if: 'Ако … тогава / иначе', t_confirm: 'Искай потвърждение', t_filter: 'Филтър', t_log: 'Лог на действията',
+      t_tool: 'Инструмент', tool: 'Инструмент', toolProgram: 'Пусни програма', t_if: 'Ако … тогава / иначе', t_confirm: 'Искай потвърждение', t_filter: 'Филтър', t_log: 'Лог на действията',
       t_notify: 'Уведоми ме', t_output: 'Изход',
       blocks: 'Блокове', settings: 'Настройки на блока', pick: 'Избери блок на платното, за да видиш настройките му.', name: 'Име на блока',
       remove: 'Махни блока', yes: 'да', no: 'не', out: '', connectHint: 'Натисни изход (●) на блок и после блока, към който води. Изход и празно място махат стрелката.',
@@ -22,7 +22,7 @@
       fitsOnly: 'Само FITS кадрите', deleteAfter: 'След внасяне изтрий снимките и папката им от телескопа', provider: 'Облак', p_folder: 'Синхронизирана папка (OneDrive, Google Drive, Dropbox)',
       p_onedrive: 'OneDrive (директно)', p_gdrive: 'Google Drive (директно)', p_dropbox: 'Dropbox (директно)', direct: 'Директната връзка идва по-късно; използвай синхронизираната папка.',
       group: 'Група', materials: 'Групата материали', category: 'Вид файлове', any: 'Всички', minutes: 'Минути без нови кадри', threshold: 'Праг (0–100)',
-      drop: 'Отхвърли най-слабите (% от нощта)', autoAccept: 'Приемай стаковете сами (без преглед)', program: 'Програма', noPrograms: 'Няма запазени програми (Настройки → Папки и програми).',
+      drop: 'Отхвърли най-слабите (% от нощта)', autoAccept: 'Приемай стаковете сами (без преглед)', program: 'Програма', noPrograms: 'Няма добавени програми (Инструменти → Пусни програма).',
       condition: 'Условие', c_count: 'Останали поне … файла', c_excluded: 'Отхвърлени най-много … %', value: 'Стойност', question: 'Въпрос',
       field: 'Поле', f_filter: 'Филтър', f_telescope: 'Телескоп', f_object: 'Обект', f_exposureMin: 'Експозиция поне (s)', f_exposureMax: 'Експозиция най-много (s)',
       logHint: 'Записва стъпките на изпълнението в историята.', notices: 'Уведомления', addNotice: '+ Уведомление', when: 'Кога', w_reached: 'Когато се стигне блокът',
@@ -36,7 +36,7 @@
     en: {
       g_input: 'Input', g_process: 'Processing', g_logic: 'Logic', g_notify: 'Notifications', g_output: 'Output',
       t_import: 'Import', t_use: 'Use', t_wait: 'Wait for the night to end', t_quality: 'Quality rating', t_ai: 'AI rating', t_siril: 'Siril stacking',
-      t_program: 'To a program and wait', t_if: 'If … then / else', t_confirm: 'Ask for confirmation', t_filter: 'Filter', t_log: 'Log of actions',
+      t_tool: 'Tool', tool: 'Tool', toolProgram: 'Run a program', t_if: 'If … then / else', t_confirm: 'Ask for confirmation', t_filter: 'Filter', t_log: 'Log of actions',
       t_notify: 'Notify me', t_output: 'Output',
       blocks: 'Blocks', settings: 'Block settings', pick: 'Choose a block on the canvas to see its settings.', name: 'Block name',
       remove: 'Remove block', yes: 'yes', no: 'no', out: '', connectHint: 'Press an output (●) of a block, then the block it leads to. An output and empty space remove the arrow.',
@@ -49,7 +49,7 @@
       fitsOnly: 'FITS frames only', deleteAfter: 'After import delete the pictures and their folder on the telescope', provider: 'Cloud', p_folder: 'Synced folder (OneDrive, Google Drive, Dropbox)',
       p_onedrive: 'OneDrive (direct)', p_gdrive: 'Google Drive (direct)', p_dropbox: 'Dropbox (direct)', direct: 'The direct connection comes later; use the synced folder.',
       group: 'Group', materials: 'The materials group', category: 'Kind of files', any: 'All', minutes: 'Minutes without new frames', threshold: 'Threshold (0–100)',
-      drop: 'Reject the weakest (% of the night)', autoAccept: 'Accept stacks automatically (no review)', program: 'Program', noPrograms: 'No saved programs (Settings → Folders and programs).',
+      drop: 'Reject the weakest (% of the night)', autoAccept: 'Accept stacks automatically (no review)', program: 'Program', noPrograms: 'No programs added (Tools → Run a program).',
       condition: 'Condition', c_count: 'At least … files left', c_excluded: 'At most … % rejected', value: 'Value', question: 'Question',
       field: 'Field', f_filter: 'Filter', f_telescope: 'Telescope', f_object: 'Object', f_exposureMin: 'Exposure at least (s)', f_exposureMax: 'Exposure at most (s)',
       logHint: 'Writes the steps of the run to the history.', notices: 'Notices', addNotice: '+ Notice', when: 'When', w_reached: 'When the block is reached',
@@ -62,12 +62,12 @@
     }
   };
   const L = key => { const table = String(i18n.locale || 'en').toLowerCase().startsWith('bg') ? TEXT.bg : TEXT.en; return table[key] ?? TEXT.en[key] ?? key; };
-  const GROUPS = { input: ['import', 'use'], process: ['wait', 'quality', 'ai', 'siril', 'program'], logic: ['if', 'confirm', 'filter', 'log'], notify: ['notify'], output: ['output'] };
+  const GROUPS = { input: ['import', 'use'], process: ['wait', 'quality', 'ai', 'siril', 'tool'], logic: ['if', 'confirm', 'filter', 'log'], notify: ['notify'], output: ['output'] };
   const GROUP_OF = Object.fromEntries(Object.entries(GROUPS).flatMap(([g, list]) => list.map(t => [t, g])));
   const PORTS = { if: ['yes', 'no'], confirm: ['yes', 'no'] };
   const DEFAULTS = {
     import: { source: 'folder', folder: '', watchKind: 'folder', ask: false, telescope: { brand: '', model: '', device: '', fitsOnly: true, deleteAfter: false }, cloud: { provider: 'folder', folder: '' } },
-    use: { group: '', category: 'frame' }, wait: { quietMinutes: 45 }, quality: { threshold: 50 }, ai: { dropPercent: 10 }, siril: { autoAccept: false }, program: { program: '' },
+    use: { group: '', category: 'frame' }, wait: { quietMinutes: 45 }, quality: { threshold: 50 }, ai: { dropPercent: 10 }, siril: { autoAccept: false }, tool: { tool: 'program', program: '' },
     if: { kind: 'count', value: 20 }, confirm: { text: '' }, filter: { field: 'filter', value: '' }, log: {}, notify: { items: [] },
     output: { target: 'archive', folder: '', provider: 'folder', to: '', subject: '', body: '' }
   };
@@ -171,6 +171,7 @@
     if (type === 'siril' && !steps.siril) return L('noSiril');
     return '';
   }
+  const pluginOnly = type => (type === 'ai' || type === 'siril') && Boolean(unavailable(type));
   const hasInput = () => view.flow.blocks.some(b => GROUP_OF[b.type] === 'input');
 
   function draw() { drawPalette(); drawCanvas(); drawSettings(); }
@@ -180,6 +181,7 @@
     for (const [group, types] of Object.entries(GROUPS)) {
       list.append(node('small', L('g_' + group), 'flow-palette-group'));
       for (const type of types) {
+        if (pluginOnly(type)) continue;  // Beta 1.3 UI: plugin blocks appear only with their plugin
         const item = node('button', L('t_' + type), 'flow-palette-item'); item.type = 'button'; item.dataset.group = group;
         const missing = unavailable(type), blocked = group === 'input' && hasInput();
         if (missing || blocked) { item.classList.add('is-unavailable'); item.title = blocked ? L('oneInput') : missing; }
@@ -293,8 +295,9 @@
       case 'quality': { const el = input(s.threshold, v => set('threshold', v), 'number'); el.disabled = off; add(field(L('threshold'), el)); break; }
       case 'ai': { const el = input(s.dropPercent, v => set('dropPercent', v), 'number'); el.disabled = off; add(field(L('drop'), el)); break; }
       case 'siril': add(check(L('autoAccept'), s.autoAccept, v => set('autoAccept', v), off)); break;
-      case 'program': {
+      case 'tool': {
         const programs = view.data.steps?.programs || [];
+        add(field(L('tool'), select(s.tool, [['program', L('toolProgram')]], v => set('tool', v))));
         if (!programs.length) add(node('p', L('noPrograms'), 'function-note plans-warning'));
         add(field(L('program'), select(s.program, [['', '—'], ...programs.map(p => [p.id, p.name])], v => set('program', v))));
         break;

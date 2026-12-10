@@ -13,7 +13,7 @@
     labels.set(element,render);
     return element;
   }
-  const active={analysis:null,preparation:null},mounts=new Map(),values=new Map(),publishedDefaults=new Map(),clientValues=new Map();
+  const mounts=new Map(),values=new Map(),publishedDefaults=new Map(),clientValues=new Map();
   let plugins=[],api,loaded=false,viewerContext=null,viewerHost=null;
   const key=(p,c)=>p.id+':'+c.id;
   const approved=slot=>plugins.filter(p=>p.enabled&&p.available&&p.uiAllowed).flatMap(p=>(p.contributions||[]).filter(c=>c.slot===slot&&(!c.clients||c.clients.includes(window.AstroArchiveRemote?'remote':'desktop'))).map(c=>({p,c}))).sort((a,b)=>(a.c.order||0)-(b.c.order||0));
@@ -26,13 +26,7 @@
   let appTheme=null;
   function layout(){
     if(!$('header-extensions')&&document.querySelector('.header-disk-copy')){const host=node('div');host.id='header-extensions';host.hidden=true;document.querySelector('.header-disk-copy').append(host);}
-    for(const slot of ['analysis','preparation']){
-      const base=$(slot+'-content');
-      if(!$(slot+'-extension-tabs')){const menu=node('nav',null,'function-segmented extension-tabs');menu.id=slot+'-extension-tabs';menu.hidden=true;base.before(menu);}
-      if(!$(slot+'-extensions')){const host=node('div');host.id=slot+'-extensions';host.hidden=true;base.after(host);}
-    }
     if(!$('archive-extensions')){const host=node('div');host.id='archive-extensions';$('page-archive').append(host);}
-    if(!$('preparation-activity')){const host=node('section',null,'preparation-activity');host.id='preparation-activity';const core=$('w-history-area');if(core)host.append(core);const plugins=node('div');plugins.id='preparation-plugin-activity';host.append(plugins);$('page-preparation').append(host);}
     if(!$('extension-permission-notice')){
       const notice=node('div',null,'extension-notice');notice.id='extension-permission-notice';notice.hidden=true;notice.append(node('span'));
       const button=localized('button','plugins.reviewPermissions','quiet-button');button.onclick=()=>window.AstroArchivePreferences.open('plugins');notice.append(button);$('main').prepend(notice);
@@ -41,8 +35,7 @@
   function fields(p,c){const id=key(p,c);if(!values.has(id))values.set(id,new Map());return values.get(id);}
   function readValues(p,c){return Object.fromEntries(fields(p,c));}
   const actionQueues=new Map(),saveTimers=new Map(),returnTasks=new Set();
-  async function returnToPicker(){await window.AstroArchivePreparation?.newSelection?.();select('preparation',null,false);}
-  async function leavePreparation(p,c){for(const[id,pending]of [...saveTimers])if(id.startsWith(key(p,c)+':')){clearTimeout(pending.timer);pending.flush();}await actionQueues.get(p.id);await returnToPicker();}
+  async function returnToPicker(){await window.AstroArchiveTools?.back();}
   function finishNavigation(tasks){for(const task of tasks||[])if(returnTasks.has(task.id)&&task.state!=='running'){returnTasks.delete(task.id);if(task.state==='completed')returnToPicker().catch(error=>U.error('preparation',error));}}
   async function runActions(p,c,response,sourceSelection){
     const actions=Array.isArray(response?.uiActions)?response.uiActions.slice(0,16):[];
@@ -50,13 +43,13 @@
       if(!item||typeof item!=='object')continue;
       if(item.type==='message'&&typeof item.text==='string')window.dispatchEvent(new CustomEvent('astroarchive-plugin-message',{detail:{plugin:p.id,message:item.text}}));
       else if(item.type==='copy'&&typeof item.text==='string')await navigator.clipboard.writeText(item.text);
-      else if(item.type==='navigate'&&['archive','plans','analysis','preparation'].includes(item.route))window.AstroArchivePython.navigate(item.route);
+      else if(item.type==='navigate'&&['archive','plans'].includes(item.route))window.AstroArchivePython.navigate(item.route);
       else if(item.type==='open-archive'&&typeof item.archiveId==='string'){window.AstroArchiveArchiveView.navigate(item.archiveId,typeof item.relativePath==='string'?item.relativePath:'');window.AstroArchivePython.navigate('archive');}
       else if(item.type==='open-settings'&&!window.AstroArchiveRemote)window.AstroArchivePreferences.open(item.tab);
       else if(item.type==='open-contribution'){
-        const target=['analysis','preparation'].map(slot=>({slot,item:approved(slot).find(x=>x.p.id===p.id&&x.c.id===item.contributionId)})).find(x=>x.item);
+        const target=toolSlots.flatMap(slot=>approved(slot)).find(x=>x.p.id===p.id&&x.c.id===item.contributionId);
         if(!target)throw Error('Непознато поле на добавката: '+item.contributionId);
-        select(target.slot,key(target.item.p,target.item.c));window.AstroArchivePython.navigate(target.slot);
+        await window.AstroArchiveTools.openById(toolId(target.p,target.c));
       }else if(item.type==='refresh'&&item.target==='archive'){const current=window.AstroArchiveArchiveView.current();window.AstroArchiveArchiveView.navigate(current.archiveId,current.path);}
       else if(item.type==='refresh'&&item.target==='plugins'){const state=await U.call('plugin.ui.state');window.AstroArchiveExtensions.update(state.plugins);}
       else if(item.type==='choose-archive-source'&&!window.AstroArchiveRemote){
@@ -79,7 +72,7 @@
     const perform=async()=>{try{
       const response=await U.call('plugin.ui.input',parameters);
       if(response?.returnToPreparation===true&&c.slot==='preparation'&&typeof response.taskId==='string'){returnTasks.add(response.taskId);U.call('activity.state').then(state=>finishNavigation(state.tasks)).catch(()=>{});}
-      if(response?.openContribution){const target=approved('preparation').find(x=>x.p.id===p.id&&x.c.id===response.openContribution);if(!target)throw Error('Непознато поле за връщане.');select('preparation',key(target.p,target.c),false);window.AstroArchivePython.navigate('preparation');}
+      if(response?.openContribution){const target=approved('preparation').find(x=>x.p.id===p.id&&x.c.id===response.openContribution);if(!target)throw Error('Непознато поле за връщане.');await window.AstroArchiveTools.openById(toolId(target.p,target.c));}
       if(response?.archiveSettings)window.AstroArchiveCustomization?.archiveUpdated(response.archiveSettings);
       if(response?.copyText)await navigator.clipboard.writeText(response.copyText);
       if(response?.navigation){window.AstroArchiveArchiveView.navigate(response.navigation.archiveId,response.navigation.relativePath);window.AstroArchivePython.navigate('archive');}
@@ -100,7 +93,7 @@
     }};
     const next=(actionQueues.get(p.id)||Promise.resolve()).then(perform);actionQueues.set(p.id,next.catch(()=>{}));return next;
   }
-  function selection(slot){if(slot==='viewer-tools')return viewerContext||{};return (slot.startsWith('preparation')?window.AstroArchivePreparation:window.AstroArchiveAnalysis)?.selection?.(slot)||{};}
+  function selection(slot){if(slot==='viewer-tools')return viewerContext||{};if(slot==='analysis-tools')return window.AstroArchiveAnalysis?.selection?.(slot)||{};return window.AstroArchiveTools?.context?.()||{};}
   function chart(plugin,element,host){
     const wrap=node('section',null,'extension-chart'),heading=node('strong',pluginText(plugin,element.label)||t('plugins.chart'));
     const canvas=node('canvas');canvas.setAttribute('role','img');canvas.setAttribute('aria-label',pluginText(plugin,element.label)||t('plugins.chartAlt'));
@@ -224,7 +217,6 @@
     // core look is unchanged while a plugin loads or has nothing to show.
     if(anchored){container.hidden=!c.elements?.length;const target=hostTargets.get(container);if(target)syncReplace(target);}
     else if(!c.elements?.length)grid.append(node('p',t('plugins.noDocument'),'settings-note'));
-    if(container.parentElement?.id==='w-plugin-options')window.AstroArchivePreparation?.pluginStage?.(stageOf(c));
   }
   function syncReplace(target){target.classList.toggle('plugin-replacing',(anchorHosts.get(target)||[]).some(host=>host.isConnected&&host.dataset.anchorMode==='replace'&&!host.hidden));}
   function clearAnchor(target){for(const host of anchorHosts.get(target)||[])host.remove();anchorHosts.delete(target);target.classList.remove('plugin-replacing');}
@@ -263,42 +255,27 @@
       for(const holder of holders){for(const property of [...holder.style])if(property.startsWith('--'))holder.style.removeProperty(property);for(const[n,v]of values)holder.style.setProperty(n,v);}
     }
   }
-  // Beta 1.3 UI: Preparation plugins show their settings in the right column of step 2, next to the other ways of working.
-  const inlineHost=slot=>slot==='preparation'?$('w-plugin-options'):null;
-  // A document that starts with a group "settings" is set up next to the other ways of working (step 2); any other document is the run itself (step 3).
-  const stageOf=c=>{const first=(c.elements||[])[0];return !first||first.type==='group'&&first.id==='settings'?'settings':'run';};
-  function selectInline(slot,id,notify){
-    const host=inlineHost(slot);active[slot]=id;$(slot+'-content').hidden=false;$(slot+'-extensions').hidden=true;$(slot+'-extensions').replaceChildren();host.replaceChildren();
-    for(const card of $('w-plugin-actions')?.querySelectorAll('[data-extension-key]')||[])card.setAttribute('aria-pressed',String(card.dataset.extensionKey===id));
-    const current=approved(slot).find(x=>key(x.p,x.c)===id);
-    if(current){const content=node('section',null,'declarative-plugin');host.append(content);mount(content,current.p,current.c);if(notify&&current.c.activate)U.call('plugin.ui.activate',{pluginId:current.p.id,contributionId:current.c.id,context:selection(slot)}).catch(error=>U.error(slot,error));}
-    window.AstroArchivePreparation?.plugin?.(current?id:null);if(current)window.AstroArchivePreparation?.pluginStage?.(stageOf(current.c));
-    if(notify)window.AstroArchiveSession?.changed('extensions');
+  // Beta 1.3 UI: plugin views of the old Analysis and Preparation slots are tools in the Tools panel.
+  const toolSlots=['analysis','preparation'],toolId=(p,c)=>'plugin:'+key(p,c);let toolIds=new Set();
+  function flush(p,c){for(const[id,pending]of [...saveTimers])if(id.startsWith(key(p,c)+':')){clearTimeout(pending.timer);pending.flush();}}
+  function registerTools(){
+    const tools=window.AstroArchiveTools;if(!tools)return;const next=new Set();
+    for(const slot of toolSlots)for(const{p,c}of approved(slot)){
+      const id=toolId(p,c);next.add(id);
+      tools.register({id,plugin:true,needsFiles:false,logo:p.logoDataUrl,name:pluginText(p,c.title),accepts:()=>'',leave:()=>flush(p,c),
+        open(host){
+          let box=$('tool-plugin');if(!box){box=node('div',null,'tool-plugin');box.id='tool-plugin';host.append(box);}
+          box.hidden=false;const content=node('section',null,'declarative-plugin');box.replaceChildren(content);mount(content,p,c);
+          for(const x of approved('preparation-activity').filter(x=>x.p.id===p.id&&x.c.elements?.length)){const section=node('section',null,'panel declarative-plugin');box.append(section);mount(section,x.p,x.c);}
+          if(c.activate)U.call('plugin.ui.activate',{pluginId:p.id,contributionId:c.id,context:selection(slot)}).catch(error=>U.error('tools',error));
+        }});
+    }
+    for(const id of toolIds)if(!next.has(id))tools.unregister(id);toolIds=next;
   }
-  // Leave an inline plugin without resetting the chosen data (pending field saves are sent first).
-  async function deselect(slot){const current=approved(slot).find(x=>key(x.p,x.c)===active[slot]);if(current){for(const[id,pending]of [...saveTimers])if(id.startsWith(key(current.p,current.c)+':')){clearTimeout(pending.timer);pending.flush();}await actionQueues.get(current.p.id);}select(slot,null);}
-  function select(slot,id,notify=true){
-    if(inlineHost(slot))return selectInline(slot,id,notify);
-    active[slot]=id;$(slot+'-content').hidden=!!id;const host=$(slot+'-extensions');host.hidden=!id;host.replaceChildren();
-    for(const button of $(slot+'-extension-tabs').querySelectorAll('button'))button.setAttribute('aria-pressed',String((button.dataset.extensionKey||null)===id));
-    const current=approved(slot).find(x=>key(x.p,x.c)===id);if(current){if(slot==='preparation'){const back=localized('button','plugins.backToPicker','flow-back');back.onclick=()=>leavePreparation(current.p,current.c).catch(error=>U.error(slot,error));host.append(back);}const content=node('section',null,'declarative-plugin');host.append(content);mount(content,current.p,current.c);if(notify&&current.c.activate)U.call('plugin.ui.activate',{pluginId:current.p.id,contributionId:current.c.id,context:selection(slot)}).catch(error=>U.error(slot,error));}
-    if(!id)window.AstroArchiveFunctions.show(slot).then(()=>window.AstroArchiveSession?.activate(slot)).catch(error=>U.error(slot,error));
-    if(notify)window.AstroArchiveSession?.changed('extensions');
-  }
-  function renderActivities(){const activity=$('preparation-plugin-activity');activity.replaceChildren();for(const{p,c}of approved('preparation-activity')){if(!c.elements?.length)continue;const section=node('section',null,'panel declarative-plugin');activity.append(section);mount(section,p,c);}}
   function render(){
     layout();
     renderHeader();
-    for(const slot of ['analysis','preparation']){
-      const menu=$(slot+'-extension-tabs'),entries=approved(slot);menu.replaceChildren();menu.hidden=slot==='preparation'||!entries.length;
-      const base=localized('button',slot==='analysis'?'plugins.coreAnalysis':'plugins.corePreparation');base.onclick=()=>select(slot,null);menu.append(base);
-      for(const {p,c}of entries){const button=pluginLabel('button',()=>pluginText(p,c.title));button.dataset.extensionKey=key(p,c);button.onclick=()=>select(slot,key(p,c));menu.append(button);}
-      const actionHost=$(slot==='analysis'?'q-plugin-actions':'w-plugin-actions');
-      if(actionHost){actionHost.replaceChildren();actionHost.hidden=!entries.length;for(const{p,c}of entries){const button=node('button',null,'flow-card');button.dataset.extensionKey=key(p,c);button.setAttribute('aria-pressed',String(active[slot]===key(p,c)));button.append(localized('span','plugins.badge','extension-plugin-badge'));if(p.logoDataUrl){const img=node('img');img.src=p.logoDataUrl;img.alt='';img.className='extension-card-logo';button.append(img);}button.append(pluginLabel('strong',()=>pluginText(p,c.title)),pluginLabel('small',()=>pluginText(p,p.name)+' · '+(pluginText(p,c.description)||t('plugins.single'))));button.onclick=()=>select(slot,key(p,c));actionHost.append(button);}}
-      const selected=entries.some(x=>key(x.p,x.c)===active[slot])?active[slot]:null;
-      if(selected)select(slot,selected,false);else if(inlineHost(slot)&&active[slot])select(slot,null,false);else{$(slot+'-content').hidden=false;$(slot+'-extensions').hidden=true;active[slot]=null;base.setAttribute('aria-pressed','true');}
-    }
-    renderActivities();
+    registerTools();
     const archive=$('archive-extensions');archive.replaceChildren();
     for(const{p,c}of approved('archive')){const section=node('section',null,'panel declarative-plugin');archive.append(section);mount(section,p,c);}
     const analysisTools=$('q-plugin-tools');if(analysisTools){analysisTools.replaceChildren();for(const{p,c}of approved('analysis-tools')){const section=node('section',null,'analysis-plugin-tool');analysisTools.append(section);mount(section,p,c);}analysisTools.hidden=!analysisTools.children.length;}
@@ -342,7 +319,6 @@
     viewerHost.hidden=!viewerHost.children.length;
   }
   function renderHeader(){const host=$('header-extensions');if(!host)return;host.replaceChildren();for(const{p,c}of approved('header')){const section=node('section');section.dataset.plugin=p.id;section.dataset.contribution=c.id;controls(p,c,c.elements||[],section);host.append(section);}host.hidden=!host.children.length;}
-  window.AstroArchiveSession.register('extensions',{read:()=>({...active}),write:async value=>{for(const slot of ['analysis','preparation']){const id=value[slot]||null;if(active[slot]===id)continue;if(id&&!approved(slot).some(x=>key(x.p,x.c)===id))continue;select(slot,id,false);}}});
   window.AstroArchiveExtensions={
     viewerReady(dialog,data){const changed=viewerContext?.viewerId!==data.id;viewerContext={ids:data.sourceId?[data.sourceId]:[],stage:'viewer',viewerId:data.id};viewerHost=dialog.querySelector('#v-plugin-tools');if(changed){renderViewer(true);renderAnchors(dialog,true);applyThemes();}},
     viewerClosed(){viewerContext=null;if(viewerHost)viewerHost.replaceChildren();viewerHost=null;},
@@ -364,7 +340,7 @@
       for(const[id,value]of Object.entries(updates)){const element=item.c.elements?.find(e=>e.id===id&&['metric','text'].includes(e.type));if(!element||!value||Object.keys(value).some(k=>!['value','tone','unit'].includes(k))||typeof value.value!=='string'||value.value.length>4000||value.tone&&!['normal','success','warning','error','primary'].includes(value.tone)||value.unit!=null&&(typeof value.unit!=='string'||value.unit.length>100))throw Error('Непозволени локални UI данни.');mapped.set(id,{...value});}
       clientValues.set(key(item.p,item.c),mapped);renderHeader();return true;
     },
-    select,deselect,isActive:slot=>!!active[slot],
+    isActive:()=>false,
     // Core code may register a dynamic anchor; plugins add/replace only while approved.
     anchor(element,name,context={}){if(!(element instanceof Element)||typeof name!=='string'||!/^[a-z]+\.[a-z-]+$/.test(name))return;element.dataset.pluginAnchor=name;anchorContexts.set(element,{...context});if(loaded){renderAnchor(element,true);applyThemes();}},
     hasCapability:id=>plugins.some(p=>p.enabled&&p.available&&(p.capabilities||[]).some(c=>c.id===id)),
@@ -390,8 +366,8 @@
       if(c){
         c.elements=data.elements;
         if(c.slot==='header')renderHeader();
-        if(c.slot==='preparation-activity')renderActivities();
-        else for(const holder of mounts.get(key(plugin,c))||[]){
+        if(c.slot==='preparation-activity'){const box=$('tool-plugin');if(box&&!box.hidden)for(const holder of mounts.get(key(plugin,c))||[])if(holder.isConnected)renderDocument(holder,plugin,c);}
+        if(c.slot!=='preparation-activity')for(const holder of mounts.get(key(plugin,c))||[]){
           if(!holder.isConnected)continue;
           renderDocument(holder,plugin,c);
         }

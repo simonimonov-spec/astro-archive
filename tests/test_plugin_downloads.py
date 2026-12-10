@@ -38,8 +38,6 @@ class DownloadTests(unittest.TestCase):
         store=Store(self.root/'data');events=Events();settings=Settings(store)
         m=PluginManager.__new__(PluginManager)
         m.service=types.SimpleNamespace(store=store,settings=settings,events=events,host_services=types.SimpleNamespace(owners=set()),jobs=types.SimpleNamespace(cancel=lambda _:None))
-        m.service.workflow = Mock()
-        m.service.workflow.open_sessions.return_value = []
         m.settings=settings;m.events=events;m.folder=self.root/'Plugins';m.gateway=PluginGateway(settings)
         m.records={};m.live={};m.problems=[];m.lock=threading.RLock();self.manager=m
         self.downloads=Downloads(m)
@@ -216,9 +214,7 @@ class DownloadTests(unittest.TestCase):
             self.assertTrue(stopped.is_set())
             self.assertFalse(working_copy.exists())
             self.assertTrue(baseline.exists())
-            service.workflow.cancel.assert_called_once_with('open', clean=True, confirmed=True)
 
-        service.workflow.open_sessions.return_value = ['open']
         service.jobs.submit('preparation', 'Test', work, on_update_cancel=clean)
         self.assertTrue(started.wait(5))
         params = dict(id='sample', commit=self.entry['commit'])
@@ -242,8 +238,8 @@ class DownloadTests(unittest.TestCase):
         service.downloads = self.downloads
         service.jobs = Jobs(self.manager.events)
         self.addCleanup(service.jobs.pool.shutdown)
-        service.workflow.open_sessions.return_value = ['open']
-        service.workflow.cancel.side_effect = OSError('Workspace is locked')
+        cleanup = patch.object(service.jobs, 'cancel_for_update', side_effect=OSError('Workspace is locked'))
+        cleanup_mock = cleanup.start(); self.addCleanup(cleanup.stop)
         params = dict(id='sample', commit=self.entry['commit'], cancelWork=True)
         main = self.manager.folder/'sample'/'main.py'
         original = main.read_bytes()
@@ -252,7 +248,7 @@ class DownloadTests(unittest.TestCase):
             with self.assertRaises(LocalizedError) as changed:
                 restart_for_plugin_update(service, params)
             self.assertEqual(changed.exception.key, 'plugins.installedChanged')
-            service.workflow.cancel.assert_not_called()
+            cleanup_mock.assert_not_called()
             main.write_bytes(original)
             with self.assertRaises(LocalizedError) as locked:
                 restart_for_plugin_update(service, params)

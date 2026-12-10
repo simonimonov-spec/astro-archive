@@ -5,7 +5,7 @@ folder or smart telescope, the "Внасяне" block) or are taken from a group
 project ("Използвай"). A run then follows the arrows block by block:
 
 * wait for the end of the night, AI rating (plugin ``inspector.quality.v1``) and
-  Siril stacking (plugin ``processing.siril.auto.v1``), sending to a program;
+  Siril stacking (plugin ``processing.siril.auto.v1``), a tool ("Run a program");
 * "if", "confirm", "filter" and "log" decide and record;
 * "notify" shows a notice and "output" files the results.
 
@@ -60,9 +60,9 @@ def worst(scores, nights, percent):
 
 
 class Automation:
-    def __init__(self, plans, capabilities, events, watcher=None, clock=time.time, editor=None, open_program=None):
+    def __init__(self, plans, capabilities, events, watcher=None, clock=time.time, editor=None, run_program=None):
         self.plans, self.capabilities, self.events, self.watcher, self.clock = plans, capabilities, events, watcher, clock
-        self.editor, self.open_program = editor, open_program  # callables, so the service can create them later
+        self.editor, self.run_program = editor, run_program  # callables, so the service can create them later
         self.catalog = plans.catalog
         self.store = plans.store
         self.lock = threading.RLock()
@@ -450,19 +450,16 @@ class Automation:
     def _results(self, state):
         return state['run']['stacks'] or self._kept(state)
 
-    def _do_program(self, plan, document, state, block):
+    def _do_tool(self, plan, document, state, block):
+        """Run a program with the results; the run waits until the user presses "Continue"."""
         programs = self.catalog.settings.value.get('programs', [])
         program = next((p for p in programs if p['id'] == block['settings']['program']), None)
         if not program:
-            raise RuntimeError('Избери програма в блока „Към програма“.')
-        folder = self.plans.program_folder(plan, program)
-        self.plans.export(plan, folder, threading.Event(), lambda *a: None, [dict(source='files', id=i) for i in self._results(state)])
-        if self.open_program:
-            try:
-                self.open_program(program['id'])
-            except Exception:
-                pass
-        state.update(status='program', message=f'Изпратено към {program["name"]}. Натисни „Продължи“, когато програмата е готова.')
+            raise RuntimeError('Избери програма в блока „Инструмент“.')
+        if not self.run_program:
+            raise RuntimeError('Пускането на програми не е достъпно.')
+        self.run_program(program['id'], self._results(state))
+        state.update(status='program', message=f'Пусната е {program["name"]}. Натисни „Продължи“, когато програмата е готова.')
         self.events.emit('plans.notify', id=plan, text=state['message'], kind='question')
         return None
 

@@ -108,16 +108,8 @@
     await P.task('archive.tag.set',{archiveId,relativePaths:targets.map(item=>item.relativePath||''),tag:value});
   }
 
-  async function prepare(archiveId,entry) {
-    const result=await P.call('python.archive.query',{filters:{archive:archiveId,relative:entry.relativePath||''}});
-    const ids=result.rows.map(row=>row.id);
-    if(!ids.length)throw new Error(t('archive.context.noImages'));
-    await window.AstroArchivePreparation.receive(ids,archiveId);
-    if(!window.AstroArchivePreparation.selection().ids.length){
-      throw new Error(t('archive.context.cannotPrepare'));
-    }
-    P.navigate('preparation');
-  }
+  // Beta 1.3 UI: the selected rows go to the Tools panel.
+  async function prepare() { window.AstroArchiveTools.show(); }
 
   async function information(archiveId,entry,shared,source) {
     const data=directory(entry)||image(entry)?await P.call('archive.metadata.describe',scope(archiveId,entry)):null;
@@ -209,7 +201,7 @@
         ()=>folder?window.AstroArchiveArchiveSchema.renameBatch(archiveId,entry):renameFile(archiveId,entry),'rename',writable&&!several),
       command(t('archive.context.tag'),()=>tag(archiveId,entry,archive,targets),'tag',writable),
       command(t('archive.newFolder'),()=>S().newFolder(),'newFolder',writable&&folder&&api().current().entered),
-      command(t('nav.preparation'),()=>prepare(archiveId,entry),'prepare',enabled),
+      command(t('tools.title'),()=>prepare(),'tools',enabled),
       command(t('archive.context.info'),()=>information(archiveId,entry,shared,source),'info',valid),
       actions
     );

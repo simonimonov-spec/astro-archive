@@ -25,7 +25,16 @@
   info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.2"/>',
   reset:'<path d="M5 8a8 8 0 1 1-1 8M5 8H1m4 0V4"/><path d="M9 12h6m-3-3v6" opacity=".55"/>',
   header:'<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Zm0 0v6h6M8 12h8m-8 4h5"/>',
-  download:'<path d="M12 3v12m-4-4 4 4 4-4M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>'
+  download:'<path d="M12 3v12m-4-4 4 4 4-4M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>',
+  // Beta 1.3 UI: Tools panel
+  tools:'<path d="M14.5 6.5a4 4 0 0 0 5 5l-9 9a2.1 2.1 0 0 1-3-3l9-9a4 4 0 0 1-2-2Z"/><path d="m4 4 5 5M3 7l4-4" opacity=".55"/>',
+  quality:'<path d="M4 4v16h16"/><circle cx="8" cy="14" r="1"/><circle cx="12" cy="10" r="1"/><circle cx="16" cy="12" r="1"/><circle cx="19" cy="7" r="1"/>',
+  coverage:'<rect x="3" y="4" width="18" height="16" rx="2"/><rect x="7" y="8" width="8" height="6" opacity=".55"/><rect x="10" y="10" width="7" height="6" opacity=".35"/>',
+  viewer:'<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M8.5 8.5h.01"/>',
+  compare:'<rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="1.5"/><rect x="3" y="13" width="8" height="7" rx="1.5"/><rect x="13" y="13" width="8" height="7" rx="1.5" opacity=".55"/>',
+  gif:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 10H6.5v4H8v-1.5M11 10v4m3 0v-4h2.5M14 12h2"/>',
+  solver:'<circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c3 3 3 13 0 16M12 4c-3 3-3 13 0 16" opacity=".55"/><circle cx="17" cy="7" r="1"/>',
+  program:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8h18M7 12l3 2-3 2m5 0h4"/>'
  };
  function markup(name){return '<svg class="app-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">'+(paths[name]||paths.header)+'</svg>';}
  function mount(element,name,label){element.innerHTML=markup(name);element.classList.add('app-icon-button');element.dataset.appIcon=name;if(label){element.title=label;element.setAttribute('aria-label',label);}return element;}

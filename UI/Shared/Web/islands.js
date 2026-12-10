@@ -8,9 +8,9 @@
   const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
   function clean(value){
     const result={version:1,sections:{}};
-    for(const key of ['archive','analysis','preparation']){
+    for(const key of ['archive','analysis']){
       const input=value?.sections?.[key];if(!input||!Array.isArray(input.order)||!input.panels)continue;
-      if(key==='analysis'&&!input.order.includes('analysis-tools')||key==='preparation'&&!input.order.includes('preparation-status'))continue;
+      if(key==='analysis'&&!input.order.includes('analysis-tools'))continue;
       const order=[...new Set(input.order.filter(id=>typeof id==='string'&&/^[a-z0-9_-]{1,64}$/.test(id)))].slice(0,32),panels=Object.create(null);
       for(const id of order){const p=input.panels[id]||{};panels[id]={span:clamp(Math.round(Number(p.span)||24),3,24)};if(Number.isFinite(p.height))panels[id].height=clamp(Math.round(p.height),140,2400);}
       if(order.length)result.sections[key]={order,panels};
@@ -97,7 +97,7 @@
   }
   function editing(s,value){s.editing=value;toggleLabel(s);s.tools.hidden=!value&&s.status.dataset.error!=='true';render(s);}
   function register(key,root,definitions){
-    const page=$('page-'+key),heading=page.querySelector('.page-heading'),button=node('button',null,'quiet-button islands-toggle'),tools=node('div',null,'islands-help'),statusNode=node('span'),retry=node('button',tr('Опитай пак','Retry'),'text-button');
+    const page=$(key==='analysis'?'page-tools':'page-'+key),heading=page.querySelector('.page-heading,.tool-bar-actions'),button=node('button',null,'quiet-button islands-toggle'),tools=node('div',null,'islands-help'),statusNode=node('span'),retry=node('button',tr('Опитай пак','Retry'),'text-button');
     button.type='button';button.id='islands-edit-'+key;button.setAttribute('aria-pressed','false');button.setAttribute('aria-controls',root.id||'islands-root-'+key);if(!root.id)root.id='islands-root-'+key;
     (page.querySelector('.archive-actions')||heading).append(button);tools.hidden=true;retry.type='button';retry.hidden=true;retry.onclick=()=>flush().catch(()=>{});statusNode.setAttribute('role','status');tools.append(node('span',tr('Влачи заглавието за местене и долния десен ъгъл за размер. Подредбата се запазва автоматично.','Drag a title to move; drag the lower-right corner to resize. Layout saves automatically.')),statusNode,retry);root.before(tools);
     const s={key,root,button,tools,status:statusNode,retry,editing:false,items:definitions.map(([id,bg,en,body,minWidth=260,span=24])=>({id,title:()=>tr(bg,en),body,minWidth,span}))};sections.set(key,s);button.onclick=()=>{const wasEditing=s.editing;editing(s,!wasEditing);if(wasEditing)flush().catch(()=>{});};editing(s,false);
@@ -111,18 +111,13 @@
     ['analysis-plot','Диаграма, таблица и кадри','Chart, table and frames',$('q-plot-panel'),360,18],
     ['analysis-tools','Настройки и подбор','Options and selection',$('q-tools-panel'),260,6]
   ]);
-  register('preparation',$('w-workspace'),[
-    ['preparation-files','Изпратени файлове','Sent files',$('w-source-panel'),230,8],
-    ['preparation-status','Статус на работата','Work status',$('w-status-panel'),230,7],
-    ['preparation-results','Нови резултати','New results',$('w-results-panel'),300,9]
-  ]);
-  const flowVisibility=()=>{for(const key of ['analysis','preparation']){const s=sections.get(key),active=$(`${key}-content`).dataset.phase===(key==='analysis'?'result':'work');s.button.hidden=!active;s.tools.hidden=!active||(!s.editing&&s.status.dataset.error!=='true');}};
+  const flowVisibility=()=>{for(const key of ['analysis']){const s=sections.get(key),active=$(`${key}-content`).dataset.phase==='result';s.button.hidden=!active;s.tools.hidden=!active||(!s.editing&&s.status.dataset.error!=='true');}};
   window.addEventListener('astroarchive-flow-phase',flowVisibility);flowVisibility();
   const settings=node('section',null,'custom-block islands-settings'),scope=node('select');scope.id='islands-reset-scope';scope.setAttribute('aria-label',tr('Изглед за възстановяване','Workspace to restore'));
-  for(const[value,bg,en]of [['all','Всички основни изгледи','All workspaces'],['archive','Архив','Archive'],['analysis','Анализ','Analysis'],['preparation','Подготовка','Preparation']]){const option=node('option',tr(bg,en));option.value=value;scope.append(option);}
+  for(const[value,bg,en]of [['all','Всички основни изгледи','All workspaces'],['archive','Архив','Archive'],['analysis','Качество на кадрите','Frame quality']]){const option=node('option',tr(bg,en));option.value=value;scope.append(option);}
   const resetLabel=()=>{
     const t = window.AstroArchiveI18n.t;
-    $('ui-layout-reset').textContent = t('settings.layoutReset') + (scope.value === 'all' ? '' : ' · ' + t('nav.' + scope.value));
+    $('ui-layout-reset').textContent = t('settings.layoutReset') + (scope.value === 'all' ? '' : ' · ' + t(scope.value === 'analysis' ? 'tools.quality' : 'nav.' + scope.value));
   };
   scope.onchange=resetLabel;
   settings.append(node('h3',tr('Места и размери на панелите','Panel positions and sizes')),node('p',tr('Връща панелите на основните изгледи на оригиналните им места и размери. Промяната е преглед със „Запази“ и „Отказ“.','Restores the panels of the workspaces to their original positions and sizes. The change is a preview with Save and Cancel.'),'settings-note'),scope);$('customization-editor').prepend(settings);

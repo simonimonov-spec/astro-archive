@@ -49,8 +49,6 @@ def schedule_restart(service, update=None, *, cancel_work=False):
     helper = None
     try:
         if update is not None:
-            if not cancel_work and service.workflow.open_sessions():
-                raise LocalizedError('diagnostics.restartBusy', 'Има незавършени задачи по подготовката.')
             if cancel_work:
                 # Verify the old package before cancelling anything. Queueing
                 # repeats the check after the jobs and their cleanup finish.
@@ -58,8 +56,6 @@ def schedule_restart(service, update=None, *, cancel_work=False):
                     service.downloads.check_update_target(*update)
                 try:
                     service.jobs.cancel_for_update()
-                    for ident in service.workflow.open_sessions():
-                        service.workflow.cancel(ident, clean=True, confirmed=True)
                 except TimeoutError as error:
                     raise LocalizedError('plugins.updateStopTimeout', str(error)) from error
                 except (OSError, ValueError) as error:
@@ -116,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
                 ident=route.partition('/')[2];asset=self.server.service.viewer.assets.get(ident)
                 return self.send(200,asset,'image/png') if asset else self.send(404,dict(error='Прегледът е затворен.'))
             route=route or 'index.html'
-            if route.split('/')[0] in ('Archive','Analysis','Processing','Plans'):
+            if route.split('/')[0] in ('Archive','Analysis','Plans','Tools'):
                 section,_,tail=route.partition('/');relative=f'{section}/Web/{tail}'
             else:relative='Shared/Web/'+route
             path=within(ROOT/'UI',relative)

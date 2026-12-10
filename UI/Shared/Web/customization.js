@@ -16,11 +16,8 @@
   function changed(){window.AstroArchivePreferences.customizationChanged();}
   function checkGroup(container,items,selected,onchange,required=[]){window.AstroArchiveLayoutEditor.group(container,items,selected,onchange,required);}
   const effective=(section,context={})=>window.AstroArchiveLayoutEditor.effective(value[section],context);
-  function preparationTools(){const profile=effective('preparation',window.AstroArchivePreparation?.context()||{});for(const[key]of prepTools){const item=$('p-'+key);if(item)(item.closest('label')||item).dataset.customizationHidden=String(!profile.tools.includes(key));}window.AstroArchiveLayoutEditor.orderControls(profile.tools,'p-');}
   function apply(){
     window.AstroArchiveAnalysis?.customize(value.analysis);
-    preparationTools();
-    window.AstroArchivePreparation?.customize(value.preparation);
     for(const id of ['a-telescope','p-telescope','q-telescope','w-telescope']){const select=$(id);if(select)for(const option of select.options){option.dataset.originalLabel ||= option.textContent;option.textContent=value.archive.telescopeLabels[option.dataset.originalLabel]||option.dataset.originalLabel;}}
     window.AstroArchiveArchiveIcons?.refresh();
     window.dispatchEvent(new Event('astroarchive-customization'));
@@ -30,14 +27,11 @@
     $('custom-formula').value=value.archive.formula;$('custom-icon-style').value=value.archive.iconStyle;
     checkGroup($('custom-metrics'),metrics,value.analysis.metrics,v=>{value.analysis.metrics=v.length?v:['fwhm'];changed();fill();});
     checkGroup($('custom-analysis-tools'),analysisTools,value.analysis.tools,v=>{value.analysis.tools=v;changed();});
-    checkGroup($('custom-prep-columns'),prepColumns,value.preparation.columns,v=>{value.preparation.columns=v;changed();},['observation']);
-    checkGroup($('custom-prep-tools'),prepTools,value.preparation.tools,v=>{value.preparation.tools=v;changed();});
     for(const key of ['fwhmRatio','roundness','starsPercent','backgroundRatio','absoluteFwhm'])$('custom-'+key).value=value.analysis[key];
     for(const key of ['checkFwhm','checkRoundness','checkStars','checkBackground','checkAbsolute'])$('custom-'+key).checked=value.analysis[key];
     const group=(key,label,items,required=[],minimum=false)=>({key,label,items,required,minimum});
     window.AstroArchiveLayoutEditor.editor($('custom-archive-variants'),'archive',value.archive,[group('columns','Колони',columns,['name'])],changed);
     window.AstroArchiveLayoutEditor.editor($('custom-analysis-variants'),'analysis',value.analysis,[group('metrics','Показатели',metrics,[],true),group('tools','Инструменти и раздели',analysisTools)],changed);
-    window.AstroArchiveLayoutEditor.editor($('custom-preparation-variants'),'preparation',value.preparation,[group('columns','Колони',prepColumns,['observation']),group('tools','Настройки и действия',prepTools)],changed);
     fillLabels();fillIcons();
   }
   function fillLabels(){const host=$('custom-labels');host.replaceChildren();const names=[...new Set([...(catalog?.telescopes||[]),...Object.keys(value.archive.telescopeLabels)])].sort();
@@ -140,8 +134,7 @@
 
       <h4>Икони</h4><label class="settings-field"><span>Стил</span><select id="custom-icon-style"><option value="outline">Контурни</option><option value="solid">Плътни</option></select></label><div id="custom-icons"></div><button type="button" id="custom-icon-import" class="quiet-button">Добави своя икона…</button><p class="settings-note">PNG, JPEG, BMP или ICO до 5 MB. Запазва се отделно копие 128 × 128 px в библиотеката с икони веднага; изборът му за изгледа се запазва с общия бутон „Запази“.</p>
     </details>
-    <details class="custom-block"><summary>Анализ</summary><h4>Показатели за осите на диаграмата</h4><div id="custom-metrics" class="custom-check-grid"></div><h4>Норми за следващия анализ</h4><p class="settings-note">Отметката включва критерия в автоматичния подбор. Стартирай анализа отново за преоценка по новите норми. Ненадеждните измервания продължават да се обозначават.</p><div id="custom-thresholds"></div><h4>Видими инструменти и раздели</h4><div id="custom-analysis-tools" class="custom-check-grid"></div></details>
-    <details class="custom-block"><summary>Подготовка за обработване</summary><h4>Колони в списъците</h4><div id="custom-prep-columns" class="custom-check-grid"></div><h4>Видими настройки и действия</h4><div id="custom-prep-tools" class="custom-check-grid"></div><p class="settings-note">Основните действия „Добави“, „Обработи“, „Готово“ и „Откажи“ остават достъпни. Скриването на помощно действие не прекратява активна задача.</p></details>`;
+    <details class="custom-block"><summary>Качество на кадрите</summary><h4>Показатели за осите на диаграмата</h4><div id="custom-metrics" class="custom-check-grid"></div><h4>Норми за следващия анализ</h4><p class="settings-note">Отметката включва критерия в автоматичния подбор. Стартирай анализа отново за преоценка по новите норми. Ненадеждните измервания продължават да се обозначават.</p><div id="custom-thresholds"></div><h4>Видими инструменти и раздели</h4><div id="custom-analysis-tools" class="custom-check-grid"></div></details>`;
     const samples=[['{filename}','Име с разширението · M16_0001.fit'],['{basename} / {extension}','Име без разширението / разширение'],['{OBJECT}','Обект от FITS хедъра · M16'],['{TELESCOP} / {telescope}','Оригинален телескоп / показвано име'],['{DATE-OBS:yyyy-MM-dd}','Дата на наблюдението · 2026-10-22'],['{DATE-OBS:HH:mm:ss}','Час · 20:15:00'],['{FILTER}','Филтър · LP'],['{EXPTIME:0.##}','Експозиция от хедъра · 10'],['{NCOMBINE} / {frames}','Хедърен / разпознат брой кадри · 30'],['{totalExposure:0.##}','Разпозната обща експозиция в секунди · 300'],['{=EXPTIME*NCOMBINE:0.##}','Аритметика: +, −, *, / и скоби · 300'],['{KEYWORD}','Друго FITS поле: главни букви, до 8 знака'],['{OBJECT} · {frames} × {EXPTIME:0.##} s','Комбиниран текст · M16 · 30 × 10 s']];
     for(const [formula,text]of samples){const row=make('tr'),code=make('code',formula),cell=make('td');cell.append(code);row.append(cell,make('td',text));$('custom-formula-help').append(row);}
     for(const[key,check,label,min,max,step]of [['fwhmRatio','checkFwhm','FWHM спрямо медианата ×',1.01,5,.05],['roundness','checkRoundness','Минимална кръглост',.1,.95,.01],['starsPercent','checkStars','Минимален брой и сигнал на звездите [%]',.01,100,1],['backgroundRatio','checkBackground','Повишен фон спрямо медианата ×',1.01,5,.05],['absoluteFwhm','checkAbsolute','Абсолютен FWHM [px], 0 = без предел',0,100,.1]]){const row=make('label',null,'custom-threshold'),toggle=make('input'),input=make('input');toggle.type='checkbox';toggle.id='custom-'+check;input.type='number';input.id='custom-'+key;input.min=min;input.max=max;input.step=step;toggle.onchange=()=>{value.analysis[check]=toggle.checked;changed();};input.onchange=()=>{value.analysis[key]=Number(input.value);changed();};row.append(toggle,make('span',label),input);$('custom-thresholds').append(row);}
@@ -161,10 +154,10 @@
   if($('archive-manager-new'))$('archive-manager-new').onclick=()=>openEditor({onSaved:saved=>{if(saved)managerStatus(tr('manage.saved',{name:shownName(saved)}));}});
   if($('database-change'))$('database-change').onclick=()=>managerWork(async()=>{const result=await api.call('data.location.choose');if(result?.cancelled)return;managerStatus(tr('database.requested'));await loadDatabase();});
   if($('database-default'))$('database-default').onclick=()=>managerWork(async()=>{const result=await api.call('data.location.default');managerStatus(tr(result?.restartRequired?'database.requested':'database.cleared'));await loadDatabase();});
-  for(const[section,anchor]of [['archive','custom-icons'],['analysis','custom-analysis-tools'],['preparation','custom-prep-tools']]){const host=make('div');host.id='custom-'+section+'-variants';$(anchor).closest('.custom-block').append(host);}
+  for(const[section,anchor]of [['archive','custom-icons'],['analysis','custom-analysis-tools']]){const host=make('div');host.id='custom-'+section+'-variants';$(anchor).closest('.custom-block').append(host);}
   window.AstroArchiveCustomization={defaults,connect(bindings){api=bindings;},snapshot:()=>clone(value),
     accept(saved,assets=[]){const baseline=defaults(),next=clone(saved||baseline);for(const key of ['archive','analysis','preparation'])next[key]={...baseline[key],...next[key],variants:next[key]?.variants||[]};next.archive.columns=[...new Set(next.archive.columns.map(c=>c==='modified'?'date':c))];const nextStamp=JSON.stringify(next)+JSON.stringify(assets.map(a=>a.fileName));if(stamp===nextStamp)return;stamp=nextStamp;value=next;icons=assets.slice();fill();apply();},
-    loadCatalog,resetCatalog(){catalog=null;baseline=null;locationsDirty=false;},pendingLocations:async()=>locationsDirty&&catalog?fullList(clone(catalog.archives)):null,locationsSaved,loadDatabase,languageChanged:()=>fillManager(),effective,preparationTools,
+    loadCatalog,resetCatalog(){catalog=null;baseline=null;locationsDirty=false;},pendingLocations:async()=>locationsDirty&&catalog?fullList(clone(catalog.archives)):null,locationsSaved,loadDatabase,languageChanged:()=>fillManager(),effective,
     archiveUpdated(archive){if(!catalog||!archive?.id)return;const row=catalog.archives.find(a=>a.id===archive.id);if(row){row.path=archive.path;row.identity=archive.identity;}else catalog.archives.push(clone(archive));fillLocations();},
     archiveVariant:context=>value.archive.variants?.some(v=>window.AstroArchiveLayoutEditor.matches(v,context)),
     archiveColumns:context=>effective('archive',context).columns.map(key=>({key,title:columns.find(c=>c[0]===key)?.[1]||key})),

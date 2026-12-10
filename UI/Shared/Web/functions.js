@@ -85,10 +85,8 @@
     call: (method, parameters, source) => api.call(method, parameters, source),
     log: message => api?.log?.(message),
     connect(value) { api = value; },
-    async show(section) { if(window.AstroArchiveExtensions?.isActive(section))return; if (section === 'plans') await window.AstroArchivePlans.show(); if (section === 'analysis') await window.AstroArchiveAnalysis.show(); if (section === 'preparation') await window.AstroArchivePreparation.show(); },
+    async show(section) { if (section === 'plans') await window.AstroArchivePlans.show(); },
     navigate: route => api.navigate(route),
-    preparationChanged() { window.AstroArchivePreparation.changed(); },
-    automatic(all) { window.AstroArchivePreparation.automatic(all); },
-    languageChanged() { window.AstroArchiveAnalysis.translate(); window.AstroArchivePreparation.translate(); }
+    languageChanged() { window.AstroArchiveAnalysis.translate(); }
   };
 })();

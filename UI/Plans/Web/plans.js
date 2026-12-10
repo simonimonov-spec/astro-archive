@@ -164,7 +164,7 @@
     state.plan = await P.call('plans.get', { id });
     try { localStorage.setItem('astroarchive.plans.last', id); } catch { /* private window */ }
     if (state.auto[id]?.ready) { state.auto[id].ready = false; P.call('plans.automation.seen', { id }).then(() => window.AstroArchiveFlowEditor?.updateDot()).catch(() => {}); }
-    if (reset) { state.group = null; state.selected.clear(); state.filters = { category: '', text: '' }; }
+    if (reset) { state.group = null; state.selected.clear(); selectionChanged(); state.filters = { category: '', text: '' }; }
     renderList(); empty.hidden = true; detail.hidden = false;
     // Beta 1.3 UI: the Automation tab belongs to automated projects only.
     const automation = tabs.querySelector('[data-plan-tab="automation"]');
@@ -343,7 +343,7 @@
     if (reset) await load(true);
     const toolbar = node('div', null, 'plans-toolbar');
     if (state.group) {
-      toolbar.append(button('← ' + L('back'), () => { state.group = null; state.selected.clear(); return renderFiles(true); }, 'text-button'),
+      toolbar.append(button('← ' + L('back'), () => { state.group = null; state.selected.clear(); selectionChanged(); return renderFiles(true); }, 'text-button'),
         node('strong', L('groupFiles', { name: state.group.name })));
     }
     const category = node('select');
@@ -370,20 +370,20 @@
     };
     selectionBar.append(count, groupSelect);
     if (state.group?.kind === 'manual') selectionBar.append(button(L('removeFromGroup'), async () => {
-      await P.call('plans.items.remove', { id: state.plan.id, groupId: state.group.id, items: refs() }); state.selected.clear(); await renderFiles(true);
+      await P.call('plans.items.remove', { id: state.plan.id, groupId: state.group.id, items: refs() }); state.selected.clear(); selectionChanged(); await renderFiles(true);
     }));
     selectionBar.hidden = !state.selected.size || (!manual.length && state.group?.kind !== 'manual');
     const scroll = node('div', null, 'plans-table');
     const table = node('table'), thead = node('thead'), headRow = node('tr'), tbody = node('tbody');
     const all = node('input'); all.type = 'checkbox'; all.checked = state.rows.length > 0 && state.rows.every(r => state.selected.has(r.id));
-    all.onchange = () => { for (const r of state.rows) all.checked ? state.selected.set(r.id, r.source) : state.selected.delete(r.id); renderFiles(false).catch(fail); };
+    all.onchange = () => { for (const r of state.rows) all.checked ? state.selected.set(r.id, r.source) : state.selected.delete(r.id); selectionChanged(); renderFiles(false).catch(fail); };
     const first = node('th'); first.append(all); headRow.append(first);
     headRow.append(node('th', '👁'));
     for (const key of ['name_', 'object', 'night', 'filter', 'exp', 'type']) headRow.append(node('th', L(key)));
     thead.append(headRow);
     for (const row of state.rows) {
       const tr = node('tr'), box = node('input'); box.type = 'checkbox'; box.checked = state.selected.has(row.id);
-      box.onchange = () => { box.checked ? state.selected.set(row.id, row.source) : state.selected.delete(row.id); copy.disabled = !state.selected.size; count.textContent = L('selected', { count: n(state.selected.size, 0) }); selectionBar.hidden = !state.selected.size || (!manual.length && state.group?.kind !== 'manual'); };
+      box.onchange = () => { box.checked ? state.selected.set(row.id, row.source) : state.selected.delete(row.id); selectionChanged(); copy.disabled = !state.selected.size; count.textContent = L('selected', { count: n(state.selected.size, 0) }); selectionBar.hidden = !state.selected.size || (!manual.length && state.group?.kind !== 'manual'); };
       const cell = node('td'); cell.append(box);
       // Beta 1.3 UI: the eye shows the file in the overview.
       const shown = state.plan.shown.some(r => r.id === row.id), eye = node('button', shown ? '👁' : '·', 'text-button plans-eye');
@@ -408,6 +408,9 @@
     body.replaceChildren(toolbar, selectionBar, scroll, footer);
   }
   const refs = () => [...state.selected].map(([id, source]) => ({ id, source }));
+  // Beta 1.3 UI: the Tools panel takes the chosen archive files of the open project.
+  const selectionChanged = () => window.dispatchEvent(new CustomEvent('astroarchive-selection'));
+  const selectedFiles = () => [...state.selected].filter(([, source]) => source === 'files').map(([id]) => id);
   const iconButton = (icon, label, action) => {
     const b = node('button', null, 'quiet-button archive-icon-button'); b.type = 'button';
     window.AstroArchiveIcons.mount(b, icon, label); b.onclick = () => Promise.resolve(action()).catch(fail); return b;
@@ -482,7 +485,7 @@
       const card = node('div', null, 'plans-group');
       const summary = group.kind === 'manual' ? `${L('manual')} · ${n(group.count, 0)}` : `${L('query')} · ` + Object.entries(group.filters).map(([k, v]) => (k === 'category' ? (Array.isArray(v) ? v : [v]).map(c => L('cat_' + c)).join(', ') : v)).join(' · ');
       const actions = node('div', null, 'plans-group-actions');
-      actions.append(button(L('openGroup'), () => { state.group = group; state.selected.clear(); switchTab('files'); }, 'primary-button'),
+      actions.append(button(L('openGroup'), () => { state.group = group; state.selected.clear(); selectionChanged(); switchTab('files'); }, 'primary-button'),
         button(L('edit'), () => editGroup(group)),
         button(L('deleteGroup'), async () => { await P.call('plans.group.delete', { id: state.plan.id, groupId: group.id }); await open(state.plan.id, false); }));
       card.append(node('strong', group.name), node('small', summary), actions);
@@ -646,5 +649,5 @@
   // From a notice: a clean start in that project (no group or filters left from another one).
   async function openProject(id) { if (!built) build(); await refresh(); await open(id); }
   const states = map => { state.auto = map || {}; if (built) renderList(); };
-  window.AstroArchivePlans = { show, refresh, L, openProject, states };
+  window.AstroArchivePlans = { show, refresh, L, openProject, states, selectedFiles };
 })();

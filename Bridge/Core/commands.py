@@ -64,8 +64,6 @@ CORE_ROUTES = {
     ),
     '_analysis_command': (
         'python.analysis.thumbnail',
-        'python.analysis.reference',
-        'python.analysis.timeseries',
         'python.analysis.qualityConfig',
         'python.analysis.presets',
         'python.analysis.history',
@@ -76,7 +74,6 @@ CORE_ROUTES = {
         'python.analysis.coverage.attach',
         'python.analysis.export',
         'python.analysis.result',
-        'python.analysis.stackingWizard.import',
     ),
     '_viewer_command': (
         'function.image',
@@ -87,21 +84,6 @@ CORE_ROUTES = {
         'viewer.close',
         'viewer.neighbor',
         'viewer.presented',
-    ),
-    '_preparation_command': (
-        'python.artifact.create',
-        'python.artifact.preview',
-        'python.artifact.list',
-        'python.preparation.state',
-        'python.preparation.enqueue',
-        'python.preparation.reorder',
-        'python.preparation.start',
-        'python.preparation.export',
-        'python.preparation.outputs',
-        'python.preparation.finish',
-        'python.preparation.complete',
-        'python.preparation.cancel',
-        'python.preparation.folder',
     ),
     '_activity_command': (
         'python.task',

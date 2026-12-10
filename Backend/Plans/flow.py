@@ -19,7 +19,7 @@ BLOCKS = {
     'quality': ('process', ('out',), dict(threshold=50)),
     'ai': ('process', ('out',), dict(dropPercent=10)),
     'siril': ('process', ('out',), dict(autoAccept=False)),
-    'program': ('process', ('out',), dict(program='')),
+    'tool': ('process', ('out',), dict(tool='program', program='')),  # Beta 1.3 UI: was "program"
     'if': ('logic', ('yes', 'no'), dict(kind='count', value=20)),
     'confirm': ('logic', ('yes', 'no'), dict(text='')),
     'filter': ('logic', ('out',), dict(field='filter', value='')),
@@ -34,6 +34,7 @@ CONDITIONS = ('count', 'excluded')
 FILTER_FIELDS = ('filter', 'telescope', 'object', 'exposureMin', 'exposureMax')
 NOTIFY_WHEN = ('reached', 'done', 'error')
 CATEGORIES = ('frame', 'stack', 'calibration', 'photo', 'video', 'raw', 'xisf', 'spectrum', 'data', 'chart', 'document', 'log', '')
+TOOLS = ('program',)  # tools that can run without a window; more come later
 LIMITS = dict(blocks=40, text=400)
 
 
@@ -79,8 +80,8 @@ def clean_settings(kind, given):
         return dict(dropPercent=_number(given.get('dropPercent', 10), 0, 60, 'Отхвърли %'))
     if kind == 'siril':
         return dict(autoAccept=given.get('autoAccept') is True)
-    if kind == 'program':
-        return dict(program=_text(given.get('program'), 80))
+    if kind == 'tool':
+        return dict(tool=_choice(given.get('tool'), TOOLS, 'program'), program=_text(given.get('program'), 80))
     if kind == 'if':
         condition = _choice(given.get('kind'), CONDITIONS, 'count')
         return dict(kind=condition, value=_number(given.get('value', 20), 0, 1_000_000 if condition == 'count' else 100, 'Стойност'))
@@ -108,6 +109,8 @@ def validate(flow):
         raise ValueError('Невалидна схема.')
     blocks, seen = [], set()
     for block in (flow.get('blocks') or [])[:LIMITS['blocks'] + 1]:
+        if isinstance(block, dict) and block.get('type') == 'program':  # older schemes: "To a program" is now the "Tool" block
+            block = dict(block, type='tool', settings=dict(tool='program', program=(block.get('settings') or {}).get('program', '')))
         if not isinstance(block, dict) or block.get('type') not in BLOCKS:
             raise ValueError('Непознат блок в схемата.')
         ident = _text(block.get('id') or 'b-' + uuid.uuid4().hex[:10], 40)
@@ -182,7 +185,7 @@ def _fork(flow, at, port, kind, settings, name=''):
 
 
 def _iasc():
-    flow = chain(('import', dict(source='folder'), 'Данни от IASC'), ('program', dict(), 'Към програма'),
+    flow = chain(('import', dict(source='folder'), 'Данни от IASC'), ('tool', dict(tool='program'), 'Пусни програма'),
                  ('confirm', dict(text='Готови ли са резултатите от програмата?'), 'Ако е готово'), ('output', dict(target='archive'), 'Запиши и отчет'))
     flow['links'] = [dict(l, port='yes') if l['from'] == 'b3' else l for l in flow['links']]
     return validate(_fork(flow, 'b3', 'no', 'notify', dict(items=[dict(when='reached', text='Резултатите още не са готови.')]), 'Уведоми ме'))

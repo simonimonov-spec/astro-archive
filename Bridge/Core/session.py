@@ -36,7 +36,7 @@ def number(value, low, high):
 
 class SharedSession:
     def __init__(self,service):
-        self.service=service;self.lock=threading.RLock();self.revision=0;self.channels={};self.writers={};self.active=None;self.preparing=None;self.export_document=None
+        self.service=service;self.lock=threading.RLock();self.revision=0;self.channels={};self.writers={};self.active=None;self.export_document=None
     def snapshot(self,p=None):
         known=(p or {}).get('versions',{})
         if not isinstance(known,dict) or set(known)-set(CHANNELS):raise ValueError('Невалидни версии на сесията.')
@@ -53,7 +53,7 @@ class SharedSession:
         result=copy.deepcopy(value)
         allowed={'route':{'section'},'archive':{'entered','archiveId','path','offset','search','filters'},'analysis':ANALYSIS,'preparation':PREPARATION,'extensions':{'analysis','preparation'},'viewer':{'frameId','transform','panel','controls'}}[channel]
         if set(value)-allowed:raise ValueError('Сесията не приема команди, файлове или непознати полета.')
-        if channel=='route':choice(value.get('section'),('archive','plans','analysis','preparation'))
+        if channel=='route':choice(value.get('section'),('archive','plans','tools'))
         if channel=='archive':
             relative=text(value.get('path',''),2000).replace('\\','/')
             if relative.startswith('/') or ':' in relative or '..' in relative.split('/'):raise ValueError('Разрешен е само относителен архивен път.')
@@ -122,7 +122,7 @@ class SharedSession:
                 export=value.get('exportRequest')
                 if export is not None:
                     if not isinstance(export,dict) or set(export)-{'source','resultId','ids','label'}:raise ValueError('Невалиден изглед на изнасянето.')
-                    choice(export.get('source'),('quality','timeseries'));text(export.get('resultId'),100);text(export.get('label',''));ids(export.get('ids',[]))
+                    choice(export.get('source'),('quality',));text(export.get('resultId'),100);text(export.get('label',''));ids(export.get('ids',[]))
         if channel=='extensions':
             for slot,key in value.items():
                 if key is None:continue
@@ -162,60 +162,14 @@ class SharedSession:
             if 'controls' in value:saved['controls']={**((current or {}).get('value',{}).get('controls',{})),**value['controls']}
             if channel=='analysis' and self.active:saved['phase']='running'
             elif channel=='analysis' and saved.get('phase')=='running':saved['phase']=(current or {}).get('value',{}).get('phase','action')
-            if channel=='preparation' and self.preparing:saved['phase']='running'
-            elif channel=='preparation' and saved.get('phase')=='running':saved['phase']=(current or {}).get('value',{}).get('phase','action')
             if channel=='viewer':
                 self.service.viewer_state.update({k:v for k,v in saved.items() if k in ('transform','controls','panel')})
                 saved.update(self.service.viewer_state.presentation())
             return dict(accepted=True,record=self._set(channel,saved,client))
-    def preparation_task(self,method,p,start):
-        fingerprint=json.dumps([method,p],sort_keys=True)
-        with self.lock:
-            if self.preparing:
-                if self.preparing['fingerprint']==fingerprint:return dict(taskId=self.preparing['taskId'])
-                raise ValueError('Подготовката вече работи в общата сесия.')
-            self.preparing=dict(taskId=None,fingerprint=fingerprint)
-        try:result=start()
-        except Exception:
-            with self.lock:self.preparing=None
-            raise
-        with self.lock:
-            if not result.get('taskId'):self.preparing=None;return result
-            task_id=result['taskId'];self.preparing=dict(taskId=task_id,fingerprint=fingerprint)
-            value=copy.deepcopy(self.channels.get('preparation',{}).get('value',{}));value.update(phase='running',taskId=task_id,problem=None);self._set('preparation',value)
-        threading.Thread(target=self._watch_preparation,args=(task_id,method,p),daemon=True).start()
-        return result
-    def sources(self,p):
-        from pathlib import Path
-        job=self.service.workflow.get(text(p.get('id'),100));rows=[]
-        for ident in job['ids']:
-            r=self.service.workflow.record(ident);meta=r.get('meta',{})
-            rows.append(dict(id=ident,name=Path(r.get('relative',ident)).name,**{k:meta.get(k) for k in ('object','night','frames','totalExposure')}))
-        return dict(rows=rows)
-    def _watch_preparation(self,task_id,method,p):
-        while True:
-            with self.service.jobs.lock:
-                task=self.service.jobs.tasks.get(task_id)
-                if task and task['state']!='running':task=copy.copy(task);break
-            time.sleep(.15)
-        with self.lock:
-            if not self.preparing or self.preparing['taskId']!=task_id:return
-            self.preparing=None;value=copy.deepcopy(self.channels['preparation']['value']);value['taskId']=None
-            if task['state']=='completed':
-                if method.endswith('.start'):value.update(phase='work',jobId=task['result']['id'])
-                elif method.endswith('.finish'):value.update(phase='data',jobId=None,outputs=[],picker={**value.get('picker',{}),'ids':[]})
-                else:value.update(phase='done',doneCount=len(task['result'].get('files',[])))
-            else:value.update(phase='work' if value.get('jobId') else 'action',problem=task.get('problem','Подготовката е спряна.'))
-            self._set('preparation',value)
-    def preparation_done(self,ident):
-        with self.lock:
-            value=copy.deepcopy(self.channels.get('preparation',{}).get('value',{}))
-            if value.get('jobId') not in (None,ident):return
-            value.update(phase='data',jobId=None,outputs=[],picker={**value.get('picker',{}),'ids':[]});self._set('preparation',value)
     def export(self,p):
         if set(p)-{'source','resultId','ids','label','png'}:raise ValueError('Невалиден документ за изнасяне.')
         self.validate('preparation',dict(exportRequest={k:v for k,v in p.items() if k!='png'}))
-        reports=self.service.timeseries.results if p.get('source')=='timeseries' else self.service.quality.results
+        reports=self.service.quality.results
         if p.get('resultId') not in reports:raise ValueError('Непознат отчет.')
         if p.get('png'):
             import base64
@@ -256,8 +210,8 @@ class SharedSession:
             if task['state']=='completed':
                 result=task['result'];value.update(phase='result',problem=None)
                 if operation=='run':value['reportId']=result['id'];value['view']='chart'
-                elif operation in ('coverage','reference','timeseries'):
-                    key,view={'coverage':('coverageTask','map'),'reference':('referenceTask','stars'),'timeseries':('seriesTask','series')}[operation]
+                elif operation=='coverage':
+                    key,view='coverageTask','map'
                     value[key]=task_id;value['view']=view
             else:value.update(phase='result' if value.get('reportId') else 'action',problem=task.get('problem','Анализът е спрян.'))
             self._set('analysis',value)
@@ -304,7 +258,7 @@ class SharedSession:
                     changed=set(changed_ids);value['selected']=[i for i in value.get('selected',[]) if i not in changed]
                 self._set('analysis',value)
     def resource(self,p):
-        name=choice(p.get('name'),('coverage','reference','series','export'))
+        name=choice(p.get('name'),('coverage','export'))
         if name=='export':
             with self.lock:return copy.deepcopy(self.export_document)
         with self.lock:task_id=self.channels.get('analysis',{}).get('value',{}).get(name+'Task')

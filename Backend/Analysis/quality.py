@@ -159,25 +159,9 @@ class Quality:
             self.results[ident]=result
         if compact:return dict(result,frames=[{k:v for k,v in row.items() if k not in ('starList','noiseMap')} for row in result['frames']])
         return result
-    def _stackingwizard_path(self, ident):
-        return self.reports / (ident + '.stackingwizard.json')
-
-    def display_result(self, ident, compact=False):
-        result = self.load(ident, compact)
-        imported = read_json(self._stackingwizard_path(result['id']), None)
-        return dict(result, stackingWizard=imported) if imported else result
-
-    def import_stackingwizard(self, ident, content):
-        from Backend.Analysis.stackingwizard_csv import match_grades
-        with self.history_guard:
-            report = self.load(ident)
-            imported = match_grades(content, report['frames'])
-            atomic_json(self._stackingwizard_path(report['id']), imported)
-        return imported
-
     def _remove_report(self, ident):
         with self.history_guard:
-            for path in (self.reports / (ident + '.json'), self._stackingwizard_path(ident)):
+            for path in (self.reports / (ident + '.json'),):
                 try:
                     path.unlink(missing_ok=True)
                 except OSError:

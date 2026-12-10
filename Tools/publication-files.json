@@ -39,14 +39,6 @@
         "destination": "Backend/Analysis/quality.py"
       },
       {
-        "source": "Backend/Analysis/stackingwizard_csv.py",
-        "destination": "Backend/Analysis/stackingwizard_csv.py"
-      },
-      {
-        "source": "Backend/Analysis/timeseries.py",
-        "destination": "Backend/Analysis/timeseries.py"
-      },
-      {
         "source": "Backend/Archive/archives.py",
         "destination": "Backend/Archive/archives.py"
       },
@@ -277,10 +269,6 @@
       {
         "source": "UI/Archive/Web/navigation.js",
         "destination": "UI/Archive/Web/navigation.js"
-      },
-      {
-        "source": "UI/Processing/Web/preparation.js",
-        "destination": "UI/Processing/Web/preparation.js"
       },
       {
         "source": "UI/Shared/Web/Assets/AstroArchive.ico",
@@ -611,10 +599,6 @@
         "destination": "UI/Shared/Web/fit.css"
       },
       {
-        "source": "UI/Shared/Web/preparation-layout.css",
-        "destination": "UI/Shared/Web/preparation-layout.css"
-      },
-      {
         "source": "UI/Shared/Web/shortcuts.js",
         "destination": "UI/Shared/Web/shortcuts.js"
       },
@@ -657,10 +641,6 @@
       {
         "source": "UI/Shared/Web/tags.css",
         "destination": "UI/Shared/Web/tags.css"
-      },
-      {
-        "source": "tests/test_stackingwizard_csv.py",
-        "destination": "tests/test_stackingwizard_csv.py"
       },
       {
         "source": "tests/test_standard_grading.py",
@@ -781,6 +761,30 @@
       {
         "source": "tests/test_host_close.py",
         "destination": "tests/test_host_close.py"
+      },
+      {
+        "source": "Backend/Tools/__init__.py",
+        "destination": "Backend/Tools/__init__.py"
+      },
+      {
+        "source": "Backend/Tools/history.py",
+        "destination": "Backend/Tools/history.py"
+      },
+      {
+        "source": "Backend/Tools/programs.py",
+        "destination": "Backend/Tools/programs.py"
+      },
+      {
+        "source": "UI/Tools/Web/tools.js",
+        "destination": "UI/Tools/Web/tools.js"
+      },
+      {
+        "source": "UI/Tools/Web/tools.css",
+        "destination": "UI/Tools/Web/tools.css"
+      },
+      {
+        "source": "tests/test_tool_history.py",
+        "destination": "tests/test_tool_history.py"
       },
       {
         "source": "Backend/Plans/automation.py",

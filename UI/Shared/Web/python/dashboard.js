@@ -101,8 +101,8 @@
   window.addEventListener('astroarchive-python-settings',()=>settingsDialog().catch(e=>U.error('archive',e)));
   const appearance=$('settings-panel-appearance'),storageButton=button(t('archive.storageSettings'),settingsDialog);storageButton.dataset.i18n='archive.storageSettings';storageButton.setAttribute('data-storage-settings','');appearance.append(storageButton);
   const legacy=document.querySelector('.legacy-debug');if(legacy)legacy.hidden=true;
-  window.addEventListener('astroarchive-python-index-changed',()=>{window.AstroArchiveAnalysis.reset();window.AstroArchivePreparation.reset();});
+  window.addEventListener('astroarchive-python-index-changed',()=>{window.AstroArchiveAnalysis.reset();});
   window.AstroArchivePython.settings=settingsDialog;
   P.provenance=async id=>{const graph=await P.call('archive.provenance',{id});U.modal(t('archive.provenance'),body=>{const visit=(row,depth=0)=>{const section=node('div');section.style.marginLeft=Math.min(depth,5)*18+'px';section.append(node('strong',row.name||row.id),node('p',row.relativePath||t('archive.missingSource'),'function-note'));if(row.archiveId){section.append(button(t('archive.toFolder'),()=>{document.querySelectorAll('.function-dialog').forEach(d=>d.close());window.AstroArchiveArchiveView.navigate(row.archiveId,row.relativePath.split('/').slice(0,-1).join('/'));P.navigate('archive');}),button(t('file.preview'),()=>P.image(row.id)));}body.append(section);for(const child of row.sources||[])visit(child,depth+1);};visit(graph);});};
-  window.addEventListener('astroarchive-python-event',event=>{if(event.detail.name==='archive.changed'){window.AstroArchiveAnalysis.reset();window.AstroArchivePreparation.reset();}});
+  window.addEventListener('astroarchive-python-event',event=>{if(event.detail.name==='archive.changed'){window.AstroArchiveAnalysis.reset();}});
 })();
