@@ -268,8 +268,9 @@ class DownloadTests(unittest.TestCase):
         with patch('Bridge.Plugins.downloads.fetch',side_effect=OSError):self.downloads.refresh()
         self.assertEqual(self.downloads.entries,[self.entry]);self.assertTrue(self.downloads.problem)
 
-    def test_rejects_private_plugin_external_repository_and_invalid_commit(self):
-        for patch_value in ({'id':'ai-training'},{'repository':'someone/other'},{'commit':'main'}):
+    def test_rejects_external_repository_and_invalid_commit(self):
+        # Beta 1.3 UI: the core names no plugin; a private plugin is simply not in the catalog.
+        for patch_value in ({'repository':'someone/other'},{'commit':'main'}):
             with self.subTest(patch_value=patch_value),self.assertRaises(ValueError):validate(dict(format=1,plugins=[dict(self.entry,**patch_value)]))
 
     def test_archive_source_package_selects_compatible_download(self):

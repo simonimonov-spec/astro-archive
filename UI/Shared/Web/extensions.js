@@ -273,6 +273,8 @@
     for(const id of toolIds)if(!next.has(id))tools.unregister(id);toolIds=next;
   }
   function render(){
+    // Beta 1.3 UI: the AI parts of "Качество на кадрите" exist only while a plugin offers inspection tools.
+    document.documentElement.classList.toggle('no-inspector',!plugins.some(p=>p.enabled&&p.contributions?.some(c=>c.slot==='analysis-tools')));
     layout();
     renderHeader();
     registerTools();
@@ -306,15 +308,6 @@
         if(providers&&!providers.length){section.remove();return;}
         section.replaceChildren(node('p',providers?t('plugins.capabilityMissing',{capability:needed}):error.message,'settings-note'));
       });
-    }
-    const ratingPlugin=plugins.find(p=>p.id==='ai-training');
-    if(loaded&&ratingPlugin&&!approved('viewer-tools').some(({p,c})=>p.id==='ai-training'&&c.id==='rating')){
-      const plugin=ratingPlugin,section=node('section',null,'viewer-plugin-tool');
-      section.append(localized('h3','plugins.manualRating'));
-      const reason=!plugin?'plugins.ratingMissing':!plugin.enabled?'plugins.ratingDisabled':!plugin.uiAllowed?'plugins.ratingPermission':'plugins.ratingUnavailable';
-      section.append(plugin?.problem?pluginLabel('p',()=>pluginText(plugin,plugin.problem),'extension-tone-warning'):localized('p',reason,'extension-tone-warning'));
-      if(!window.AstroArchiveRemote){const button=localized('button','plugins.settingsLink','quiet-button');button.onclick=()=>window.AstroArchivePreferences.open('plugins');section.append(button);}
-      viewerHost.append(section);
     }
     viewerHost.hidden=!viewerHost.children.length;
   }

@@ -1,4 +1,6 @@
-"""Adapter from the normal archive screen to the Shared Archives provider."""
+"""Adapter from the normal archive screen to the plugin that provides shared archive sources.
+
+Beta 1.3 UI: the provider is found by its capability, never by a plugin name."""
 from contextvars import ContextVar
 import datetime as dt
 import hashlib
@@ -14,7 +16,6 @@ from Backend.Fits.images import FITS
 from Backend.Foundation.runtime import within
 
 KINDS = ("frames", "stacks", "photos")
-PLUGIN = "shared-archives"
 CAPABILITY = "archives.sharing.source"
 REMOTE_CONTEXT = ContextVar("shared_archives_remote_context", default=False)
 
@@ -32,13 +33,22 @@ class SharedSources:
     def request(self, action, **parameters):
         if REMOTE_CONTEXT.get():
             raise PermissionError("Споделеният източник се използва от одобреното настолно копие.")
-        return self.service.plugins.invoke_capability(CAPABILITY, dict(action=action, **parameters), PLUGIN)
+        return self.service.plugins.invoke_capability(CAPABILITY, dict(action=action, **parameters))
+
+    def provider(self):
+        """The plugin that provides shared sources, or None."""
+        return next((c["pluginId"] for c in self.service.plugins.capabilities() if c["id"] == CAPABILITY), None)
+
+    def folder(self):
+        provider = self.provider()
+        if not provider:
+            raise ValueError("Плъгинът за споделени архиви не е включен.")
+        return self.service.plugins.settings_path(provider).parent
 
     def choices(self, archive):
         if archive not in KINDS:
             raise ValueError("Избери един от трите основни архива.")
-        if not any(c["id"] == CAPABILITY and c["pluginId"] == PLUGIN
-                   for c in self.service.plugins.capabilities()):
+        if not self.provider():
             return []
         return self.request("choices", kind=archive)
 
@@ -75,7 +85,7 @@ class SharedSources:
             return source_id, stat.st_ino, stat.st_mtime_ns, stat.st_size
 
         try:
-            directory = self.service.plugins.settings_path(PLUGIN).parent / "SharedCatalogs" / "Client"
+            directory = self.folder() / "SharedCatalogs" / "Client"
             path = within(directory, source_id + ".json")
             with self.groups_lock:
                 key = signature(path.stat())
@@ -192,7 +202,7 @@ class SharedSources:
     def materialize(self, archive, relative):
         source = self.get(archive)
         result = self.request("open", id=source["id"], path=relative)
-        cache = self.service.plugins.settings_path(PLUGIN).parent / "ViewerCache"
+        cache = self.folder() / "ViewerCache"
         return within(cache, result["cacheFile"])
 
     def open(self, archive, relative, comparison=False):

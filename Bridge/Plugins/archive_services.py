@@ -123,10 +123,15 @@ class ArchiveServices:
         self.service.events.emit('archive.changed')
         return dict(id=archive['id'], name=name, path=str(path), existing=False, archive=copy.deepcopy(archive))
 
+    def _shares(self, owner):
+        # Beta 1.3 UI: only the plugin that provides shared archive sources may feed them; found by capability, not by name.
+        from Bridge.Plugins.shared_sources import CAPABILITY
+        return any(c['id'] == CAPABILITY and c['pluginId'] == owner for c in self.service.plugins.capabilities())
+
     def invoke(self, owner, action, p):
         if action == 'register':
             return self.register(owner,p)
-        if action in ('source-metadata','source-ingest') and owner == 'shared-archives':
+        if action in ('source-metadata','source-ingest') and self._shares(owner):
             archive = p['archiveId']
             root = self.service.catalog.root(archive)
             if root != Path(p['root']).resolve(strict=True):
@@ -152,7 +157,7 @@ class ArchiveServices:
                 raise ValueError('Хостът не успя да внесе файла: '+result['errors'][0]['problem'].replace(str(file),file.name))
             return dict(paths=[self.service.catalog.record(ident)['relative'] for ident in result['imported']],
                         duplicate=bool(result['duplicates']))
-        if action == 'source-changed' and owner == 'shared-archives':
+        if action == 'source-changed' and self._shares(owner):
             message = p.get('message')
             if not isinstance(message, str) or len(message)>500:raise ValueError('Невалидно известие за архив.')
             self.service.events.emit('archive.source.changed', message=message)

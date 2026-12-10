@@ -220,7 +220,8 @@ class CoreIntegrationTests(unittest.TestCase):
         self.addCleanup(service.jobs.pool.shutdown, cancel_futures=True)
         source = {'id': 'a'*64, 'name': 'Пробен архив'}
         service.settings.value['archives'][0].update(path='', sharedSource=source)
-        catalog = service.plugins.settings_path('shared-archives').parent/'SharedCatalogs'/'Client'/(source['id']+'.json')
+        service.shared_sources.provider = lambda: 'example-shares'  # the plugin is found by its capability
+        catalog = service.plugins.settings_path('example-shares').parent/'SharedCatalogs'/'Client'/(source['id']+'.json')
         directory = {'path': 'Telescope', 'kind': 'folder'}
         file = dict(path='Telescope/capture.fit', kind='file', bytes=5760, modified=1700000000000000000,
                     meta=dict(kind='frame', telescope='Telescope', frames=1, framesKnown=True,

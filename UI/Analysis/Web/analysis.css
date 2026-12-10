@@ -127,3 +127,7 @@
 .q-standard-result span{color:var(--muted)}
 .q-standard-result[data-review='true'] strong{color:var(--warning)}
 @media(max-width:600px){.q-frame-items.q-frame-standard .q-frame-row{grid-template-columns:auto minmax(0,1fr) auto}.q-standard-result{grid-column:2/-1;grid-row:2}}
+
+/* Beta 1.3 UI: without an inspection plugin the AI parts of "Качество на кадрите" are not shown. */
+.no-inspector [data-quality-mode="ai"],.no-inspector #q-ai-panel,.no-inspector #q-colors option[value="ai"]{display:none!important}
+.no-inspector .q-frame-items:not(.q-frame-thumbs) .q-frame-row,.no-inspector .q-frame-table-header{grid-template-columns:44px minmax(190px,2fr) repeat(9,minmax(70px,.65fr)) minmax(220px,1.8fr) minmax(90px,.7fr) 95px;min-width:1360px}

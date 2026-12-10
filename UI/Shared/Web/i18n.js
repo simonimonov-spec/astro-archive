@@ -166,7 +166,7 @@
     "table.sort": "Sort by this column. Click again to reverse the order.",
     "table.date": "Date", "table.observingNight": "Observation night", "table.modificationDay": "Modification day"
   });
-  const { languages, messages, pluginEnglish } = window.AstroArchiveLocales;
+  const { languages, messages } = window.AstroArchiveLocales;
   const staticText = {
     ".skip-link":"skip", ".brand strong":"app.brand", "[data-route='archive']":"nav.archive", "[data-route='plans']":"nav.plans", "[data-route='analysis']":"nav.analysis", "[data-route='preparation']":"nav.preparation", "#settings-open":"nav.settings",
     "#page-archive .eyebrow":"archive.eyebrow", "#archive-heading":"archive.title", "#page-archive .subtitle":"archive.subtitle", "#refresh span":"archive.refresh", ".sidebar-note .eyebrow":"archive.fast", ".sidebar-note p":"archive.lazy", "#loading":"folder.loading", "#empty h2":"folder.emptyTitle", "#empty [data-workspace]":"legacy.open",
@@ -223,7 +223,7 @@
     const capability = /^Няма включен плъгин за функцията „([a-z][a-z0-9_.-]{0,119})“\. Инсталирай и включи подходящия плъгин от Настройки → Плъгини; виж docs\/PLUGINS\.md\.$/.exec(source);
     return inLocale(locale) ?? (base !== locale ? inLocale(base) : undefined) ??
       (capability ? t("plugins.capabilityMissing", {capability: capability[1]}) : undefined) ??
-      (base === "bg" ? source : inLocale("en") ?? get(pluginEnglish[plugin?.id]) ?? source);
+      (base === "bg" ? source : inLocale("en") ?? source);
   }
   function permissionText(permission) {
     const key = "plugins.permission." + permission.id;

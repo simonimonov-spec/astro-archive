@@ -68,7 +68,7 @@ def validate(document):
     for item in document['plugins']:
         if not isinstance(item, dict):raise ValueError('Невалиден запис в каталога.')
         ident = item.get('id', '')
-        if not isinstance(ident, str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,63}', ident) or ident in seen or ident == 'ai-training':
+        if not isinstance(ident, str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,63}', ident) or ident in seen:
             raise ValueError('Невалиден публичен плъгин.')
         seen.add(ident)
         validate_package(item)
