@@ -194,13 +194,6 @@ def _fork(flow, at, port, kind, settings, name=''):
     return flow
 
 
-def _iasc():
-    flow = chain(('import', dict(source='folder'), 'Данни от IASC'), ('tool', dict(tool='program'), 'Пусни програма'),
-                 ('confirm', dict(text='Готови ли са резултатите от програмата?'), 'Ако е готово'), ('output', dict(target='archive'), 'Запиши и отчет'))
-    flow['links'] = [dict(l, port='yes') if l['from'] == 'b3' else l for l in flow['links']]
-    return validate(_fork(flow, 'b3', 'no', 'notify', dict(items=[dict(when='reached', text='Резултатите още не са готови.')]), 'Уведоми ме'))
-
-
 def _stacking():
     flow = chain(('import', dict(source='telescope', telescope=dict(fitsOnly=True))), ('wait', dict(quietMinutes=45)), ('quality', dict(threshold=50)),
                  ('plugin', dict(block='role:rate', values=dict(dropPercent=10))), ('filter', dict(field='filter', value=''), 'Махни лошите'), ('if', dict(kind='count', value=20), 'Ако останат ≥ 20'),
@@ -209,7 +202,7 @@ def _stacking():
     return validate(_fork(flow, 'b6', 'no', 'notify', dict(items=[dict(when='reached', text='Останаха твърде малко добри кадри.')]), 'Уведоми ме'))
 
 
-TEMPLATES = {'iasc': _iasc, 'stacking': _stacking}
+TEMPLATES = {'stacking': _stacking}
 
 
 def template(name):

@@ -508,7 +508,7 @@ class Service:
             return report
         return self.task('archive','Поставяне в проекта',work,'important')
     def plan_from_template(self,p):
-        """Beta 1.3 UI: a new automated project from a ready scheme (IASC campaign, stacking with checks)."""
+        """Beta 1.3 UI: a new automated project from a ready scheme (stacking with checks)."""
         from Backend.Plans import flow
         scheme=flow.template(p.get('template'))
         plan=self.plans.save(dict(type='auto',name=p.get('name'),description=p.get('description','')))

@@ -14,8 +14,8 @@
       shown: 'Показани', noShown: 'Отбележи с окото във „Файлове“ кои снимки и графики да се виждат тук.', show: 'Покажи в прегледа', 
       intake: 'Внасяне в проекта', intakeAuto: 'Автоматично: всеки нов кадър на обектите', intakeManual: 'Ръчно: избирам проекта при внасяне', end: 'Край на проекта',
       e_never: 'Безкраен', e_goals: 'При постигнати цели', e_date: 'На дата', e_frames: 'След брой кадри', e_hours: 'След часове експозиция', endValue: 'Стойност', ended: 'Завършен на {date}',
-      template: 'Започни от', blank: 'Празен проект', blankHint: 'Само име и описание; опциите се включват после.', t_iasc: 'IASC кампания', t_iascHint: 'Данни от кампанията → програма → готово ли е → архив и отчет. Името на проекта е името на кампанията.',
-      t_stacking: 'Стакване с проверка', t_stackingHint: 'Телескоп → край на нощта → оценка → махни лошите → Siril → одобрение → архив.', campaign: 'Име на кампанията',
+      template: 'Започни от', blank: 'Празен проект', blankHint: 'Само име и описание; опциите се включват после.',
+      t_stacking: 'Стакване с проверка', t_stackingHint: 'Телескоп → край на нощта → оценка → махни лошите → Siril → одобрение → архив.',
       copy: 'Копирай', paste: 'Постави', pasted: 'В проекта са добавени {count} файла (без копиране).', pasteReport: 'Добавени от архива: {linked} · внесени: {imported} · вече ги има: {duplicates} · грешки: {errors}',
       oneArchive: 'Копирани са само файловете от първия архив.', nothingToPaste: 'Няма нищо за поставяне.',
       newProject: 'Нов проект', optional: 'по желание', materials: 'Група материали', materialsDefault: 'Материали', materialsHint: 'Тук влиза всичко, внесено в проекта отвън.',
@@ -47,8 +47,8 @@
       shown: 'Shown', noShown: 'Mark images and charts with the eye in “Files” to show them here.', show: 'Show in the overview', 
       intake: 'Intake', intakeAuto: 'Automatic: every new frame of the objects', intakeManual: 'Manual: I choose the project when importing', end: 'Project end',
       e_never: 'Never ends', e_goals: 'When the goals are reached', e_date: 'On a date', e_frames: 'After a number of frames', e_hours: 'After exposure hours', endValue: 'Value', ended: 'Finished on {date}',
-      template: 'Start from', blank: 'Blank project', blankHint: 'Only a name and a description; options are switched on later.', t_iasc: 'IASC campaign', t_iascHint: 'Campaign data → program → is it ready → archive and report. The project name is the campaign name.',
-      t_stacking: 'Stacking with checks', t_stackingHint: 'Telescope → end of night → rating → drop bad frames → Siril → approval → archive.', campaign: 'Campaign name',
+      template: 'Start from', blank: 'Blank project', blankHint: 'Only a name and a description; options are switched on later.',
+      t_stacking: 'Stacking with checks', t_stackingHint: 'Telescope → end of night → rating → drop bad frames → Siril → approval → archive.',
       copy: 'Copy', paste: 'Paste', pasted: '{count} files added to the project (nothing copied).', pasteReport: 'Added from the archive: {linked} · imported: {imported} · already there: {duplicates} · errors: {errors}',
       oneArchive: 'Only the files of the first archive were copied.', nothingToPaste: 'Nothing to paste.',
       newProject: 'New project', optional: 'optional', materials: 'Materials group', materialsDefault: 'Materials', materialsHint: 'Everything brought into the project from outside goes here.',
@@ -558,10 +558,10 @@
       let template = '';
       const nameField = field(L('name'), name);
       const cards = node('div', null, 'flow-cards plans-templates');
-      for (const [key, icon, title, hint] of [['', '◎', 'blank', 'blankHint'], ['iasc', '⇄', 't_iasc', 't_iascHint'], ['stacking', '⟳', 't_stacking', 't_stackingHint']]) {
+      for (const [key, icon, title, hint] of [['', '◎', 'blank', 'blankHint'], ['stacking', '⟳', 't_stacking', 't_stackingHint']]) {
         const card = node('button', null, 'flow-card'); card.type = 'button'; card.setAttribute('aria-pressed', String(key === template));
         card.append(node('span', icon), node('strong', L(title)), node('small', L(hint)));
-        card.onclick = () => { template = key; for (const c of cards.children) c.setAttribute('aria-pressed', String(c === card)); nameField.firstChild.textContent = L(key === 'iasc' ? 'campaign' : 'name'); };
+        card.onclick = () => { template = key; for (const c of cards.children) c.setAttribute('aria-pressed', String(c === card));  };
         cards.append(card);
       }
       const actions = node('div', null, 'function-actions');
