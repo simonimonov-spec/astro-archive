@@ -33,5 +33,13 @@
       "name": "Състояние на дистанционната връзка"
     }
   ],
-  "logo": "logo.png"
+  "logo": "logo.png",
+  "translations": {
+    "en": {
+      "Astro Archive с доверен HTTPS през Tailscale VPN или LAN със собствен доверен сертификат. Сдвояване, защитени сесии и автоматично подновяване. Без публично публикуване.": "Connect to Astro Archive over trusted HTTPS using Tailscale VPN or LAN. Supports pairing, protected sessions and automatic renewal.",
+      "Избор на връзка, адрес, код за сдвояване и свързани устройства.": "Select a connection, address, pairing code and connected devices.",
+      "Връзка със сървъра": "Server connection",
+      "Качество на връзката и време за отговор на това устройство.": "Connection quality and response time for this device."
+    }
+  }
 }
