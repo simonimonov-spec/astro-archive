@@ -783,6 +783,18 @@
         "destination": "UI/Tools/Web/tools.css"
       },
       {
+        "source": "Backend/Tools/compare.py",
+        "destination": "Backend/Tools/compare.py"
+      },
+      {
+        "source": "UI/Tools/Web/compare.js",
+        "destination": "UI/Tools/Web/compare.js"
+      },
+      {
+        "source": "UI/Tools/Web/compare.css",
+        "destination": "UI/Tools/Web/compare.css"
+      },
+      {
         "source": "tests/test_tool_history.py",
         "destination": "tests/test_tool_history.py"
       },

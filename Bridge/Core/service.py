@@ -12,6 +12,7 @@ from Backend.Archive import formats, templates
 from Backend.Analysis.quality import Quality
 from Backend.Imaging.viewer import Viewer
 from Backend.Preparation.workflow import Workflow
+from Backend.Tools import compare as compare_tool
 from Backend.Preparation.exchange import Exchange
 from Bridge.Core.protocol import Router
 from Bridge.Core.commands import CORE_COMMANDS, CORE_ROUTES
@@ -145,6 +146,7 @@ class Service:
             'tools.programs.update':lambda p:self.tool_programs.update(p.get('id'),p.get('name'),p.get('stacksOnly')),
             'tools.programs.remove':lambda p:self.tool_programs.remove(p.get('id')),
             'tools.programs.run':lambda p:self.tool_programs.run(p.get('id'),p.get('ids') or []),
+            'tools.compare.measure':lambda p:compare_tool.measure(self.catalog,str(p.get('id',''))),
             'dialog.focus':lambda p:self.dialogs.focus(),
             'diagnostics.database':lambda p:self.database_diagnostics.summary(),
             'diagnostics.database.find':lambda p:self.database_diagnostics.find(p.get('name'),p.get('limit',20)),

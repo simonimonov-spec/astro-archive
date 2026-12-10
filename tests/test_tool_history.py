@@ -47,6 +47,35 @@ class ToolHistoryTests(test_plans.PlanTests):
             programs.run(ident, [rows[0]['id']])  # only stacks, and a frame was chosen
         self.assertEqual(programs.remove(ident)['programs'], [])
 
+    def test_compare_measures_stars_of_a_file(self):
+        from Backend.Tools import compare
+        import numpy as np
+        from astropy.io import fits
+        row = self.catalog.query(dict(archive='frames'), slim=True)[0]
+        y, x = np.mgrid[:128, :128]
+        image = np.random.default_rng(2).normal(100, 3, (128, 128))
+        for cy, cx in ((30, 40), (70, 90), (100, 20), (50, 60)):
+            image += 3000 * np.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (2 * 1.5 ** 2))
+        fits.writeto(self.catalog.path(row['id']), image.astype(np.float32), overwrite=True)
+        result = compare.measure(self.catalog, row['id'])
+        self.assertEqual(result['stars'], 4)
+        self.assertAlmostEqual(result['fwhm'], 2.355 * 1.5, delta=.5)
+        self.assertIsNone(result['fwhmArcsec'])  # no scale in the header
+
+    def test_same_stretch_reuses_the_reference_levels(self):
+        import numpy as np
+        from Backend.Imaging.display import mtf, stretch
+        rng = np.random.default_rng(1)
+        first, second = rng.normal(100, 5, (64, 64)), rng.normal(400, 20, (64, 64))
+        _, levels = stretch(first, dict(mode=0))
+        shown, used = stretch(second, dict(mode=0, fixed=levels))
+        self.assertEqual(used, levels)
+        expected = mtf((second - levels[0]['black']) / (levels[0]['white'] - levels[0]['black']), levels[0]['midtones'])
+        self.assertTrue(np.allclose(shown, np.clip(expected, 0, 1)))
+        for bad in ([dict(black=1, white=0, midtones=.5)], 'x'):
+            with self.assertRaises(ValueError):
+                stretch(second, dict(mode=0, fixed=bad))
+
     # The plan tests are inherited; skip running them twice.
     test_validation = test_plan_gathers_target_data_and_goals = test_groups_and_manual_items = None
     test_import_into_plan_sets_object = test_export_copies_and_lists_files = test_delete_needs_confirmation_and_keeps_files = None

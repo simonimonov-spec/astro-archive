@@ -77,7 +77,7 @@
       choice.ondblclick = () => { state.tool = tool.id; openTool().catch(fail); };
       return choice;
     };
-    list.append(...tools.filter(tool => !tool.plugin).map(item));
+    list.append(...tools.filter(tool => !tool.plugin).sort((a, b) => (a.id === 'program') - (b.id === 'program')).map(item));  // "Run a program" stays last
     const plugins = tools.filter(tool => tool.plugin);
     if (plugins.length) list.append(node('p', t('fromPlugins'), 'tools-group'), ...plugins.map(item));
 

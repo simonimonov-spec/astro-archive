@@ -319,6 +319,10 @@
   return {state:snapshot, from, next(viewerId){if(id!==viewerId||!dialog?.open||loading)return;const next=$('next');if(!next.disabled)next.click();else error(t('noNext'));},connect(options){call=options.call;},languageChanged:translate,event(message){if(message.name==='viewer.closed'){close(true);return;}if(message.name==='viewer.loading')opening(message);else if(message.name==='viewer.loaded')accept(message.document,true);else if(message.name==='viewer.problem'&&id===message.id){busy(false);error(message.error);}},
     openComparisonFrame,
     viewport:transformState,
+    // Beta 1.3 UI: Compare frames reads one window's stretch and gives it to the others.
+    display:()=>frame&&!loading?{display:pendingDisplay||displaySettings(),parameters:frame.stretchParameters,options:frame.options}:null,
+    setDisplay(value){if(!frame)return;displayDocument({...frame,...value});pendingDisplay={...value};renderSerial++;clearTimeout(debounce);enableControls();debounce=setTimeout(render,60);},
+    name:()=>frame?.name||'',
     syncViewport({zoom,centerX,centerY}){
       restoreTransform({zoom,centerX,centerY,rotation,flipX,flipY,fitting:false});
     },
@@ -382,4 +386,5 @@
     dialog.querySelector('.viewer-stage').focus({preventScroll:true});
   }
   window.AstroArchiveViewer = createViewer();
+  window.AstroArchiveViewer.pane = createViewer; // Beta 1.3 UI: windows of Compare frames
 })();
