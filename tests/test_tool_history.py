@@ -1,6 +1,7 @@
 # Beta 1.3 UI
 """Tools: history entries and the project files handed to a tool. Temp folders only."""
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from Backend.Tools import history as history_module
@@ -75,6 +76,53 @@ class ToolHistoryTests(test_plans.PlanTests):
         for bad in ([dict(black=1, white=0, midtones=.5)], 'x'):
             with self.assertRaises(ValueError):
                 stretch(second, dict(mode=0, fixed=bad))
+
+    def _star_frames(self):
+        """Three frames of one star field, shifted, written over the test files; times out of order."""
+        import numpy as np
+        from astropy.io import fits
+        rows = self.catalog.query(dict(archive='frames'), slim=True)[:3]
+        y, x = np.mgrid[:96, :96]
+        stars = np.random.default_rng(3).uniform(15, 80, (12, 2))
+        for row, (dy, dx), hour in zip(rows, ((0, 0), (3, -2), (-4, 5)), ('23', '21', '22')):
+            image = np.random.default_rng(int(hour)).normal(100, 2, (96, 96))
+            for sy, sx in stars:
+                image += 2000 * np.exp(-((x - sx - dx) ** 2 + (y - sy - dy) ** 2) / 4)
+            header = fits.Header(); header['DATE-OBS'] = f'2026-10-01T{hour}:00:00'; header['OBJECT'] = 'M31'
+            fits.writeto(self.catalog.path(row['id']), image.astype(np.float32), header, overwrite=True)
+        return rows
+
+    def test_gif_frames_go_in_time_order_and_line_up(self):
+        import numpy as np
+        from Backend.Tools import gif
+        rows = self._star_frames()
+        items = [(r['id'], self.catalog.path(r['id'])) for r in rows]
+        frames = gif.render(items, 96, align=True)
+        self.assertEqual([key for key, _, _ in frames], [rows[1]['id'], rows[2]['id'], rows[0]['id']])
+        from Backend.Tools.gif import Gif
+        shown = Gif(self.catalog, self.plans).preview([r['id'] for r in rows], True, True, None, None)['frames']
+        self.assertEqual([f['name'] for f in shown], [self.catalog.path(r['id']).name for r in (rows[1], rows[2], rows[0])])
+        def error(result):
+            first, *others = [np.asarray(image, float)[10:-10, 10:-10] for _, image, _ in result]
+            return max(np.abs(other - first).mean() for other in others)
+        self.assertLess(error(frames), error(gif.render(items, 96, align=False)) / 2)
+
+    def test_gif_is_saved_next_to_the_frames_and_in_the_project(self):
+        from PIL import Image
+        from Backend.Tools.gif import Gif
+        rows = self._star_frames()
+        maker = Gif(self.catalog, self.plans)
+        ids = [r['id'] for r in rows]
+        result = maker.save(ids, edge=96, fps=4, pingpong=True, crop=dict(x=.25, y=.25, w=.5, h=.5))
+        with Image.open(result['path']) as made:
+            self.assertEqual((made.n_frames, made.size), (4, (48, 48)))  # 3 frames and one back
+        self.assertEqual(Path(result['path']).parent, self.catalog.path(rows[0]['id']).parent)
+        plan = self.plans.save(dict(name='Юпитер', targets=['M31']))['id']
+        self.assertTrue(maker.save(ids, edge=96, target='project', plan=plan)['project'])
+        group = next(g for g in self.plans.groups(plan) if g['name'] == 'Резултати')
+        self.assertEqual(group['count'], 1)
+        with self.assertRaises(ValueError):
+            maker.save(ids, crop=dict(x=.9, y=0, w=.5, h=1))
 
     # The plan tests are inherited; skip running them twice.
     test_validation = test_plan_gathers_target_data_and_goals = test_groups_and_manual_items = None

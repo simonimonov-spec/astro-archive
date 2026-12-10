@@ -485,12 +485,7 @@ class Automation:
 
     def _results_group(self, plan, block):
         """Every output keeps its results in a group of the project, seen from the archive too."""
-        name = 'Резултати' + (f' · {block["name"]}' if block['name'] else '')
-        found = next((g for g in self.plans.groups(plan) if g['kind'] == 'manual' and g['name'] == name), None)
-        try:
-            return (found or self.plans.save_group(plan, dict(name=name, kind='manual')))['id']
-        except ValueError:
-            return None
+        return self.plans.results_group(plan, 'Резултати' + (f' · {block["name"]}' if block['name'] else ''))
 
     def _place(self, ids, folder):
         """Move the results into a folder of their archive; the archive sorts them below it."""

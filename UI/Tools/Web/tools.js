@@ -263,6 +263,6 @@
       draw(await P().call('tools.programs.list'));
     } });
 
-  window.AstroArchiveTools = { show, register, unregister, back, openById, context, translate: render, current: () => state.open };
+  window.AstroArchiveTools = { show, register, unregister, back, openById, context, translate: render, current: () => state.open, from: () => state.from };
   connect();
 })();

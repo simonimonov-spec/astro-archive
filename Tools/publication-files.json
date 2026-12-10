@@ -795,6 +795,18 @@
         "destination": "UI/Tools/Web/compare.css"
       },
       {
+        "source": "Backend/Tools/gif.py",
+        "destination": "Backend/Tools/gif.py"
+      },
+      {
+        "source": "UI/Tools/Web/gif.js",
+        "destination": "UI/Tools/Web/gif.js"
+      },
+      {
+        "source": "UI/Tools/Web/gif.css",
+        "destination": "UI/Tools/Web/gif.css"
+      },
+      {
         "source": "tests/test_tool_history.py",
         "destination": "tests/test_tool_history.py"
       },

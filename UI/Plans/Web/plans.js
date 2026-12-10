@@ -649,5 +649,5 @@
   // From a notice: a clean start in that project (no group or filters left from another one).
   async function openProject(id) { if (!built) build(); await refresh(); await open(id); }
   const states = map => { state.auto = map || {}; if (built) renderList(); };
-  window.AstroArchivePlans = { show, refresh, L, openProject, states, selectedFiles };
+  window.AstroArchivePlans = { show, refresh, L, openProject, states, selectedFiles, currentPlan: () => state.plan?.id || '' };
 })();

@@ -48,6 +48,8 @@ class Service:
         from Backend.Tools.history import History as ToolHistory
         self.tool_history=ToolHistory(self.store)
         from Backend.Tools.programs import Programs as ToolPrograms
+        from Backend.Tools.gif import Gif
+        self.tool_gif=Gif(self.catalog,self.plans)
         self.tool_programs=ToolPrograms(self.settings,self.catalog,lambda:self.dialogs.choose('file',title='Избери програма',filetypes=[('Програми','*.exe')]))
         from Backend.Plans.automation import Automation
         service=self
@@ -147,6 +149,8 @@ class Service:
             'tools.programs.remove':lambda p:self.tool_programs.remove(p.get('id')),
             'tools.programs.run':lambda p:self.tool_programs.run(p.get('id'),p.get('ids') or []),
             'tools.compare.measure':lambda p:compare_tool.measure(self.catalog,str(p.get('id',''))),
+            'tools.gif.preview':lambda p:self.task('tools','Създаване на GIF',lambda c,r:self.tool_gif.preview(p.get('ids') or [],p.get('align') is not False,p.get('same') is not False,c,r)),
+            'tools.gif.save':self.save_gif,
             'dialog.focus':lambda p:self.dialogs.focus(),
             'diagnostics.database':lambda p:self.database_diagnostics.summary(),
             'diagnostics.database.find':lambda p:self.database_diagnostics.find(p.get('name'),p.get('limit',20)),
@@ -877,6 +881,18 @@ class Service:
         if method=='python.analysis.export':return self.export_report(p)
         if method=='python.analysis.result':return self.quality.load(p['id'],bool(p.get('compact')))
         raise ValueError('Неподдържана команда: '+method)
+
+    def save_gif(self, p):
+        # The folder is chosen here, before the task starts, like the other folder choices.
+        folder = None
+        if p.get('target') == 'folder':
+            folder = self.dialogs.choose('folder', title='Къде да се запише GIF-ът')
+            if not folder:
+                return dict(cancelled=True)
+        return self.task('tools', 'Запис на GIF', lambda c, r: self.tool_gif.save(
+            p.get('ids') or [], p.get('edge', 640), p.get('fps', 8), p.get('align') is not False, p.get('same') is not False,
+            p.get('crop'), p.get('timestamp') is not False, p.get('pingpong') is True, p.get('target', 'frames'),
+            str(p.get('plan') or ''), folder, c, r))
 
     def open_viewer(self, p, comparison=False):
         if p.get('id','').startswith('shared-'):

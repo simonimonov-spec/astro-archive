@@ -241,6 +241,14 @@ class Plans:
             result.append(group)
         return result
 
+    def results_group(self, plan, name='Резултати'):
+        """The project's manual group for results (made when missing); its id, or None."""
+        found = next((g for g in self.groups(plan) if g['kind'] == 'manual' and g['name'] == name), None)
+        try:
+            return (found or self.save_group(plan, dict(name=name, kind='manual')))['id']
+        except ValueError:
+            return None
+
     def save_group(self, plan, group):
         self._load(plan)
         if not isinstance(group, dict):
