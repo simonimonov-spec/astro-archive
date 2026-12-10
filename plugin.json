@@ -50,7 +50,22 @@
     {
       "id": "inspector.quality.v1",
       "title": "AI индекс на качество без диаграма",
-      "command": "quality_api"
+      "command": "quality_api",
+      "block": {
+        "name": "AI оценка",
+        "role": "rate",
+        "note": "Оценява кадрите с AI и махва най-лошите от всяка нощ. Махнатите остават в архива, отбелязани „изключени“.",
+        "settings": [
+          {
+            "key": "dropPercent",
+            "label": "Махни най-лошите, %",
+            "type": "number",
+            "min": 0,
+            "max": 60,
+            "default": 10
+          }
+        ]
+      }
     }
   ]
 }

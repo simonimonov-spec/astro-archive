@@ -3,14 +3,49 @@
 Runs the existing pipeline, AI scoring and the whole-series check (as the chart does) on the given
 frame IDs, so a frame inside a series event gets the same index here as on the chart. No chart,
 no annotations, and the visible inspection result is not replaced. One job at a time, ticket based."""
-import threading,time,uuid
+import math,threading,time,uuid
 
 MAX_IDS=5000
+
+def worst(scores,nights,percent):
+    """IDs of the worst ``percent`` per night; frames without a score are kept."""
+    by_night={}
+    for ident,value in scores.items():
+        if value is not None:by_night.setdefault(nights.get(ident,''),[]).append((value,ident))
+    removed=[]
+    for rated in by_night.values():
+        rated.sort();removed+=[ident for _,ident in rated[:math.floor(len(rated)*percent/100)]]
+    return removed
+
+def block(inspector,p,jobs):
+    """The "AI оценка" block of the plan automation (Astro Archive Beta 1.3): the worst share per night leaves the run."""
+    op=p.get('operation')
+    if op=='block-start':
+        settings=p.get('settings') if isinstance(p.get('settings'),dict) else {}
+        percent=settings.get('dropPercent',10)
+        if type(percent) not in (int,float) or not 0<=percent<=60:raise ValueError('„Махни най-лошите“ е от 0 до 60 %.')
+        if not percent:return dict(ticket='none',message='Нищо не се отхвърля (0 %).')
+        nights=p.get('nights') if isinstance(p.get('nights'),dict) else {}
+        started=invoke(inspector,dict(operation='score-start',ids=p.get('ids')))
+        with inspector.training_lock:jobs[started['ticket']].update(drop=percent,nights={str(k):str(v) for k,v in nights.items()})
+        return dict(ticket=started['ticket'],message=f'AI оценка на {len(p.get("ids") or [])} кадъра…')
+    ticket=p.get('ticket')
+    if op=='block-cancel':
+        return invoke(inspector,dict(operation='score-cancel',ticket=ticket)) if ticket!='none' else {}
+    if ticket=='none':return dict(state='done',exclude=[],message='Нищо не се отхвърля (0 %).')
+    status=invoke(inspector,dict(operation='score-status',ticket=ticket))
+    if status['state']=='running':return dict(state='running',message=f"AI оценка · {round(100*status['fraction'])} %")
+    if status['state']!='completed':return dict(state='error',message='AI оценката не завърши: '+str(status.get('message','')))
+    with inspector.training_lock:job=jobs[ticket];drop,nights=job.get('drop',0),job.get('nights',{})
+    scores=invoke(inspector,dict(operation='score-result',ticket=ticket))['scores']
+    excluded=worst(scores,nights,drop)
+    return dict(state='done',exclude=excluded,message=f'отхвърлени {len(excluded)}')
 
 def invoke(inspector,p):
     op=p.get('operation')
     jobs=inspector.__dict__.setdefault('quality_jobs',{})
     if op=='available':return dict(ok=True)
+    if op in ('block-start','block-status','block-cancel'):return block(inspector,p,jobs)
     if op in ('score-status','score-result','score-cancel'):
         with inspector.training_lock:
             job=jobs.get(p.get('ticket'))
@@ -54,7 +89,7 @@ def invoke(inspector,p):
         finally:
             inspector.busy=False;inspector.publish()
     try:
-        task=inspector.ctx.task('AI качество · за автоматично стакване',work,section='preparation',tier='ambient')
+        task=inspector.ctx.task('AI качество · за автоматизацията',work,section='tools',tier='ambient')
         return dict(ticket=ticket,**task)
     except Exception:
         with inspector.training_lock:jobs.pop(ticket,None);inspector.busy=False
