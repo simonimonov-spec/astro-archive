@@ -1,0 +1,32 @@
+/* Beta 1.3 UI: Image plate solver. Picture with the overlay, result on the right, files below. */
+.tool-solver { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 8px; min-height: 0; }
+.solver-top { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 8px; min-height: 0; }
+.solver-stage { position: relative; display: flex; align-items: center; justify-content: center; min-height: 0; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: #05080d; }
+.solver-frame { position: relative; }
+.solver-frame img { display: block; width: 100%; height: 100%; }
+.solver-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; }
+.solver-overlay polyline { fill: none; vector-effect: non-scaling-stroke; }
+.solver-grid { stroke: rgb(120 180 255 / .45); stroke-width: 1; }
+.solver-line { stroke: rgb(255 205 120 / .7); stroke-width: 1.5; }
+.solver-overlay text { font-family: inherit; paint-order: stroke; stroke: rgb(0 0 0 / .75); stroke-width: 3px; stroke-linejoin: round; }
+.solver-grid-label { fill: rgb(150 195 255 / .9); }
+.solver-constellation { fill: #ffd79a; font-style: italic; letter-spacing: .06em; text-transform: uppercase; }
+.solver-star { fill: #f2f2f2; }
+circle.solver-star { fill: none; stroke: #f2f2f2; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.solver-object { fill: #8fe3ff; }
+circle.solver-object { fill: none; stroke: #8fe3ff; stroke-width: 1.2; vector-effect: non-scaling-stroke; }
+.solver-message { position: absolute; inset: auto 16px 50% 16px; margin: 0; text-align: center; color: var(--muted); }
+.solver-message[hidden] { display: none; }
+.solver-result { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: hidden; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); font-size: .88rem; }
+.solver-result h3 { margin: 0; font-size: .95rem; }
+.solver-facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 0; }
+.solver-facts dt { color: var(--muted); }
+.solver-facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.solver-options { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
+.solver-details { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+.solver-result .primary-button { flex: none; }
+.solver-files { display: flex; gap: 6px; overflow-x: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.solver-file { flex: none; padding: 5px 10px; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: var(--text); font-size: .84rem; white-space: nowrap; }
+.solver-file[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-surface); }
+.solver-file[data-state="solved"] { color: var(--success); }
+.solver-file[data-state="failed"] { color: var(--warning); }

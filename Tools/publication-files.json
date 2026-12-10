@@ -807,6 +807,30 @@
         "destination": "UI/Tools/Web/gif.css"
       },
       {
+        "source": "Backend/Tools/solver.py",
+        "destination": "Backend/Tools/solver.py"
+      },
+      {
+        "source": "Backend/Tools/data/sky.json",
+        "destination": "Backend/Tools/data/sky.json"
+      },
+      {
+        "source": "Backend/Tools/data/sky-LICENSE.txt",
+        "destination": "Backend/Tools/data/sky-LICENSE.txt"
+      },
+      {
+        "source": "UI/Tools/Web/solver.js",
+        "destination": "UI/Tools/Web/solver.js"
+      },
+      {
+        "source": "UI/Tools/Web/solver.css",
+        "destination": "UI/Tools/Web/solver.css"
+      },
+      {
+        "source": "tests/test_plate_solver.py",
+        "destination": "tests/test_plate_solver.py"
+      },
+      {
         "source": "tests/test_tool_history.py",
         "destination": "tests/test_tool_history.py"
       },

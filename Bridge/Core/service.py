@@ -50,6 +50,8 @@ class Service:
         from Backend.Tools.programs import Programs as ToolPrograms
         from Backend.Tools.gif import Gif
         self.tool_gif=Gif(self.catalog,self.plans)
+        from Backend.Tools.solver import Solver
+        self.tool_solver=Solver(self.catalog,self.viewer)
         self.tool_programs=ToolPrograms(self.settings,self.catalog,lambda:self.dialogs.choose('file',title='Избери програма',filetypes=[('Програми','*.exe')]))
         from Backend.Plans.automation import Automation
         service=self
@@ -151,6 +153,7 @@ class Service:
             'tools.compare.measure':lambda p:compare_tool.measure(self.catalog,str(p.get('id',''))),
             'tools.gif.preview':lambda p:self.task('tools','Създаване на GIF',lambda c,r:self.tool_gif.preview(p.get('ids') or [],p.get('align') is not False,p.get('same') is not False,c,r)),
             'tools.gif.save':self.save_gif,
+            'tools.solver.solve':lambda p:self.task('tools','Plate solver',lambda c,r:self.tool_solver.solve(str(p.get('id','')),p.get('useHeader') is not False,p.get('write') is True,c,r)),
             'dialog.focus':lambda p:self.dialogs.focus(),
             'diagnostics.database':lambda p:self.database_diagnostics.summary(),
             'diagnostics.database.find':lambda p:self.database_diagnostics.find(p.get('name'),p.get('limit',20)),
