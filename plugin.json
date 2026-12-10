@@ -15,7 +15,9 @@
       "id": "local-sharing",
       "slot": "settings",
       "title": "Shared Archives · Връзки между приложенията",
-      "clients": ["desktop"]
+      "clients": [
+        "desktop"
+      ]
     },
     {
       "id": "archive-source",
@@ -24,8 +26,14 @@
       "mode": "append",
       "presentation": "inline",
       "title": "Споделен архив",
-      "archiveIds": ["frames", "stacks", "photos"],
-      "clients": ["desktop"]
+      "archiveIds": [
+        "frames",
+        "stacks",
+        "photos"
+      ],
+      "clients": [
+        "desktop"
+      ]
     },
     {
       "id": "state",
@@ -47,5 +55,44 @@
       "command": "status",
       "name": "Състояние на шифрованото LAN споделяне"
     }
-  ]
+  ],
+  "translations": {
+    "en": {
+      "Споделени архиви за кадри, стакове и снимки между копия на Astro Archive през LAN или VPN. Свързване с еднократен код, позволени устройства и шифрован трафик.": "Share frame, stack and image archives between Astro Archive installations over LAN or VPN, with one-time pairing codes, allowed devices and encrypted traffic.",
+      "Споделяне на архиви през шифрован SMB 3 в LAN и пробен режим за автоматично откриване, преглед и защитен запис между две копия на Astro Archive на един Windows компютър.": "Share frame, stack and image archives between Astro Archive installations over LAN or VPN, with one-time pairing codes, allowed devices and encrypted traffic.",
+      "Shared Archives · Връзки между приложенията": "Shared Archives · Device connections",
+      "Споделен архив": "Shared archive",
+      "Споделени LAN архиви": "Shared LAN archives",
+      "Споделен архив…": "Shared archive…",
+      "Получател": "Receiver",
+      "Настройки на хоста": "Host settings",
+      "Контрол на сървъра": "Server controls",
+      "Режим на Shared Archives": "Shared Archives mode",
+      "Адрес на сървъра": "Server address",
+      "Копирай адреса": "Copy address",
+      "Копирай нов код за свързване": "Copy new pairing code",
+      "Споделени архиви": "Shared archives",
+      "Действия в споделените архиви": "Shared archive activity",
+      "Връзки с други устройства": "Connections to other devices",
+      "Достъпни архиви": "Available archives",
+      "Файлове": "Files",
+      "Отказ": "Cancel",
+      "Добави устройство": "Add device",
+      "Копиран адрес": "Copied address",
+      "Еднократен код": "One-time code",
+      "Свържи с код": "Pair using code",
+      "Преглед на работното копие": "Preview working copy",
+      "Изпрати редакцията": "Send edited file",
+      "Освободи файла": "Release file",
+      "Заключи за редакция": "Lock for editing",
+      "Кадри": "Frames",
+      "Стакове": "Stacks",
+      "Снимки": "Images",
+      "Архив на кадри": "Frame archive",
+      "Архив на стакове": "Stack archive",
+      "Архив на снимки": "Image archive",
+      "Споделени източници за кадри, стакове и снимки, дискова справка и измерено време за отговор между две копия на Astro Archive на един Windows компютър. Шифрован SMB 3 за споделяне между компютри.": "Share frame, stack and image archives between Astro Archive installations over LAN or VPN, with one-time pairing codes, allowed devices and encrypted traffic.",
+      "Шифровано LAN/VPN споделяне с еднократен код, позволени устройства и ключ за откачане на получателя.": "Share frame, stack and image archives between Astro Archive installations over LAN or VPN, with one-time pairing codes, allowed devices and encrypted traffic."
+    }
+  }
 }

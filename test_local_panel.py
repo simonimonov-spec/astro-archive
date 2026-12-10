@@ -2,7 +2,6 @@
 import importlib
 import tempfile
 import threading
-import uuid
 import unittest
 from pathlib import Path
 
@@ -268,23 +267,7 @@ class LocalPanelTests(unittest.TestCase):
                                                    lambda *_: None)
                 self.assertTrue(any(path.suffix==".fit" for path in work.iterdir()))
                 self.assertIsNotNone(exported)
-                returning = root / "returning"
-                returning.mkdir()
-                output = returning / "returned.fit"
-                fits.writeto(output, np.full((16,16),77,dtype=np.int16))
-                from Backend.Foundation.branding import marker
-                from Backend.Foundation.runtime import atomic_json
-                job_id = uuid.uuid4().hex
-                service.workflow.save(dict(id=job_id, state="waiting", workspace=str(returning),
-                                           baseline={}, created=[], asStack=False,
-                                           resultArchive="frames", ids=[imported_id], started=1))
-                atomic_json(marker(returning,"session"), dict(id=job_id))
-                finish = service.wait_task(service.call("python.preparation.finish",
-                    {"id":job_id,"outputs":[output.name],"confirmed":True}))
-                self.assertEqual(finish["state"], "completed")
-                returned_id, = finish["imported"]
-                record = service.catalog.record(returned_id)
-                self.assertEqual(fits.getdata(source / record["relative"])[0,0], 77)
+                # Beta 1.3 UI: "С връщане" (returning results from an outside program) was removed from the core.
             finally:
                 client_manager.unload("shared-archives")
                 host_manager.unload("shared-archives")
