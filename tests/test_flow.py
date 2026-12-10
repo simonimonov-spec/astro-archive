@@ -4,9 +4,9 @@ import unittest
 from pathlib import Path
 
 from Backend.Plans import flow
-from Backend.Plans.automation import AI, SIRIL, Automation
+from Backend.Plans.automation import Automation
 from tests import test_plans
-from tests.test_automation import FakeCapabilities
+from tests.test_automation import RATE, STACK, FakeCapabilities
 
 
 class FlowValidationTests(unittest.TestCase):
@@ -31,14 +31,17 @@ class FlowValidationTests(unittest.TestCase):
         older = flow.validate(dict(blocks=[dict(id='b1', type='import'), dict(id='b2', type='program', settings=dict(program='p1'))], links=[]))
         self.assertEqual((older['blocks'][1]['type'], older['blocks'][1]['settings']), ('tool', dict(tool='program', program='p1')))
         old = flow.from_legacy(dict(watchFolder='C:/capture', quietMinutes=30, rate=dict(enabled=False), stack=dict(enabled=True)))
-        self.assertEqual([b['type'] for b in old['blocks']], ['import', 'wait', 'siril', 'output'])
+        self.assertEqual([b['type'] for b in old['blocks']], ['import', 'wait', 'plugin', 'output'])
+        self.assertEqual(old['blocks'][2]['settings']['block'], 'role:stack')  # the core names no plugin
+        saved = flow.validate(flow.chain(('import', {}), ('ai', dict(dropPercent=20))))  # a scheme saved before
+        self.assertEqual(saved['blocks'][1]['settings'], dict(block='role:rate', values=dict(dropPercent=20)))
 
 
 class FlowRunTests(test_plans.PlanTests):
     def setUp(self):
         super().setUp()
         self.now = 10_000_000_000.0
-        self.caps = FakeCapabilities(ai=False, siril=False)
+        self.caps = FakeCapabilities(rate=False, stack=False)
         self.automation = Automation(self.plans, self.caps, self.catalog.events, clock=lambda: self.now)
         self.plan = self.plans.save({'name': 'Андромеда', 'targets': ['M31']})['id']
 
@@ -97,9 +100,9 @@ class FlowRunTests(test_plans.PlanTests):
         self.assertEqual(len([p for p in target.rglob('*.fits')]), 3)
 
     def test_missing_plugin_blocks_are_skipped_and_named(self):
-        state = self.run_scheme(('import', {}), ('ai', dict(dropPercent=20)), ('siril', {}))
-        self.assertIn('AI', state['message'])
-        self.assertIn('Siril', state['message'])
+        state = self.run_scheme(('import', {}), ('plugin', dict(block=RATE), 'Оценка'), ('plugin', dict(block='role:stack')))
+        self.assertIn('Оценка', state['message'])
+        self.assertEqual(state['message'].count('не е включен'), 2)
 
     def test_telescope_options_reach_the_importer(self):
         scheme = flow.chain(('import', dict(source='telescope', telescope=dict(brand='ZWO', model='Seestar S50', fitsOnly=True, deleteAfter=True))))

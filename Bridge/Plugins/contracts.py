@@ -6,7 +6,9 @@ from Bridge.Core.protocol import data_only
 
 ELEMENT_ID=re.compile(r'^[a-zA-Z][a-zA-Z0-9_-]{0,63}$')
 UI_TYPES={'button','table','list','text','select','checkbox','number','input','textarea','chart','group','metric','console','image'}
-SLOTS={'archive','analysis','analysis-tools','viewer-tools','preparation','preparation-activity','settings','customization','header','anchor'}
+SLOTS={'archive','tool','tool-activity','analysis-tools','viewer-tools','settings','customization','header','anchor'}
+# Beta 1.3 UI: "Анализ" and "Подготовка" became the Tools panel. Older manifests keep working.
+OLD_SLOTS={'analysis':'tool','preparation':'tool','preparation-activity':'tool-activity'}
 # Named points in the core UI where an approved plugin may add or replace a
 # declarative block. Without an active plugin the core markup stays unchanged.
 INSIDE=('append','prepend','replace');AROUND=INSIDE+('before','after')
@@ -17,7 +19,7 @@ ANCHORS={
     'header.actions':SIBLING,'archive.heading':INSIDE,'archive.actions':AROUND,'archive.layout':SIBLING,
     'archive.sidebar':INSIDE,'archive.navigation':SIBLING,'archive.summary':AROUND,'archive.toolbar':INSIDE,
     'archive.empty':INSIDE,'archive.footer':INSIDE,'archive.location':AROUND,
-    'analysis.heading':INSIDE,'preparation.heading':INSIDE,'viewer.sidebar':INSIDE,'settings.appearance':INSIDE,
+    'viewer.sidebar':INSIDE,'settings.appearance':INSIDE,
 }
 PRESENTATIONS=('panel','inline','bare')
 THEME_COLORS=('background','surface','surface-raised','surface-hover','border','text','muted','accent','accent-surface','on-accent','success','warning','error','error-surface')
@@ -57,7 +59,7 @@ def ui_actions(actions):
         if set(action)-allowed-{'type'}:raise ValueError('Непозволени свойства на UI действие.')
         if kind=='message':text(action.get('text'),500)
         if kind=='copy':text(action.get('text'),100_000)
-        if kind=='navigate' and action.get('route') not in ('archive','plans','analysis','preparation'):raise ValueError('Непознат изглед.')
+        if kind=='navigate' and action.get('route') not in ('archive','plans','tools'):raise ValueError('Непознат изглед.')
         if kind in ('open-archive','choose-archive-source'):
             if not isinstance(action.get('archiveId'),str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,120}',action['archiveId']):raise ValueError('Невалиден архив.')
             if kind=='open-archive':text(action.get('relativePath',''),2000)
@@ -66,6 +68,31 @@ def ui_actions(actions):
         if kind=='refresh' and action.get('target') not in ('archive','plugins'):raise ValueError('Непознато опресняване.')
         result.append(copy.deepcopy(action))
     return result
+
+def automation_block(value):
+    """Beta 1.3 UI: an automation block a capability offers. The core runs it with the
+    operations block-start, block-status and block-cancel and knows nothing else about it."""
+    def text(item,limit,required=True):
+        if item is None and not required:return ''
+        if not isinstance(item,str) or not item.strip() or len(item)>limit:raise ValueError('Невалиден текст в блока на плъгина.')
+        return item.strip()
+    if not isinstance(value,dict) or set(value)-{'name','role','note','settings'}:raise ValueError('Невалиден блок за автоматизацията.')
+    role=value.get('role','')
+    if role and (not isinstance(role,str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,31}',role)):raise ValueError('Невалидна роля на блока.')
+    settings=value.get('settings',[])
+    if not isinstance(settings,list) or len(settings)>6:raise ValueError('Блокът има до 6 настройки.')
+    clean=[]
+    for item in settings:
+        if not isinstance(item,dict) or not re.fullmatch(r'[a-zA-Z][a-zA-Z0-9]{0,31}',str(item.get('key',''))) or item.get('type') not in ('number','checkbox'):raise ValueError('Невалидна настройка на блока.')
+        entry=dict(key=item['key'],label=text(item.get('label'),80),type=item['type'])
+        if item['type']=='checkbox':entry['default']=item.get('default') is True
+        else:
+            numbers=[item.get(k) for k in ('min','max','default')]
+            if any(type(n) not in (int,float) for n in numbers) or not numbers[0]<=numbers[2]<=numbers[1]:raise ValueError('Числовата настройка иска min ≤ default ≤ max.')
+            entry.update(min=numbers[0],max=numbers[1],default=numbers[2])
+        clean.append(entry)
+    if len({s['key'] for s in clean})!=len(clean):raise ValueError('Две настройки с едно име.')
+    return dict(name=text(value.get('name'),60),role=role,note=text(value.get('note'),300,False),settings=clean)
 
 def contribution_layout(c):
     """Validate the optional anchor placement of a manifest contribution."""

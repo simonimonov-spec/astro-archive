@@ -4,7 +4,7 @@ import base64, collections, contextvars, copy, hashlib, importlib.util, io, json
 from pathlib import Path
 from Backend.Foundation.runtime import ROOT,atomic_json,read_json,within
 from Bridge.Core.protocol import Caller,data_only
-from Bridge.Plugins.contracts import ANCHORS,PluginGateway,Request,SLOTS,contribution_layout,theme_tokens,ui_actions,ui_document,ui_values
+from Bridge.Plugins.contracts import ANCHORS,OLD_SLOTS,PluginGateway,Request,SLOTS,automation_block,contribution_layout,theme_tokens,ui_actions,ui_document,ui_values
 
 IDENTIFIER=re.compile(r'^[a-z][a-z0-9_-]{0,63}$')
 PERMISSIONS={'analysis.inspect','archive.manage','archive.read','analysis.read','preparation.read','capabilities.invoke','processing.manage','remote.host'}
@@ -75,7 +75,7 @@ class PluginContext:
         return self._submit_task(title,work,section,tier,guarded_cleanup)
     def _submit_task(self,title,work,section,tier,cleanup=None):
         record=self._check()
-        if section not in ('archive','analysis','preparation'):raise ValueError('Невалиден раздел за задача.')
+        if section not in ('archive','analysis','preparation','tools'):raise ValueError('Невалиден раздел за задача.')
         def guarded(cancel,progress):self._check();return work(cancel,progress)
         options = {'on_update_cancel': cleanup} if cleanup is not None else {}
         result=self.manager.service.task(section,str(title)[:160],guarded,tier,**options);record['tasks'].add(result['taskId']);return result
@@ -115,6 +115,7 @@ class PluginManager:
         if not isinstance(contributions,list) or len(contributions)>12:raise ValueError('Максимум 12 визуални допълнения.')
         ids=set()
         for c in contributions:
+            if isinstance(c,dict) and c.get('slot') in OLD_SLOTS:c['slot']=OLD_SLOTS[c['slot']]
             if not isinstance(c,dict) or not IDENTIFIER.fullmatch(c.get('id','')) or c['id'] in ids or c.get('slot') not in SLOTS or not isinstance(c.get('title'),str):raise ValueError('Невалидно визуално допълнение.')
             if 'clients' in c and (not isinstance(c['clients'],list) or not c['clients'] or any(x not in ('desktop','remote') for x in c['clients'])):raise ValueError('Невалиден вид клиент за UI допълнението.')
             if 'archiveKey' in c and (c['slot']!='customization' or not isinstance(c['archiveKey'],str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,39}',c['archiveKey'])):raise ValueError('Невалидна връзка към настройки на плъгин архив.')
@@ -125,6 +126,7 @@ class PluginManager:
         if not isinstance(capabilities,list) or len(capabilities)>24:raise ValueError('Максимум 24 плъгин възможности.')
         for c in capabilities:
             if not isinstance(c,dict) or not re.fullmatch(r'[a-z][a-z0-9_.-]{0,119}',c.get('id','')) or not isinstance(c.get('command'),str):raise ValueError('Невалидна плъгин възможност.')
+            if 'block' in c:c['block']=automation_block(c['block'])
         # No source is imported while scanning. A changed source needs fresh consent.
         digest=hashlib.sha256();total=0
         for parent,dirs,names in os.walk(folder,followlinks=False):

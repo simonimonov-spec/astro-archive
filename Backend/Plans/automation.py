@@ -4,8 +4,8 @@ When the automation is on, new frames of the plan arrive by themselves (watched
 folder or smart telescope, the "Внасяне" block) or are taken from a group of the
 project ("Използвай"). A run then follows the arrows block by block:
 
-* wait for the end of the night, AI rating (plugin ``inspector.quality.v1``) and
-  Siril stacking (plugin ``processing.siril.auto.v1``), a tool ("Run a program");
+* wait for the end of the night, blocks that plugins offer (their capability runs
+  them with block-start, block-status and block-cancel), a tool ("Run a program");
 * "if", "confirm", "filter" and "log" decide and record;
 * "notify" shows a notice and "output" files the results.
 
@@ -17,13 +17,11 @@ from __future__ import annotations
 import json, math, os, re, sys, threading, time, urllib.parse
 from Backend.Plans import flow as flows
 
-AI = 'inspector.quality.v1'
-SIRIL = 'processing.siril.auto.v1'
 TICK_SECONDS = 15
 HISTORY = 20
 LOG = 200
 DEFAULTS = dict(enabled=False)
-BUSY = ('rating', 'stacking')          # a plugin is working
+BUSY = ('working',)                    # a plugin block is working
 PAUSED = ('confirm', 'program', 'review')  # the run waits for the user
 
 
@@ -44,19 +42,6 @@ def validate(document):
     flow = flows.validate(document['flow']) if document.get('flow') else flows.from_legacy(document)
     # askStart: new work waits for "Start" in a notice (Beta 1.3 UI); older plans run by themselves.
     return dict(enabled=bool(document.get('enabled')), askStart=document.get('askStart') is True, flow=flow, **_derived(flow))
-
-
-def worst(scores, nights, percent):
-    """IDs of the worst ``percent`` per night; frames without a score are kept."""
-    by_night = {}
-    for ident, value in scores.items():
-        if value is not None:
-            by_night.setdefault(nights.get(ident, ''), []).append((value, ident))
-    removed = []
-    for rated in by_night.values():
-        rated.sort()
-        removed += [ident for _, ident in rated[:math.floor(len(rated) * percent / 100)]]
-    return removed
 
 
 class Automation:
@@ -85,7 +70,7 @@ class Automation:
 
     def steps(self):
         """Which blocks can run now (their plugins are installed and switched on)."""
-        return dict(ai=self.capabilities.has(AI), siril=self.capabilities.has(SIRIL),
+        return dict(blocks=self.capabilities.blocks(),
                     quality=False, programs=[dict(id=p['id'], name=p['name']) for p in self.catalog.settings.value.get('programs', [])])
 
     def save(self, plan, document):
@@ -150,7 +135,7 @@ class Automation:
         with self.lock:
             document, state = self._row(plan)
             if state.get('status') not in ('confirm', 'program') or not state.get('run'):
-                raise ValueError('Няма въпрос, който чака отговор.')  # stacks are approved in Preparation → Siril
+                raise ValueError('Няма въпрос, който чака отговор.')  # a plugin block is answered in its own tool
             block = self._block(document, state['run']['at'])
             if block and flows.BLOCKS[block['type']][0] == 'input':  # "start the new work?"
                 if not accept:
@@ -172,16 +157,16 @@ class Automation:
         return self.get(plan)
 
     def stop(self, plan):
-        """Switch off; an AI job is cancelled, a Siril batch finishes in Preparation."""
+        """Switch off; a working plugin block is asked to stop (it may finish its own part)."""
         document, state = self._row(plan)
-        ticket = state.get('ticket')
-        if ticket:
+        ticket, capability = state.get('ticket'), state.get('capability')
+        if ticket and capability:
             try:
-                self.capabilities.call(AI, dict(operation='score-cancel', ticket=ticket))
+                self.capabilities.call(capability, dict(operation='block-cancel', ticket=ticket))
             except Exception:
                 pass
         document['enabled'] = False
-        self._finish(plan, document, state, 'off', 'Спряно от теб.' + (' Започнатото стакване продължава в Подготовка.' if state.get('status') == 'stacking' else ''))
+        self._finish(plan, document, state, 'off', 'Спряно от теб.')
         self._sync_watch(plan, document)
         return self.get(plan)
 
@@ -217,10 +202,10 @@ class Automation:
             if status == 'error' and not state.get('runNow'):
                 return None  # wait for "Run now" instead of failing again every tick
             try:
-                if status == 'rating':
-                    return self._rating(plan, document, state)
-                if status in ('stacking', 'review'):
-                    return self._stacking(plan, document, state)
+                if status in ('working', 'review'):
+                    return self._working(plan, document, state)
+                if status in ('rating', 'stacking'):  # a run from before plugins offered their own blocks
+                    raise RuntimeError('Блокът е от стара версия. Пусни автоматизацията отново.')
                 if status in ('confirm', 'program'):
                     return None  # waits for an answer
                 if document['enabled'] and self.plans.check_end(plan):
@@ -342,32 +327,55 @@ class Automation:
         state['note'] = text
         return 'out'
 
-    def _do_ai(self, plan, document, state, block):
-        if not self.capabilities.has(AI):
-            return self._skip(state, 'AI оценителят не е включен; блокът е пропуснат.')
-        if not block['settings']['dropPercent']:
+    # Plugin blocks ----------------------------------------------------------------------------
+    def _provider(self, key):
+        """The capability behind a plugin block: "capability" or "role:<role>"."""
+        blocks = self.capabilities.blocks()
+        if key.startswith('role:'):
+            return next((b for b in blocks if b['role'] == key[5:]), None)
+        return next((b for b in blocks if b['id'] == key), None)
+
+    def _do_plugin(self, plan, document, state, block):
+        provider = self._provider(block['settings']['block'])
+        if not provider:
+            return self._skip(state, f'Плъгинът на блока „{block["name"] or "плъгин"}“ не е включен; блокът е пропуснат.')
+        kept = self._kept(state)
+        if not kept:
+            state['note'] = 'няма файлове'
             return 'out'
-        ticket = self.capabilities.call(AI, dict(operation='score-start', ids=self._kept(state)))['ticket']
-        state.update(status='rating', ticket=ticket, message=f'AI оценка на {len(self._kept(state))} кадъра…')
+        values = {s['key']: block['settings']['values'].get(s['key'], s['default']) for s in provider['settings']}
+        started = self.capabilities.call(provider['id'], dict(operation='block-start', ids=kept, settings=values,
+                                                              nights={i: state['run']['nights'].get(i, '') for i in kept}))
+        state.update(status='working', ticket=started.get('ticket'), capability=provider['id'], blockName=provider['name'],
+                     message=str(started.get('message') or provider['name'] + '…')[:300])
         return None
 
-    def _rating(self, plan, document, state):
-        ticket, block = state['ticket'], self._block(document, state['run']['at'])
-        status = self.capabilities.call(AI, dict(operation='score-status', ticket=ticket))
-        if status['state'] == 'running':
-            state['message'] = f"AI оценка · {round(100 * status.get('fraction', 0))} %"
+    def _working(self, plan, document, state):
+        block = self._block(document, state['run']['at'])
+        status = self.capabilities.call(state['capability'], dict(operation='block-status', ticket=state.get('ticket')))
+        message = str(status.get('message') or '')[:300]
+        if status.get('state') == 'running':
+            state.update(status='working', message=message or state.get('message', ''))
             return self._write(plan, document, state)
-        if status['state'] != 'completed':
-            raise RuntimeError('AI оценката не завърши: ' + str(status.get('message', '')))
-        scores = self.capabilities.call(AI, dict(operation='score-result', ticket=ticket))['scores']
+        if status.get('state') == 'review':  # the plugin waits for the user in its own tool
+            if state.get('status') != 'review' or state.get('message') != message:
+                state.update(status='review', message=message or 'Чака преглед в инструмента на плъгина.')
+                self._write(plan, document, state)
+            return None
+        if status.get('state') != 'done':
+            raise RuntimeError(message or 'Блокът на плъгина не завърши.')
         run = state['run']
-        excluded = worst(scores, run['nights'], block['settings']['dropPercent'])
+        known = set(run['ids'])
+        excluded = [i for i in status.get('exclude') or [] if i in known and i not in run['excluded']]
         if excluded:
-            self.catalog.decide(excluded, 'excluded')
-        run['excluded'] += excluded
-        state.pop('ticket', None)
-        state.update(status='running', note=f'отхвърлени {len(excluded)}')
-        self._log(state, block, state.pop('note'))
+            self.catalog.decide(excluded, 'excluded')  # marked "excluded", never deleted
+            run['excluded'] += excluded
+        run['stacks'] += [i for i in (status.get('stacks') or [])[:1000] if isinstance(i, str) and 0 < len(i) <= 128]
+        name = state.pop('blockName', '')
+        for key in ('ticket', 'capability'):
+            state.pop(key, None)
+        state.update(status='running')
+        self._log(state, dict(block, name=block['name'] or name), message or f'отхвърлени {len(excluded)}')
         return self._goto(plan, document, state, flows.following(document['flow'], block['id']))
 
     def _do_filter(self, plan, document, state, block):
@@ -408,44 +416,6 @@ class Automation:
                 for item in block['settings']['items']:
                     if item['when'] == when:
                         self.events.emit('plans.notify', id=plan, text=item['text'] + (f' {detail}' if detail else ''), kind=when)
-
-    def _do_siril(self, plan, document, state, block):
-        kept = self._kept(state)
-        if not self.capabilities.has(SIRIL):
-            return self._skip(state, 'Siril плъгинът не е включен; блокът е пропуснат.')
-        if not kept:
-            state['note'] = 'няма кадри за стакване'
-            return 'out'
-        started = self.capabilities.call(SIRIL, dict(operation='start', ids=kept))
-        state.update(status='stacking', message=f"Siril стакова {started.get('days', 0)} нощи…")
-        return None
-
-    def _stacking(self, plan, document, state):
-        block = self._block(document, state['run']['at'])
-        status = self.capabilities.call(SIRIL, dict(operation='status'))
-        run = state['run']
-        if status['state'] == 'running':
-            done = sum(d['state'] in ('review', 'approved') for d in status['days'])
-            state['message'] = f'Siril стакова · {done}/{len(status["days"])} нощи готови'
-            return self._write(plan, document, state)
-        if status['state'] == 'error':
-            problem = next((d['problem'] for d in status['days'] if d['problem']), '')
-            raise RuntimeError('Siril не завърши всички нощи. ' + problem + ' Виж Подготовка.')
-        if status['state'] == 'review' and block['settings']['autoAccept']:
-            accepted = self.capabilities.call(SIRIL, dict(operation='accept'))
-            run['stacks'] = accepted['accepted']
-            if accepted['problems']:
-                raise RuntimeError(accepted['problems'][0])
-            status = self.capabilities.call(SIRIL, dict(operation='status'))
-        if status['state'] == 'review':  # the stacks wait for review in Preparation → Siril
-            if state.get('status') != 'review':
-                state.update(status='review', message=f'{len(status["days"])} стака чакат преглед в Подготовка → Siril.')
-                self._write(plan, document, state)
-            return None
-        run['stacks'] = run['stacks'] or [d['accepted'] for d in status['days'] if d.get('accepted')]
-        state.update(status='running')
-        self._log(state, block, f'стакове {len(run["stacks"])}')
-        return self._goto(plan, document, state, flows.following(document['flow'], block['id']))
 
     def _results(self, state):
         return state['run']['stacks'] or self._kept(state)

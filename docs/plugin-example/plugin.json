@@ -10,7 +10,7 @@
   "contributions": [
     {
       "id": "sample-panel",
-      "slot": "analysis",
+      "slot": "tool",
       "title": "Примерен плъгин"
     }
   ]

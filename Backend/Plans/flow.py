@@ -7,7 +7,7 @@ have the ports ``yes`` and ``no``, every other block has ``out``. A block with
 no arrow leaving it ends the run.
 """
 from __future__ import annotations
-import uuid
+import re, uuid
 
 # type: (group, ports, default settings)
 BLOCKS = {
@@ -17,8 +17,7 @@ BLOCKS = {
     'use': ('input', ('out',), dict(group='', category='frame')),
     'wait': ('process', ('out',), dict(quietMinutes=45)),
     'quality': ('process', ('out',), dict(threshold=50)),
-    'ai': ('process', ('out',), dict(dropPercent=10)),
-    'siril': ('process', ('out',), dict(autoAccept=False)),
+    'plugin': ('process', ('out',), dict(block='', values={})),  # Beta 1.3 UI: a block a plugin offers
     'tool': ('process', ('out',), dict(tool='program', program='')),  # Beta 1.3 UI: was "program"
     'if': ('logic', ('yes', 'no'), dict(kind='count', value=20)),
     'confirm': ('logic', ('yes', 'no'), dict(text='')),
@@ -35,6 +34,9 @@ FILTER_FIELDS = ('filter', 'telescope', 'object', 'exposureMin', 'exposureMax')
 NOTIFY_WHEN = ('reached', 'done', 'error')
 CATEGORIES = ('frame', 'stack', 'calibration', 'photo', 'video', 'raw', 'xisf', 'spectrum', 'data', 'chart', 'document', 'log', '')
 TOOLS = ('program',)  # tools that can run without a window; more come later
+# Schemes saved before plugins offered their blocks: the old block types become plugin
+# blocks found by their role, so the core names no plugin.
+OLD_PLUGIN_BLOCKS = {'ai': 'rate', 'siril': 'stack'}
 LIMITS = dict(blocks=40, text=400)
 
 
@@ -76,10 +78,16 @@ def clean_settings(kind, given):
         return dict(quietMinutes=int(_number(given.get('quietMinutes', 45), 0, 1440, 'Минути')))
     if kind == 'quality':
         return dict(threshold=_number(given.get('threshold', 50), 0, 100, 'Праг'))
-    if kind == 'ai':
-        return dict(dropPercent=_number(given.get('dropPercent', 10), 0, 60, 'Отхвърли %'))
-    if kind == 'siril':
-        return dict(autoAccept=given.get('autoAccept') is True)
+    if kind == 'plugin':
+        key = str(given.get('block') or '')
+        if not re.fullmatch(r'(role:[a-z][a-z0-9-]{0,31}|[a-z][a-z0-9_.-]{0,119})', key):
+            raise ValueError('Блокът на плъгина няма избрана функция.')
+        values = given.get('values') if isinstance(given.get('values'), dict) else {}
+        clean = {}
+        for name, value in list(values.items())[:10]:  # the plugin checks its own limits
+            if isinstance(name, str) and len(name) <= 32 and (type(value) in (bool, int, float) or (isinstance(value, str) and len(value) <= 200)):
+                clean[name] = value
+        return dict(block=key, values=clean)
     if kind == 'tool':
         return dict(tool=_choice(given.get('tool'), TOOLS, 'program'), program=_text(given.get('program'), 80))
     if kind == 'if':
@@ -111,6 +119,8 @@ def validate(flow):
     for block in (flow.get('blocks') or [])[:LIMITS['blocks'] + 1]:
         if isinstance(block, dict) and block.get('type') == 'program':  # older schemes: "To a program" is now the "Tool" block
             block = dict(block, type='tool', settings=dict(tool='program', program=(block.get('settings') or {}).get('program', '')))
+        if isinstance(block, dict) and block.get('type') in OLD_PLUGIN_BLOCKS:
+            block = dict(block, type='plugin', settings=dict(block='role:' + OLD_PLUGIN_BLOCKS[block['type']], values=block.get('settings') or {}))
         if not isinstance(block, dict) or block.get('type') not in BLOCKS:
             raise ValueError('Непознат блок в схемата.')
         ident = _text(block.get('id') or 'b-' + uuid.uuid4().hex[:10], 40)
@@ -168,9 +178,9 @@ def from_legacy(old):
                              watchKind=old.get('watchKind', 'nina'), ask=old.get('watchAsk', False))),
              ('wait', dict(quietMinutes=old.get('quietMinutes', 45)))]
     if (old.get('rate') or {}).get('enabled', True):
-        steps.append(('ai', dict(dropPercent=(old.get('rate') or {}).get('dropPercent', 10))))
+        steps.append(('plugin', dict(block='role:rate', values=dict(dropPercent=(old.get('rate') or {}).get('dropPercent', 10)))))
     if (old.get('stack') or {}).get('enabled', True):
-        steps.append(('siril', dict(autoAccept=(old.get('stack') or {}).get('autoAccept', False))))
+        steps.append(('plugin', dict(block='role:stack', values=dict(autoAccept=(old.get('stack') or {}).get('autoAccept', False)))))
     steps.append(('output', dict(target='archive')))
     return validate(chain(*steps))
 
@@ -193,8 +203,8 @@ def _iasc():
 
 def _stacking():
     flow = chain(('import', dict(source='telescope', telescope=dict(fitsOnly=True))), ('wait', dict(quietMinutes=45)), ('quality', dict(threshold=50)),
-                 ('ai', dict(dropPercent=10)), ('filter', dict(field='filter', value=''), 'Махни лошите'), ('if', dict(kind='count', value=20), 'Ако останат ≥ 20'),
-                 ('siril', dict(autoAccept=False)), ('confirm', dict(text='Одобряваш ли стака?')), ('output', dict(target='archive')), ('log', dict()))
+                 ('plugin', dict(block='role:rate', values=dict(dropPercent=10))), ('filter', dict(field='filter', value=''), 'Махни лошите'), ('if', dict(kind='count', value=20), 'Ако останат ≥ 20'),
+                 ('plugin', dict(block='role:stack', values=dict(autoAccept=False))), ('confirm', dict(text='Одобряваш ли стака?')), ('output', dict(target='archive')), ('log', dict()))
     flow['links'] = [dict(l, port='yes') if l['from'] in ('b6', 'b8') else l for l in flow['links']]
     return validate(_fork(flow, 'b6', 'no', 'notify', dict(items=[dict(when='reached', text='Останаха твърде малко добри кадри.')]), 'Уведоми ме'))
 

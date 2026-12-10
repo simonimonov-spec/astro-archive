@@ -8,16 +8,24 @@
   },
   "slots": [
     "archive",
-    "analysis",
+    "tool",
+    "tool-activity",
     "analysis-tools",
-    "preparation",
     "settings",
     "customization",
     "header",
     "viewer-tools",
-    "preparation-activity",
     "anchor"
   ],
+  "oldSlots": {"analysis": "tool", "preparation": "tool", "preparation-activity": "tool-activity"},
+  "automationBlock": {
+    "manifestField": "capabilities[].block",
+    "fields": {"name": "text up to 60", "role": "optional [a-z][a-z0-9-]{0,31}", "note": "optional text up to 300",
+               "settings": "up to 6 of {key, label, type: number|checkbox, default, min, max}"},
+    "operations": {"block-start": "{ids, settings, nights} -> {ticket, message}",
+                   "block-status": "{ticket} -> {state: running|review|error|done, message, exclude?, stacks?}",
+                   "block-cancel": "{ticket} -> {}"}
+  },
   "clients": [
     "desktop",
     "remote"
@@ -97,9 +105,9 @@
     "stage": "viewer"
   },
   "preparationNavigation": {
-    "openContribution": "Same-plugin approved preparation contribution ID",
-    "returnToPreparation": "true plus taskId: return to initial picker only after successful task completion",
-    "order": "Contribution integer -1000..1000; preparation cards sorted ascending"
+    "openContribution": "Same-plugin approved tool contribution ID",
+    "returnToPreparation": "true plus taskId: return to the file selection of Tools only after successful task completion",
+    "order": "Contribution integer -1000..1000; tools sorted ascending"
   },
   "textArea": {
     "maxLength": 64000,
@@ -164,16 +172,6 @@
       "replace",
       "before",
       "after"
-    ],
-    "analysis.heading": [
-      "append",
-      "prepend",
-      "replace"
-    ],
-    "preparation.heading": [
-      "append",
-      "prepend",
-      "replace"
     ],
     "viewer.sidebar": [
       "append",

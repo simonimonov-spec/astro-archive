@@ -58,6 +58,8 @@ class Service:
         class Capabilities:
             def has(self,ident):return any(c['id']==ident for c in service.plugins.capabilities())
             def call(self,ident,parameters):return service.plugins.invoke_capability(ident,parameters)
+            # Beta 1.3 UI: automation blocks come from the capabilities of the switched-on plugins.
+            def blocks(self):return [dict(c['block'],id=c['id'],pluginName=c['pluginName']) for c in service.plugins.capabilities() if c.get('block')]
         self.automation=Automation(self.plans,Capabilities(),self.events,self.source_watcher,editor=lambda:self.archive_editor,run_program=lambda ident,ids:self.tool_programs.run(ident,ids))
         if desktop_actions:self.automation.start()
         if desktop_actions:self.source_watcher.start()

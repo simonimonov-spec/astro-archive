@@ -71,6 +71,22 @@ class PluginTests(unittest.TestCase):
             self.assertEqual(self.manager.scan(), [])
             self.assertTrue(self.manager.problems)
 
+    def test_manifest_offers_tools_and_automation_blocks(self):
+        # Beta 1.3 UI: tools use the "tool" slot (older slots still load) and a capability may offer a block.
+        folder = self.fixture()
+        manifest = folder / 'plugin.json'
+        original = json.loads(manifest.read_text(encoding='utf-8'))
+        block = dict(name='Оценка', role='rate', settings=[dict(key='dropPercent', label='Махни %', type='number', min=0, max=60, default=10)])
+        manifest.write_text(json.dumps({**original, 'contributions': [dict(id='old', slot='preparation', title='Стар'), dict(id='new', slot='tool', title='Нов')],
+                                        'capabilities': [dict(id='sample.rate', command='echo', block=block)]}), encoding='utf-8')
+        loaded = self.manager.manifest(folder)
+        self.assertEqual([c['slot'] for c in loaded['contributions']], ['tool', 'tool'])
+        self.assertEqual(loaded['capabilities'][0]['block']['settings'][0]['default'], 10)
+        for bad in (dict(block, settings=[dict(key='x', label='X', type='number', min=5, max=1, default=3)]), dict(block, role='Bad Role'), dict(block, run='code')):
+            manifest.write_text(json.dumps({**original, 'capabilities': [dict(id='sample.rate', command='echo', block=bad)]}), encoding='utf-8')
+            with self.assertRaises(ValueError):
+                self.manager.manifest(folder)
+
     def test_all_shipped_plugin_manifests_are_valid(self):
         plugin_root = Path(__file__).resolve().parents[1]/'Plugins'
         folders = [p.parent for p in plugin_root.glob('*/plugin.json') if not p.parent.name.startswith('.')]

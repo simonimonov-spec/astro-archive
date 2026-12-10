@@ -20,7 +20,7 @@
   const color=name=>getComputedStyle(document.documentElement).getPropertyValue('--'+name).trim();
   // Named core anchors. Dynamic anchors (e.g. archive.location) register through
   // AstroArchiveExtensions.anchor(). Without an approved plugin nothing is added.
-  const ANCHORS={'header.actions':'#settings-open','archive.heading':'#page-archive .page-heading','archive.actions':'#page-archive .archive-actions','archive.layout':'#page-archive .archive-layout','archive.sidebar':'#page-archive .archive-sidebar','archive.navigation':'#archive-roots','archive.summary':'#folder-summary','archive.toolbar':'#page-archive .content-toolbar','archive.empty':'#empty','archive.footer':'#page-archive .table-footer','analysis.heading':'#page-analysis .page-heading','preparation.heading':'#page-preparation .page-heading','viewer.sidebar':'#v-sidebar','settings.appearance':'#settings-panel-appearance'};
+  const ANCHORS={'header.actions':'#settings-open','archive.heading':'#page-archive .page-heading','archive.actions':'#page-archive .archive-actions','archive.layout':'#page-archive .archive-layout','archive.sidebar':'#page-archive .archive-sidebar','archive.navigation':'#archive-roots','archive.summary':'#folder-summary','archive.toolbar':'#page-archive .content-toolbar','archive.empty':'#empty','archive.footer':'#page-archive .table-footer','viewer.sidebar':'#v-sidebar','settings.appearance':'#settings-panel-appearance'};
   const THEME_COLORS=['background','surface','surface-raised','surface-hover','border','text','muted','accent','accent-surface','on-accent','success','warning','error','error-surface'],THEME_SIZES={radius:[0,32],space:[2,24],'font-size':[10,22]};
   const anchorContexts=new WeakMap(),anchorHosts=new Map(),hostTargets=new WeakMap(),containerContexts=new WeakMap();
   let appTheme=null;
@@ -36,7 +36,7 @@
   function readValues(p,c){return Object.fromEntries(fields(p,c));}
   const actionQueues=new Map(),saveTimers=new Map(),returnTasks=new Set();
   async function returnToPicker(){await window.AstroArchiveTools?.back();}
-  function finishNavigation(tasks){for(const task of tasks||[])if(returnTasks.has(task.id)&&task.state!=='running'){returnTasks.delete(task.id);if(task.state==='completed')returnToPicker().catch(error=>U.error('preparation',error));}}
+  function finishNavigation(tasks){for(const task of tasks||[])if(returnTasks.has(task.id)&&task.state!=='running'){returnTasks.delete(task.id);if(task.state==='completed')returnToPicker().catch(error=>U.error('tools',error));}}
   async function runActions(p,c,response,sourceSelection){
     const actions=Array.isArray(response?.uiActions)?response.uiActions.slice(0,16):[];
     for(const item of actions){
@@ -71,12 +71,12 @@
     const parameters={pluginId:p.id,contributionId:c.id,element:e.id,values:readValues(p,c),row,itemId,context:scope};
     const perform=async()=>{try{
       const response=await U.call('plugin.ui.input',parameters);
-      if(response?.returnToPreparation===true&&c.slot==='preparation'&&typeof response.taskId==='string'){returnTasks.add(response.taskId);U.call('activity.state').then(state=>finishNavigation(state.tasks)).catch(()=>{});}
-      if(response?.openContribution){const target=approved('preparation').find(x=>x.p.id===p.id&&x.c.id===response.openContribution);if(!target)throw Error('Непознато поле за връщане.');await window.AstroArchiveTools.openById(toolId(target.p,target.c));}
+      if(response?.returnToPreparation===true&&c.slot==='tool'&&typeof response.taskId==='string'){returnTasks.add(response.taskId);U.call('activity.state').then(state=>finishNavigation(state.tasks)).catch(()=>{});}
+      if(response?.openContribution){const target=approved('tool').find(x=>x.p.id===p.id&&x.c.id===response.openContribution);if(!target)throw Error('Непознато поле за връщане.');await window.AstroArchiveTools.openById(toolId(target.p,target.c));}
       if(response?.archiveSettings)window.AstroArchiveCustomization?.archiveUpdated(response.archiveSettings);
       if(response?.copyText)await navigator.clipboard.writeText(response.copyText);
       if(response?.navigation){window.AstroArchiveArchiveView.navigate(response.navigation.archiveId,response.navigation.relativePath);window.AstroArchivePython.navigate('archive');}
-      if(response?.advanceViewer===true&&p.id==='ai-training'&&c.id==='rating'&&c.slot==='viewer-tools'&&viewerContext?.viewerId===parameters.context.viewerId)await window.AstroArchiveViewer?.next(parameters.context.viewerId);
+      if(response?.advanceViewer===true&&c.slot==='viewer-tools'&&viewerContext?.viewerId===parameters.context.viewerId)await window.AstroArchiveViewer?.next(parameters.context.viewerId);
       if(response?.message)window.dispatchEvent(new CustomEvent('astroarchive-plugin-message',{detail:{plugin:p.id,message:response.message}}));
       await runActions(p,c,response,applySharedSource?{archiveId:scope.archiveId,apply:applySharedSource}:null);
       return true;
@@ -256,7 +256,7 @@
     }
   }
   // Beta 1.3 UI: plugin views of the old Analysis and Preparation slots are tools in the Tools panel.
-  const toolSlots=['analysis','preparation'],toolId=(p,c)=>'plugin:'+key(p,c);let toolIds=new Set();
+  const toolSlots=['tool'],toolId=(p,c)=>'plugin:'+key(p,c);let toolIds=new Set();
   function flush(p,c){for(const[id,pending]of [...saveTimers])if(id.startsWith(key(p,c)+':')){clearTimeout(pending.timer);pending.flush();}}
   function registerTools(){
     const tools=window.AstroArchiveTools;if(!tools)return;const next=new Set();
@@ -266,7 +266,7 @@
         open(host){
           let box=$('tool-plugin');if(!box){box=node('div',null,'tool-plugin');box.id='tool-plugin';host.append(box);}
           box.hidden=false;const content=node('section',null,'declarative-plugin');box.replaceChildren(content);mount(content,p,c);
-          for(const x of approved('preparation-activity').filter(x=>x.p.id===p.id&&x.c.elements?.length)){const section=node('section',null,'panel declarative-plugin');box.append(section);mount(section,x.p,x.c);}
+          for(const x of approved('tool-activity').filter(x=>x.p.id===p.id&&x.c.elements?.length)){const section=node('section',null,'panel declarative-plugin');box.append(section);mount(section,x.p,x.c);}
           if(c.activate)U.call('plugin.ui.activate',{pluginId:p.id,contributionId:c.id,context:selection(slot)}).catch(error=>U.error('tools',error));
         }});
     }
@@ -366,8 +366,8 @@
       if(c){
         c.elements=data.elements;
         if(c.slot==='header')renderHeader();
-        if(c.slot==='preparation-activity'){const box=$('tool-plugin');if(box&&!box.hidden)for(const holder of mounts.get(key(plugin,c))||[])if(holder.isConnected)renderDocument(holder,plugin,c);}
-        if(c.slot!=='preparation-activity')for(const holder of mounts.get(key(plugin,c))||[]){
+        if(c.slot==='tool-activity'){const box=$('tool-plugin');if(box&&!box.hidden)for(const holder of mounts.get(key(plugin,c))||[])if(holder.isConnected)renderDocument(holder,plugin,c);}
+        if(c.slot!=='tool-activity')for(const holder of mounts.get(key(plugin,c))||[]){
           if(!holder.isConnected)continue;
           renderDocument(holder,plugin,c);
         }

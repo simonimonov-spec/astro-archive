@@ -8,12 +8,12 @@
   const TEXT = {
     bg: {
       g_input: 'Вход', g_process: 'Обработка', g_logic: 'Логика', g_notify: 'Уведомяване', g_output: 'Изход',
-      t_import: 'Внасяне', t_use: 'Използвай', t_wait: 'Изчакай края на нощта', t_quality: 'Оценка на качеството', t_ai: 'AI оценка', t_siril: 'Siril стакване',
+      t_import: 'Внасяне', t_use: 'Използвай', t_wait: 'Изчакай края на нощта', t_quality: 'Оценка на качеството', t_plugin: 'От плъгин',
       t_tool: 'Инструмент', tool: 'Инструмент', toolProgram: 'Пусни програма', t_if: 'Ако … тогава / иначе', t_confirm: 'Искай потвърждение', t_filter: 'Филтър', t_log: 'Лог на действията',
       t_notify: 'Уведоми ме', t_output: 'Изход',
       blocks: 'Блокове', settings: 'Настройки на блока', pick: 'Избери блок на платното, за да видиш настройките му.', name: 'Име на блока',
       remove: 'Махни блока', yes: 'да', no: 'не', out: '', connectHint: 'Натисни изход (●) на блок и после блока, към който води. Изход и празно място махат стрелката.',
-      oneInput: 'Схемата има само един вход.', soon: 'Идва с общата функция за обработка.', noAi: 'Нужен е AI плъгинът.', noSiril: 'Нужен е Siril плъгинът.',
+      oneInput: 'Схемата има само един вход.', soon: 'Идва с общата функция за обработка.', noPlugin: 'Плъгинът на този блок не е включен. Блокът ще бъде пропуснат.',
       askStart: 'Питай преди да започне', open: 'Отвори', later: 'По-късно', ok: 'Добре', start: 'Започни', ready: 'Готово',
       autoOn: 'Автоматизацията е включена', runNow: 'Пусни сега', stop: 'Спри', save: 'Запази', saved: 'Запазено.', unsaved: 'Има незапазени промени.',
       continue: 'Продължи', history: 'История', noHistory: 'Още няма изпълнения.', log: 'Лог',
@@ -35,12 +35,12 @@
     },
     en: {
       g_input: 'Input', g_process: 'Processing', g_logic: 'Logic', g_notify: 'Notifications', g_output: 'Output',
-      t_import: 'Import', t_use: 'Use', t_wait: 'Wait for the night to end', t_quality: 'Quality rating', t_ai: 'AI rating', t_siril: 'Siril stacking',
+      t_import: 'Import', t_use: 'Use', t_wait: 'Wait for the night to end', t_quality: 'Quality rating', t_plugin: 'From a plugin',
       t_tool: 'Tool', tool: 'Tool', toolProgram: 'Run a program', t_if: 'If … then / else', t_confirm: 'Ask for confirmation', t_filter: 'Filter', t_log: 'Log of actions',
       t_notify: 'Notify me', t_output: 'Output',
       blocks: 'Blocks', settings: 'Block settings', pick: 'Choose a block on the canvas to see its settings.', name: 'Block name',
       remove: 'Remove block', yes: 'yes', no: 'no', out: '', connectHint: 'Press an output (●) of a block, then the block it leads to. An output and empty space remove the arrow.',
-      oneInput: 'A scheme has one input.', soon: 'Comes with the shared processing function.', noAi: 'Needs the AI plugin.', noSiril: 'Needs the Siril plugin.',
+      oneInput: 'A scheme has one input.', soon: 'Comes with the shared processing function.', noPlugin: 'The plugin of this block is not switched on. The block will be skipped.',
       askStart: 'Ask before it starts', open: 'Open', later: 'Later', ok: 'OK', start: 'Start', ready: 'Done',
       autoOn: 'Automation is on', runNow: 'Run now', stop: 'Stop', save: 'Save', saved: 'Saved.', unsaved: 'There are unsaved changes.',
       continue: 'Continue', history: 'History', noHistory: 'No runs yet.', log: 'Log',
@@ -62,12 +62,12 @@
     }
   };
   const L = key => { const table = String(i18n.locale || 'en').toLowerCase().startsWith('bg') ? TEXT.bg : TEXT.en; return table[key] ?? TEXT.en[key] ?? key; };
-  const GROUPS = { input: ['import', 'use'], process: ['wait', 'quality', 'ai', 'siril', 'tool'], logic: ['if', 'confirm', 'filter', 'log'], notify: ['notify'], output: ['output'] };
+  const GROUPS = { input: ['import', 'use'], process: ['wait', 'quality', 'tool', 'plugin'], logic: ['if', 'confirm', 'filter', 'log'], notify: ['notify'], output: ['output'] };
   const GROUP_OF = Object.fromEntries(Object.entries(GROUPS).flatMap(([g, list]) => list.map(t => [t, g])));
   const PORTS = { if: ['yes', 'no'], confirm: ['yes', 'no'] };
   const DEFAULTS = {
     import: { source: 'folder', folder: '', watchKind: 'folder', ask: false, telescope: { brand: '', model: '', device: '', fitsOnly: true, deleteAfter: false }, cloud: { provider: 'folder', folder: '' } },
-    use: { group: '', category: 'frame' }, wait: { quietMinutes: 45 }, quality: { threshold: 50 }, ai: { dropPercent: 10 }, siril: { autoAccept: false }, tool: { tool: 'program', program: '' },
+    use: { group: '', category: 'frame' }, wait: { quietMinutes: 45 }, quality: { threshold: 50 }, plugin: { block: '', values: {} }, tool: { tool: 'program', program: '' },
     if: { kind: 'count', value: 20 }, confirm: { text: '' }, filter: { field: 'filter', value: '' }, log: {}, notify: { items: [] },
     output: { target: 'archive', folder: '', provider: 'folder', to: '', subject: '', body: '' }
   };
@@ -163,15 +163,15 @@
     });
   }
 
-  // Availability: plugins for AI and Siril; the built-in rating comes later.
-  function unavailable(type) {
-    const steps = view.data.steps || {};
+  // Beta 1.3 UI: blocks of plugins come from the switched-on plugins ("role:x" finds one by its role).
+  const offered = () => view.data.steps?.blocks || [];
+  const provider = block => { const key = block?.settings?.block || ''; return offered().find(b => key.startsWith('role:') ? b.role === key.slice(5) : b.id === key); };
+  const title = block => block.name || (block.type === 'plugin' ? provider(block)?.name || L('t_plugin') : L('t_' + block.type));
+  function unavailable(type, block) {
     if (type === 'quality') return L('soon');
-    if (type === 'ai' && !steps.ai) return L('noAi');
-    if (type === 'siril' && !steps.siril) return L('noSiril');
+    if (type === 'plugin' && block && !provider(block)) return L('noPlugin');
     return '';
   }
-  const pluginOnly = type => (type === 'ai' || type === 'siril') && Boolean(unavailable(type));
   const hasInput = () => view.flow.blocks.some(b => GROUP_OF[b.type] === 'input');
 
   function draw() { drawPalette(); drawCanvas(); drawSettings(); }
@@ -181,7 +181,15 @@
     for (const [group, types] of Object.entries(GROUPS)) {
       list.append(node('small', L('g_' + group), 'flow-palette-group'));
       for (const type of types) {
-        if (pluginOnly(type)) continue;  // Beta 1.3 UI: plugin blocks appear only with their plugin
+        if (type === 'plugin') {  // one entry per block a plugin offers; none without plugins
+          for (const offer of offered()) {
+            const item = node('button', offer.name, 'flow-palette-item'); item.type = 'button'; item.dataset.group = group;
+            item.title = offer.note || offer.pluginName || '';
+            item.onclick = () => add('plugin', { block: offer.id, values: Object.fromEntries(offer.settings.map(x => [x.key, x.default])) });
+            list.append(item);
+          }
+          continue;
+        }
         const item = node('button', L('t_' + type), 'flow-palette-item'); item.type = 'button'; item.dataset.group = group;
         const missing = unavailable(type), blocked = group === 'input' && hasInput();
         if (missing || blocked) { item.classList.add('is-unavailable'); item.title = blocked ? L('oneInput') : missing; }
@@ -193,11 +201,11 @@
     view.palette.replaceChildren(node('h3', L('blocks')), list, node('p', L('connectHint'), 'function-note'));
   }
 
-  function add(type) {
+  function add(type, settings = null) {
     const ids = new Set(view.flow.blocks.map(b => b.id));
     let n = view.flow.blocks.length + 1; while (ids.has('b' + n)) n++;
     const lowest = Math.max(0, ...view.flow.blocks.map(b => b.y + 90));
-    const block = { id: 'b' + n, type, name: '', x: 40, y: view.flow.blocks.length ? lowest : 30, settings: structuredClone(DEFAULTS[type]) };
+    const block = { id: 'b' + n, type, name: '', x: 40, y: view.flow.blocks.length ? lowest : 30, settings: settings || structuredClone(DEFAULTS[type]) };
     view.flow.blocks.push(block); view.selected = block.id; changed(); draw();
   }
 
@@ -237,8 +245,8 @@
       el.classList.toggle('is-selected', view.selected === block.id);
       el.classList.toggle('is-current', run?.at === block.id);
       el.classList.toggle('is-passed', Boolean(run?.passed?.includes(block.id)) && run?.at !== block.id);
-      const missing = unavailable(block.type); if (missing) { el.classList.add('is-unavailable'); el.title = missing; }
-      el.append(node('strong', block.name || L('t_' + block.type)), node('small', block.name ? L('t_' + block.type) : L('g_' + GROUP_OF[block.type])));
+      const missing = unavailable(block.type, block); if (missing) { el.classList.add('is-unavailable'); el.title = missing; }
+      el.append(node('strong', title(block)), node('small', block.name || block.type === 'plugin' ? L('t_' + block.type) : L('g_' + GROUP_OF[block.type])));
       const row = node('div', null, 'flow-ports');
       for (const port of ports(block.type)) {
         const p = node('button', '●' + (port === 'out' ? '' : ' ' + L(port)), 'flow-port'); p.type = 'button';
@@ -275,9 +283,9 @@
     const block = view.flow.blocks.find(b => b.id === view.selected);
     if (!block) { view.panel.replaceChildren(node('h3', L('settings')), node('p', L('pick'), 'function-note')); return; }
     const s = block.settings, set = (key, value) => { s[key] = value; changed(); };
-    const rename = input(block.name, v => { block.name = v; changed(); drawCanvas(); }); rename.maxLength = 60; rename.placeholder = L('t_' + block.type);
-    const parts = [node('h3', L('t_' + block.type)), field(L('name'), rename)];
-    const missing = unavailable(block.type);
+    const rename = input(block.name, v => { block.name = v; changed(); drawCanvas(); }); rename.maxLength = 60; rename.placeholder = title({ ...block, name: '' });
+    const parts = [node('h3', title({ ...block, name: '' })), field(L('name'), rename)];
+    const missing = unavailable(block.type, block);
     if (missing) parts.push(node('p', missing, 'function-note plans-warning'));
     const off = Boolean(missing);
     const add = (...items) => parts.push(...items);
@@ -293,8 +301,16 @@
       }
       case 'wait': add(field(L('minutes'), input(s.quietMinutes, v => set('quietMinutes', v), 'number'))); break;
       case 'quality': { const el = input(s.threshold, v => set('threshold', v), 'number'); el.disabled = off; add(field(L('threshold'), el)); break; }
-      case 'ai': { const el = input(s.dropPercent, v => set('dropPercent', v), 'number'); el.disabled = off; add(field(L('drop'), el)); break; }
-      case 'siril': add(check(L('autoAccept'), s.autoAccept, v => set('autoAccept', v), off)); break;
+      case 'plugin': {  // the settings the plugin describes
+        const offer = provider(block);
+        if (offer?.note) add(node('p', offer.note, 'function-note'));
+        for (const item of offer?.settings || []) {
+          const value = item.key in s.values ? s.values[item.key] : item.default, keep = v => { s.values[item.key] = v; changed(); };
+          if (item.type === 'checkbox') add(check(item.label, value, keep, off));
+          else { const el = input(value, v => keep(Number(v)), 'number'); el.min = item.min; el.max = item.max; add(field(item.label, el)); }
+        }
+        break;
+      }
       case 'tool': {
         const programs = view.data.steps?.programs || [];
         add(field(L('tool'), select(s.tool, [['program', L('toolProgram')]], v => set('tool', v))));

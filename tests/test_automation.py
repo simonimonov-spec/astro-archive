@@ -1,43 +1,52 @@
-"""Plan automation: waiting for the night to end, AI rating, Siril stacking, history."""
+"""Plan automation: waiting for the night to end, plugin blocks (rating, stacking), history."""
+import math
 import threading
 import unittest
 
-from Backend.Plans.automation import AI, SIRIL, Automation, validate, worst
+from Backend.Plans.automation import Automation, validate
 from tests import test_plans
+
+RATE, STACK = 'example.rate', 'example.stack'
 
 
 class FakeCapabilities:
-    def __init__(self, ai=True, siril=True):
-        self.available = {AI: ai, SIRIL: siril}
+    """A plugin with two automation blocks, as plugin.json would describe them."""
+    def __init__(self, rate=True, stack=True):
+        self.offered = {RATE: rate, STACK: stack}
         self.calls = []
-        self.ai_state = 'completed'
-        self.siril_state = 'review'
+        self.rate_state = 'done'
+        self.stack_state = 'review'
         self.started = []
 
-    def has(self, ident):
-        return self.available[ident]
+    def blocks(self):
+        result = []
+        if self.offered[RATE]:
+            result.append(dict(id=RATE, name='Оценка', role='rate', note='', pluginName='Пример',
+                               settings=[dict(key='dropPercent', label='Махни %', type='number', min=0, max=60, default=10)]))
+        if self.offered[STACK]:
+            result.append(dict(id=STACK, name='Стакване', role='stack', note='', pluginName='Пример',
+                               settings=[dict(key='autoAccept', label='Приеми сам', type='checkbox', default=False)]))
+        return result
 
     def call(self, ident, p):
         self.calls.append((ident, p['operation']))
         op = p['operation']
-        if ident == AI:
-            if op == 'score-start':
-                self.scored = p['ids']
-                return dict(ticket='T')
-            if op == 'score-status':
-                return dict(state=self.ai_state, fraction=.5, message='')
-            if op == 'score-result':
-                return dict(scores={i: float(n) for n, i in enumerate(self.scored)})
+        if op == 'block-start':
+            if ident == RATE:
+                self.rated = (p['ids'], p['settings']['dropPercent'], p['nights'])
+            else:
+                self.started, self.accept = p['ids'], p['settings']['autoAccept']
+            return dict(ticket='T-' + ident)
+        if op == 'block-cancel':
             return {}
-        if op == 'start':
-            self.started = p['ids']
-            return dict(started=True, days=1)
-        if op == 'status':
-            return dict(state=self.siril_state, days=[dict(id='d', night='n', state=self.siril_state, problem='', accepted='stack-1' if self.siril_state == 'done' else None)])
-        if op == 'accept':
-            self.siril_state = 'done'
-            return dict(accepted=['stack-1'], problems=[])
-        raise AssertionError(op)
+        if ident == RATE:
+            if self.rate_state != 'done':
+                return dict(state=self.rate_state, message='оценката спря')
+            ids, percent, _ = self.rated
+            return dict(state='done', exclude=ids[:math.floor(len(ids) * percent / 100)], message='оценени')
+        if self.stack_state == 'review' and not self.accept:
+            return dict(state='review', message='1 стак чака преглед')
+        return dict(state='done', stacks=['stack-1'], message='стакове 1')
 
 
 class AutomationTests(test_plans.PlanTests):
@@ -61,10 +70,9 @@ class AutomationTests(test_plans.PlanTests):
     def state(self):
         return self.automation.get(self.plan)['state']
 
-    def test_validation_and_worst(self):
+    def test_validation(self):
         with self.assertRaises(ValueError):
             validate({'rate': {'dropPercent': 90}})
-        self.assertEqual(worst({'a': 1.0, 'b': 2.0, 'c': None, 'd': 5.0}, {'a': 'x', 'b': 'x', 'c': 'x', 'd': 'y'}, 50), ['a'])
 
     def test_waits_for_quiet_period(self):
         self.enable()
@@ -75,21 +83,19 @@ class AutomationTests(test_plans.PlanTests):
 
     def test_full_run_rates_stacks_and_waits_for_review(self):
         self.enable()
-        self.automation.tick()   # starts the AI rating
-        self.assertEqual(self.state()['status'], 'rating')
-        document, state = self.automation._row(self.plan)
-        state['run']['nights'] = {i: 'one night' for i in state['run']['ids']}  # three frames of one night
-        self.automation._write(self.plan, document, state)
-        self.automation.tick()   # rating done -> excluded frames -> Siril started
-        self.assertEqual(self.state()['status'], 'stacking')
+        self.automation.tick()   # the rating block starts
+        self.assertEqual(self.state()['status'], 'working')
+        self.assertEqual(self.caps.rated[1], 50)  # the old "rate 50 %" setting reached the plugin
+        self.automation.tick()   # rating done -> excluded frames -> stacking started
+        self.assertEqual(self.state()['status'], 'working')
         excluded = [r for r in self.catalog.query({'archive': 'frames'}) if r.get('decision') == 'excluded']
         self.assertEqual(len(excluded), 1)  # floor(3 × 50 %) = 1
         self.assertNotIn(excluded[0]['id'], self.caps.started)
-        self.automation.tick()   # stacks ready, not accepted automatically: the run waits at the Siril block
+        self.automation.tick()   # stacks ready, not accepted automatically: the run waits in the plugin's tool
         self.assertEqual(self.state()['status'], 'review')
         self.automation.tick()   # still in review: the notice stays
         self.assertEqual(self.state()['status'], 'review')
-        self.caps.siril_state = 'done'  # approved in Preparation
+        self.caps.stack_state = 'done'  # approved in the plugin's tool
         self.automation.tick()   # the run continues to the output and ends
         state = self.state()
         self.assertEqual((state['status'], state['history'][0]['frames'], state['history'][0]['stacks']), ('waiting', 3, 1))
@@ -102,33 +108,33 @@ class AutomationTests(test_plans.PlanTests):
         self.assertEqual((state['status'], state['history'][0]['stacks']), ('waiting', 1))
         self.caps.calls.clear()
         self.automation.tick()
-        self.assertEqual([c for c in self.caps.calls if c[1] in ('score-start', 'start')], [])
+        self.assertEqual([c for c in self.caps.calls if c[1] == 'block-start'], [])
 
     def test_missing_plugins_skip_their_steps(self):
-        self.caps.available = {AI: False, SIRIL: False}
+        self.caps.offered = {RATE: False, STACK: False}
         self.enable()
         self.automation.tick()
         self.assertEqual(self.state()['history'][0]['status'], 'done')
-        self.assertIn('Siril', self.state()['message'])
+        self.assertIn('не е включен', self.state()['message'])
 
     def test_failure_is_reported_and_not_retried_until_run_now(self):
         self.enable()
-        self.caps.ai_state = 'failed'
+        self.caps.rate_state = 'error'
         self.automation.tick(); self.automation.tick()
         self.assertEqual(self.state()['status'], 'error')
         calls = len(self.caps.calls)
         self.automation.tick()
         self.assertEqual(len(self.caps.calls), calls)
-        self.caps.ai_state = 'completed'
+        self.caps.rate_state = 'done'
         self.automation.run_now(self.plan)
-        self.assertEqual(self.state()['status'], 'rating')
+        self.assertEqual(self.state()['status'], 'working')
 
     def test_stop_switches_off(self):
         self.enable()
         self.automation.tick()
         result = self.automation.stop(self.plan)
         self.assertEqual((result['settings']['enabled'], result['state']['status']), (False, 'off'))
-        self.assertIn((AI, 'score-cancel'), self.caps.calls)
+        self.assertIn((RATE, 'block-cancel'), self.caps.calls)
 
     def test_watch_folder_is_shared(self):
         self.automation.save(self.plan, dict(enabled=True, watchFolder=str(self.root / 'nina'), watchKind='nina'))
