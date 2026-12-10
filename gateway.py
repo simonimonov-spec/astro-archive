@@ -3,10 +3,11 @@ import copy
 
 READ={'archive.list','archive.navigation','archive.rows','archive.filtered','archive.summary','archive.source.nights','archive.provenance',
       'archive.disk','resources.read','archive.pending','archive.audit.status','python.archive.query','python.archive.facets','python.archive.info',
-      'python.analysis.result','python.analysis.thumbnail','python.analysis.presets','python.analysis.qualityConfig','python.preparation.state','python.preparation.outputs',
+      'python.analysis.result','python.analysis.thumbnail','python.analysis.presets','python.analysis.qualityConfig',
+      'tools.history.list','tools.history.open','tools.history.save','tools.history.delete','tools.compare.measure','tools.gif.preview','viewer.compare',
       'python.artifact.list','python.task','activity.state','function.image','image.open','viewer.close','viewer.header','viewer.neighbor','viewer.pixel',
       'viewer.presented','viewer.render','analysis.trash.list','python.trash.list','python.trash.preview'}
-ACTION={'python.analysis.run','python.analysis.coverage','python.analysis.reference','python.analysis.timeseries','python.archive.decide',
+ACTION={'python.analysis.run','python.analysis.coverage','tools.solver.solve','python.archive.decide',
         'python.archive.trash','python.trash.restore','analysis.trash.restore','archive.summary.refresh','archive.summary.stop',
         'archive.read.stop','python.task.cancel','activity.stop','activity.dismiss','python.artifact.create','python.artifact.preview'}
 SIRIL={'prepare','start','select','configure','accept','retry','skip','merge','restart','stop','preview','graph','navigate','status'}
@@ -19,7 +20,7 @@ class Gateway:
         value=copy.deepcopy(self.ctx.remote('configuration'));value['programs']=[]
         value['plugins']=[p for p in value.get('plugins',[]) if p['id'] in ('siril-auto','remote-operation',CHART_INSPECTOR[0],TRAINER[0])]
         for plugin in value['plugins']:
-            slot={'siril-auto':'preparation','remote-operation':'header',CHART_INSPECTOR[0]:'analysis-tools',TRAINER[0]:'viewer-tools'}[plugin['id']]
+            slot={'siril-auto':'tool','remote-operation':'header',CHART_INSPECTOR[0]:'analysis-tools',TRAINER[0]:'viewer-tools'}[plugin['id']]
             plugin['contributions']=[c for c in plugin.get('contributions',[]) if c['slot']==slot and (plugin['id']!=CHART_INSPECTOR[0] or c['id']==CHART_INSPECTOR[1])]
         return value
     def call(self,method,p):
@@ -28,13 +29,7 @@ class Gateway:
             value=copy.deepcopy(self.ctx.remote('bootstrap'));value['ui']=self.config();return value
         if method=='plugin.archives':return dict(archives=self.ctx.remote('bootstrap')['archives'])
         if method in ('ui.load','ui.cancelPreview'):return self.config()
-        if method in ('ui.session.get','ui.session.publish','ui.session.resource','ui.session.export','ui.session.sources'):
-            if method=='ui.session.publish' and p.get('channel')=='preparation' and isinstance(p.get('value'),dict):
-                p=copy.deepcopy(p)
-                if isinstance(p['value'].get('controls'),dict):p['value']['controls'].pop('w-program',None)
-            if method=='ui.session.publish' and p.get('channel')=='extensions':
-                value=p.get('value',{})
-                if value.get('analysis') is not None or value.get('preparation') not in (None,'siril-auto:automatic-stacking'):raise PermissionError('Допълнението не е достъпно дистанционно.')
+        if method in ('ui.session.get','ui.session.publish','ui.session.resource','ui.session.export'):
             return self.ctx.remote('core',dict(method=method,params=p))
         if method=='ui.appearance.get':return self.config()
         if method=='ui.appearance.save':
@@ -71,6 +66,7 @@ class Gateway:
             return self.ctx.remote('core',dict(method=method,params=p))
         if method not in READ|ACTION:raise PermissionError('Тази функция изисква локалното приложение.')
         if method=='python.analysis.presets' and 'presets' in p:raise PermissionError('Общите настройки се променят на хоста.')
+        if method=='tools.solver.solve' and p.get('write') is not False:p=dict(p,write=False)  # the header is written only on the computer
         if method in ('python.artifact.create','python.artifact.preview') and set(p)-{'source','resultId','format','options','ids','png','label'}:raise PermissionError('Невалидни параметри за отчет.')
         result=self.ctx.remote('core',dict(method=method,params=p))
         if method=='python.archive.query' and p.get('view')=='picker':
