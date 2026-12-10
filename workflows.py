@@ -87,7 +87,7 @@ class Workflows:
 
     def prepare(self,p):
         ids=p.get('context',{}).get('ids',[])
-        if not ids:self.p.publish();return dict(message='Избери IASC кадри от Подготовка. За незавършена сесия използвай списъка отдолу.')
+        if not ids:self.p.publish();return dict(message='Избери IASC кадри в архива и отвори „IASC · Astrometrica“ от Инструменти. За незавършена сесия използвай списъка отдолу.')
         if self.p.busy:raise ValueError('Изчакай текущата IASC дейност.')
         self.p.sync_archive();rows=self.ctx.processing('describe',dict(ids=ids))['rows']
         if {r['id'] for r in rows}!=set(ids):raise ValueError('Подборът е променен. Обнови кадрите.')

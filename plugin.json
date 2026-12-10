@@ -51,7 +51,7 @@
     },
     {
       "id": "astrometrica",
-      "slot": "preparation",
+      "slot": "tool",
       "title": "IASC · Astrometrica",
       "description": "Работни копия → ръчни измервания → проверен MPC/ADES отчет",
       "activate": "prepare-work",
@@ -63,7 +63,7 @@
     },
     {
       "id": "work-sessions",
-      "slot": "preparation-activity",
+      "slot": "tool-activity",
       "title": "IASC · незавършени сесии",
       "clients": [
         "desktop"
