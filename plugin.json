@@ -41,5 +41,18 @@
       "title": "Визуални настройки · справка",
       "description": "Цвят, вид диаграма и видими колони."
     }
-  ]
+  ],
+  "translations": {
+    "en": {
+      "Справка по обекти": "Object overview",
+      "Примерна независима добавка: чете постоянния индекс и добавя статистика, таблица и диаграма без промяна на приложението.": "Example plugin that reads the archive index and displays statistics, a table and a chart.",
+      "Статистика от индекса. Не променя архивните файлове.": "Statistics from the index.",
+      "Справка от добавка": "Plugin overview",
+      "Самостоятелно поле с таблица и диаграма, създадени от отделния плъгин.": "An independent table and chart provided by the plugin.",
+      "Настройки на справката": "Overview settings",
+      "Запазват се в собствения кеш на добавката.": "Saved in the plugin cache.",
+      "Визуални настройки · справка": "Display settings · Overview",
+      "Цвят, вид диаграма и видими колони.": "Color, chart type and visible columns."
+    }
+  }
 }
