@@ -65,7 +65,7 @@ class Controller:
     # ---------- selection and settings ----------
     def prepare(self,p):
         ids=p.get('context',{}).get('ids',[]);self.ai_available=ai_filter.available(self.ctx)
-        if self.busy or not ids:self.publish();return dict(accepted=True) if self.busy else dict(message='Избери кадри от началния екран на Подготовка.')
+        if self.busy or not ids:self.publish();return dict(accepted=True) if self.busy else dict(message='Избери кадри в архива или в проект и отвори „Siril стакване“ от Инструменти.')
         previous={i for g in self.state['groups'] if not g.get('combined') for i in g['ids']}
         if set(ids)==previous:self.publish();return dict(accepted=True)
         if any(g['state'] not in ('approved','skipped') for g in self.state['groups']):
@@ -216,8 +216,8 @@ class Controller:
                 if self.busy:raise RuntimeError('Siril не спря навреме. Опитай отново.')
             progress(0,1,'Почистване на работните папки');self.cleanup_all();progress(1,1,'Работата е отказана')
             return dict(abandoned=True)
-        task=self.ctx.task('Siril · отказ на работата',work,'preparation')
-        # On success the host returns to the day selection in Подготовка.
+        task=self.ctx.task('Siril · отказ на работата',work,'tools')
+        # On success the host returns to the file selection of the Tools panel.
         return dict(task,returnToPreparation=True,message='Работата се отказва. Прибраните стакове остават в архива.')
     def cleanup_all(self):
         problems=[]
@@ -269,9 +269,9 @@ class Controller:
         try:
             with_cleanup = getattr(self.ctx, 'task_with_update_cleanup', None)
             if with_cleanup is None:
-                return self.ctx.task(title, work, 'preparation')
+                return self.ctx.task(title, work, 'tools')
             attempts = [(row, row['attempt']) for row in rows]
-            return with_cleanup(title, work, lambda:self.cleanup_update_batch(attempts), 'preparation')
+            return with_cleanup(title, work, lambda:self.cleanup_update_batch(attempts), 'tools')
         except BaseException:
             with self.lock:self.busy=False
             self.publish();raise
@@ -513,10 +513,11 @@ class Controller:
     def automation(self,p):
         """Start, follow and accept a stacking batch for the host's automatic workflow.
 
-        The batch is the same as one started by hand from Preparation: the same settings,
+        The batch is the same as one started by hand from the Siril tool: the same settings,
         parts, parallel Siril processes and review step. Results are accepted only when the
         caller asks with operation "accept"."""
         op=p.get('operation')
+        if op in ('block-start','block-status','block-cancel'):return self.automation_block(op,p)
         if op=='available':
             executable=self.options.get('executable') or ''
             return dict(ok=bool(executable) and Path(executable).is_file(),busy=self.busy)
@@ -525,7 +526,7 @@ class Controller:
             ids=p.get('ids')
             if not isinstance(ids,list) or not 1<=len(ids)<=20000 or any(not isinstance(i,str) or not i or len(i)>80 for i in ids):raise ValueError('Подай от 1 до 20000 ID на кадри.')
             if self.busy:raise ValueError('Siril вече работи.')
-            if any(g['state'] not in ('approved','skipped') for g in self.state['groups']):raise ValueError('Има незавършена Siril работа. Продължи я или я откажи от Подготовка.')
+            if any(g['state'] not in ('approved','skipped') for g in self.state['groups']):raise ValueError('Има незавършена Siril работа. Продължи я или я откажи от Инструменти → Siril стакване.')
             result=self.prepare(dict(context=dict(ids=list(dict.fromkeys(ids)))))
             if not any(g['state']=='pending' for g in self.state['groups']):raise ValueError(result.get('message') or 'Няма нови кадри за стакване.')
             with self.lock:self.state['automation']=dict(ids=[g['id'] for g in self.state['groups']],started=time.time())
@@ -547,6 +548,36 @@ class Controller:
                     except (OSError,ValueError) as error:problems.append(str(error))
             return dict(accepted=accepted,problems=problems)
         raise ValueError('Непозната операция за автоматично стакване.')
+
+    def automation_block(self,op,p):
+        """The "Siril стакване" block of the plan automation (Astro Archive Beta 1.3).
+
+        The host asks block-start, then block-status until "done". Without "accept by
+        itself" the stacks wait for review in the Siril tool; block-cancel leaves a started
+        batch to finish there."""
+        if op=='block-start':
+            settings=p.get('settings') if isinstance(p.get('settings'),dict) else {}
+            started=self.automation(dict(operation='start',ids=p.get('ids')))
+            with self.lock:self.state['automation']['autoAccept']=settings.get('autoAccept') is True
+            self.save()
+            return dict(ticket='siril',message=f"Siril стакова {started.get('days',0)} нощи…")
+        if op=='block-cancel':return dict(stopping=False)
+        status=self.automation(dict(operation='status'))
+        days=status['days']
+        if status['state']=='running':
+            done=sum(d['state'] in ('review','approved') for d in days)
+            return dict(state='running',message=f'Siril стакова · {done}/{len(days)} нощи готови')
+        if status['state']=='error':
+            problem=next((d['problem'] for d in days if d['problem']),'')
+            return dict(state='error',message='Siril не завърши всички нощи. '+problem+' Виж Инструменти → Siril стакване.')
+        if status['state']=='review' and (self.state.get('automation') or {}).get('autoAccept'):
+            accepted=self.automation(dict(operation='accept'))
+            if accepted['problems']:return dict(state='error',message=accepted['problems'][0])
+            status=self.automation(dict(operation='status'));days=status['days']
+        if status['state']=='review':
+            return dict(state='review',message=f'{len(days)} стака чакат преглед в Инструменти → Siril стакване.')
+        stacks=[d['accepted'] for d in days if d.get('accepted')]
+        return dict(state='done',stacks=stacks,message=f'стакове {len(stacks)}')
 
     # ---------- publishing ----------
     def budget_text(self):

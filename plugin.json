@@ -15,7 +15,7 @@
   "contributions": [
     {
       "id": "automatic-stacking",
-      "slot": "preparation",
+      "slot": "tool",
       "title": "Автоматично стакване със Siril",
       "description": "Настройки → работа → оценка на всеки ден",
       "activate": "prepare",
@@ -29,7 +29,7 @@
     },
     {
       "id": "sessions",
-      "slot": "preparation-activity",
+      "slot": "tool-activity",
       "title": "Siril · незавършена работа"
     }
   ],
@@ -42,7 +42,20 @@
     {
       "id": "processing.siril.auto.v1",
       "command": "automation",
-      "name": "Автоматично стакване за автоматизацията на плановете"
+      "name": "Автоматично стакване за автоматизацията на плановете",
+      "block": {
+        "name": "Siril стакване",
+        "role": "stack",
+        "note": "Стакова кадрите по нощи със Siril. Без „Приеми стаковете сам“ те чакат преглед в Инструменти → Siril стакване.",
+        "settings": [
+          {
+            "key": "autoAccept",
+            "label": "Приеми стаковете сам",
+            "type": "checkbox",
+            "default": false
+          }
+        ]
+      }
     }
   ]
 }

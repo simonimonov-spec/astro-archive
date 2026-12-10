@@ -31,6 +31,21 @@ class AutomationCapabilityTests(unittest.TestCase):
         self.assertEqual(self.call(operation='status')['state'], 'done')
         self.assertEqual(len(self.ctx.imports), 2)
 
+    def test_automation_block_waits_for_review_or_accepts_by_itself(self):
+        # Astro Archive Beta 1.3: the plan automation runs the "Siril стакване" block it declares.
+        import json, pathlib
+        manifest = json.loads((pathlib.Path(main.__file__).parent / 'plugin.json').read_text(encoding='utf-8'))
+        block = next(c['block'] for c in manifest['capabilities'] if c['id'] == 'processing.siril.auto.v1')
+        self.assertEqual((block['role'], block['settings'][0]['key']), ('stack', 'autoAccept'))
+        ticket = self.call(operation='block-start', ids=frames('A', 3), settings=dict(autoAccept=False))['ticket']
+        self.assertEqual(self.call(operation='block-status', ticket=ticket)['state'], 'review')
+        self.call(operation='accept')  # approved by hand in the Siril tool
+        done = self.call(operation='block-status', ticket=ticket)
+        self.assertEqual((done['state'], len(done['stacks'])), ('done', 1))
+        ticket = self.call(operation='block-start', ids=frames('B', 2), settings=dict(autoAccept=True))['ticket']
+        self.assertEqual(self.call(operation='block-status', ticket=ticket)['state'], 'done')
+        self.assertEqual(len(self.ctx.imports), 2)
+
     def test_refuses_while_unfinished_work_waits(self):
         self.call(operation='start', ids=frames('A', 3))
         with self.assertRaises(ValueError):
