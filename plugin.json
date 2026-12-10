@@ -76,5 +76,14 @@
       "command": "status",
       "name": "Състояние на IASC изтеглянията"
     }
-  ]
+  ],
+  "translations": {
+    "en": {
+      "Избор на IASC кампании и екипи, известия за нови Image Sets и проверено изтегляне в отделен архив. Самостоятелен плъгин; без автоматично изпращане на отчети.": "Select IASC campaigns and teams, get alerts for new image sets and download verified data to a separate archive. Reports are submitted manually.",
+      "IASC · кампании и изтегляне": "IASC · Campaigns and downloads",
+      "IASC · настройки на плъгин архива": "IASC · Plugin archive settings",
+      "Работни копия → ръчни измервания → проверен MPC/ADES отчет": "Working copies → manual measurements → verified MPC or ADES report",
+      "IASC · незавършени сесии": "IASC · Unfinished sessions"
+    }
+  }
 }
