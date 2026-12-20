@@ -14,7 +14,7 @@ TEXTS = {
     '1 кадър': '1 frame',
     'Папки и кадри': 'Folders and frames',
     'Ръчно подреден': 'Manually placed',
-    'Плъзни кадри върху папка. С десен бутон създай или преименувай папка.': 'Drag frames onto a folder. Right-click to create or rename a folder.',
+    'Плъзни кадър в папка или премести цяла папка върху друга от горното ниво. С десен бутон създай или преименувай папка.': 'Drag frames into a folder or drop a folder onto another one level above. Right-click to create or rename a folder.',
     'Нова папка на същото ниво': 'New folder at the same level',
     'Това ниво се определя от етикет или формула. Използвай „Подреждане и етикети“.': 'This level depends on a tag or formula. Use Placement and tags.',
     'Избери валидно име на папка до 110 знака.': 'Enter a valid folder name up to 110 characters.',

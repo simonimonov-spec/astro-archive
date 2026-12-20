@@ -60,13 +60,26 @@ class FrameTree(QTreeWidget):
         self.setColumnWidth(1, 200)
         self.setColumnWidth(2, 185)
 
+    def selected_frames(self):
+        return [item for item in self.selectedItems() if item.data(0, Qt.UserRole) is not None]
+
+    def _can_drop(self, event, target):
+        if event.source() is not self or not target or not target.flags() & Qt.ItemIsDropEnabled:
+            return False
+        items = self.selectedItems()
+        if not items:
+            return False
+        # Folders keep their level in the archive schema. Never nest a folder in itself.
+        folders = [item for item in items if item.data(0, Qt.UserRole) is None]
+        return not folders or (len(folders) == len(items) and self.dialog.can_move_folders(folders, target))
+
     def startDrag(self, actions):
         items = self.selectedItems()
         if not items or not self.dialog.levels:
             return
         drag = QDrag(self)
         drag.setMimeData(self.mimeData(items))
-        drag.setPixmap(icons.archive_icon('fits').pixmap(24, 24))
+        drag.setPixmap(items[0].icon(0).pixmap(24, 24))
         drag.exec(Qt.MoveAction)
         self.setState(QAbstractItemView.NoState)
         self.viewport().update()
@@ -81,15 +94,17 @@ class FrameTree(QTreeWidget):
     def dragMoveEvent(self, event):
         super().dragMoveEvent(event)  # scrolling, hover expansion and drop indicator
         target = self.itemAt(event.position().toPoint())
-        if event.source() is self and target and target.flags() & Qt.ItemIsDropEnabled:
+        if self._can_drop(event, target):
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dropEvent(self, event):
         target = self.itemAt(event.position().toPoint())
-        if event.source() is self and target and target.flags() & Qt.ItemIsDropEnabled:
-            if self.dialog.move_frames(self.selectedItems(), target):
+        if self._can_drop(event, target):
+            items = self.selectedItems()
+            move = self.dialog.move_folders if items[0].data(0, Qt.UserRole) is None else self.dialog.move_frames
+            if move(items, target):
                 event.acceptProposedAction()
                 return
         event.ignore()
@@ -127,13 +142,13 @@ class ImportDialog(QDialog):
         self.table.itemDoubleClicked.connect(self._double_clicked)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._folder_menu)
-        self.hint = QLabel('Плъзни кадри върху папка. С десен бутон създай или преименувай папка.')
+        self.hint = QLabel('Плъзни кадър в папка или премести цяла папка върху друга от горното ниво. С десен бутон създай или преименувай папка.')
         self.hint.setContentsMargins(12, 6, 12, 6)
         self.hint.setObjectName('muted')
         self.edit = QPushButton('Подреждане и етикети…')
         self.edit.clicked.connect(self._place)
         self.edit.setEnabled(False)
-        self.table.itemSelectionChanged.connect(lambda: self.edit.setEnabled(bool(self.table.selectedItems() and self.layout_spec)))
+        self.table.itemSelectionChanged.connect(lambda: self.edit.setEnabled(bool(self.table.selected_frames() and self.layout_spec)))
         tools = QHBoxLayout()
         tools.setContentsMargins(12, 6, 12, 6)
         tools.addWidget(self.summary, 1)
@@ -274,7 +289,7 @@ class ImportDialog(QDialog):
             return
         menu = QMenu(self.table)
         if frame:
-            items = self.table.selectedItems() if node.isSelected() else [node]
+            items = self.table.selected_frames() if node.isSelected() else [node]
             remove = menu.addAction('Премахни от списъка')
             remove.triggered.connect(lambda: self._remove_frames(items))
             if self.levels:
@@ -325,11 +340,15 @@ class ImportDialog(QDialog):
             for item in self._folder_frames(folder):
                 self._forget_frame(item)
             self._adjust_counts(folder.parent(), -folder.count)
+        self._detach_branch(folder)
+        self._count()
+
+    def _detach_branch(self, folder):
+        prefix = folder.path_parts
         for path in list(self.folders):
             if path[:len(prefix)] == prefix:
                 del self.folders[path]
         self._detach(folder)
-        self._count()
 
     def _forget_frame(self, item):
         index = item.data(0, Qt.UserRole)
@@ -447,7 +466,10 @@ class ImportDialog(QDialog):
         folder.setText(1, '0 кадъра')
         if self.levels:
             folder.values = values
-            folder.setFlags(Qt.ItemIsEnabled | Qt.ItemIsDropEnabled)
+            flags = Qt.ItemIsEnabled | Qt.ItemIsDropEnabled
+            if len(prefix) > 1:
+                flags |= Qt.ItemIsSelectable | Qt.ItemIsDragEnabled
+            folder.setFlags(flags)
         self.folders[prefix] = folder
         return folder
 
@@ -504,9 +526,7 @@ class ImportDialog(QDialog):
         item.setToolTip(1, status)
         item.setForeground(1, QColor(MISSING if pending else OK))
 
-    def move_frames(self, items, target):
-        if not items or self.task or not self.levels:
-            return False
+    def _plan_move(self, items, target, *, preserve_branch=False):
         prefix = target.path_parts
         updates = {}
         for item in items:
@@ -526,13 +546,63 @@ class ImportDialog(QDialog):
                     if 0 < len(text) <= MANUAL_LIMIT:
                         chosen[key] = text
             # A custom formula or tag may prevent this move. Never partially apply a batch.
-            if self._path(meta, f['name']).parts[:len(prefix)] != prefix:
+            expected = prefix + original[len(prefix):-1] if preserve_branch else prefix
+            if self._path(meta, f['name']).parts[:len(expected)] != expected:
                 self.summary.setText('Папката зависи от други данни. Използвай „Подреждане и етикети“.')
-                return False
+                return None
             if chosen:
                 updates[index] = chosen
+        return updates
+
+    def move_frames(self, items, target):
+        if not items or self.task or not self.levels:
+            return False
+        updates = self._plan_move(items, target)
+        if updates is None:
+            return False
         self.placements.update(updates)
         self._refresh_items(items)
+        return True
+
+    def _copy_folders(self, source, parent):
+        # Reuse matching destinations, including their existing frames and subfolders.
+        path = parent.path_parts + (source.path_parts[-1],)
+        node = self.folders.get(path)
+        if node is None:
+            node = self._add_folder(parent, path, parent.values + [source.values[-1]])
+            node.setExpanded(source.isExpanded())
+        for i in range(source.childCount()):
+            child = source.child(i)
+            if child.data(0, Qt.UserRole) is None:
+                self._copy_folders(child, node)
+        return node
+
+    def can_move_folders(self, folders, target):
+        return bool(folders and self.levels and not self.task and all(
+            len(item.path_parts) == len(target.path_parts) + 1 and item.parent() is not target
+            for item in folders))
+
+    def move_folders(self, folders, target):
+        if not self.can_move_folders(folders, target):
+            return False
+        items = [frame for folder in folders for frame in self._folder_frames(folder)]
+        updates = self._plan_move(items, target, preserve_branch=True)
+        if updates is None:
+            return False
+        self.table.setUpdatesEnabled(False)
+        try:
+            # Include empty descendants. Re-route the original rows, then retire the empty sources.
+            destinations = [self._copy_folders(folder, target) for folder in folders]
+            self.placements.update(updates)
+            self._refresh_items(items, reveal=False)
+            for folder in folders:
+                self._detach_branch(folder)
+            target.setExpanded(True)
+            for node in destinations:
+                node.setSelected(True)
+            self.table.scrollToItem(destinations[0])
+        finally:
+            self.table.setUpdatesEnabled(True)
         return True
 
     def _refresh_items(self, items, *, reveal=True):
@@ -565,7 +635,7 @@ class ImportDialog(QDialog):
         self._edit_frames(list(self._folder_frames(folder)), folder)
 
     def _place(self):
-        self._edit_frames(self.table.selectedItems())
+        self._edit_frames(self.table.selected_frames())
 
     def _edit_frames(self, items, folder=None):
         if not items or not self.layout_spec:
