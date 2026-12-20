@@ -1,6 +1,9 @@
 """English for texts the code puts together from pieces (lang_en.py holds the pieces themselves)."""
 
 TEXTS = {
+    'Етикет за всички кадри…': 'Tag all frames…',
+    'Етикет за всички кадри': 'Tag all frames',
+    'Кадри в папката и подпапките: {}': 'Frames in this folder and subfolders: {}',
     'Изтрий празната папка': 'Delete empty folder',
     'Списъкът е празен. Оригиналите остават на диска.': 'The list is empty. Original files remain on disk.',
     'Невалиден избор на кадри за внасяне.': 'Invalid selection of frames to import.',

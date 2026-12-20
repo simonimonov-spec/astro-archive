@@ -279,6 +279,11 @@ class ImportDialog(QDialog):
             remove.triggered.connect(lambda: self._remove_frames(items))
             if self.levels:
                 menu.addSeparator()
+        elif folder is not None and self.layout_spec:
+            tag = menu.addAction('Етикет за всички кадри…')
+            tag.setEnabled(folder.count > 0)
+            tag.triggered.connect(lambda: self._tag_folder(folder))
+            menu.addSeparator()
         if self.levels:
             parent = folder
             if folder is not None and len(folder.path_parts) == len(self.levels):
@@ -507,11 +512,11 @@ class ImportDialog(QDialog):
         self._refresh_items(items)
         return True
 
-    def _refresh_items(self, items):
+    def _refresh_items(self, items, *, reveal=True):
         for item in items:
             self._mark(item)
         self.table.sortItems(0, Qt.AscendingOrder)
-        if items:
+        if reveal and items:
             self.table.scrollToItem(items[0])
         self._count()
 
@@ -529,16 +534,43 @@ class ImportDialog(QDialog):
         if item.data(0, Qt.UserRole) is not None:
             self._place()
 
+    def _tag_folder(self, folder):
+        if self.task or not folder.count:
+            return
+
+        def frames(node):
+            for i in range(node.childCount()):
+                child = node.child(i)
+                if child.data(0, Qt.UserRole) is None:
+                    yield from frames(child)
+                else:
+                    yield child
+
+        # Snapshot the subtree first. Applying a tag can change the destination folders.
+        self._edit_frames(list(frames(folder)), folder)
+
     def _place(self):
-        items = self.table.selectedItems()
+        self._edit_frames(self.table.selectedItems())
+
+    def _edit_frames(self, items, folder=None):
         if not items or not self.layout_spec:
             return
         indices = [item.data(0, Qt.UserRole) for item in items]
         dialog = QDialog(self)
-        dialog.setWindowTitle('Подреждане и етикети')
-        dialog.resize(440, 240)
         form = QFormLayout(dialog)
-        form.addRow(QLabel(items[0].text(0) if len(items) == 1 else f'Избрани кадри: {len(items)}'))
+        if folder is not None:
+            dialog.setWindowTitle('Етикет за всички кадри')
+            dialog.setMinimumWidth(420)
+            path = QLabel()
+            path.setTextFormat(Qt.PlainText)
+            path.setWordWrap(True)
+            path.setText(' › '.join(folder.path_parts))
+            form.addRow(path)
+            form.addRow(QLabel(f'Кадри в папката и подпапките: {len(items)}'))
+        else:
+            dialog.setWindowTitle('Подреждане и етикети')
+            dialog.resize(440, 240)
+            form.addRow(QLabel(items[0].text(0) if len(items) == 1 else f'Избрани кадри: {len(items)}'))
         tag = QComboBox()
         tag.addItem('Без промяна')
         stack = self.is_stack or any(self.files[i]['kind'] == 'stack' for i in indices)
@@ -557,7 +589,8 @@ class ImportDialog(QDialog):
             tag.setCurrentIndex(next((i for i in range(tag.count()) if tag.itemData(i) == selected), 0))
             label.setText(previous.get('label', ''))
         inputs = {}
-        for level in self.levels:
+        levels = self.levels if folder is None else []
+        for level in levels:
             key = level.get('field')
             if key not in FIELDS or key in inputs or key == 'tag':
                 continue
@@ -579,20 +612,20 @@ class ImportDialog(QDialog):
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
         dialog.finished.connect(dialog.deleteLater)
-        if not dialog.exec():
+        if not dialog.exec() or (folder is not None and not tag.currentIndex()):
             return
         changes = {k: w.text().strip() for k, w in inputs.items() if w.text().strip()}
+        value = tag.currentData()
+        if value and value.get('type') == 'other' and label.text().strip():
+            value = dict(value, label=label.text().strip())
         for index in indices:
             if reset.isChecked():
                 self.placements.pop(index, None)
             if changes:
                 self.placements.setdefault(index, {}).update(changes)
             if tag.currentIndex():
-                value = tag.currentData()
-                if value and value.get('type') == 'other' and label.text().strip():
-                    value = dict(value, label=label.text().strip())
                 self.tags[index] = value
-        self._refresh_items(items)
+        self._refresh_items(items, reveal=folder is None)
 
     def reject(self):
         if not self.task:
