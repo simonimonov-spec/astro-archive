@@ -1,6 +1,8 @@
 """English for texts the code puts together from pieces (lang_en.py holds the pieces themselves)."""
 
 TEXTS = {
+    'Разгъни с подпапките': 'Expand folder and subfolders',
+    'Свий с подпапките': 'Collapse folder and subfolders',
     'Разгъни всички': 'Expand all',
     'Свий всички': 'Collapse all',
     'Повтори последната отменена промяна (Ctrl+Y)': 'Redo the last undone change (Ctrl+Y)',

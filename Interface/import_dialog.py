@@ -385,6 +385,11 @@ class ImportDialog(QDialog):
             if self.levels:
                 menu.addSeparator()
         elif folder is not None and self.layout_spec:
+            expand = menu.addAction('Разгъни с подпапките', lambda: self._expand_branch(folder, True))
+            collapse = menu.addAction('Свий с подпапките', lambda: self._expand_branch(folder, False))
+            expand.setEnabled(folder.childCount() > 0)
+            collapse.setEnabled(folder.childCount() > 0)
+            menu.addSeparator()
             tag = menu.addAction('Етикет за всички кадри…')
             tag.setEnabled(folder.count > 0)
             tag.triggered.connect(lambda: self._tag_folder(folder))
@@ -406,6 +411,17 @@ class ImportDialog(QDialog):
             action.triggered.connect(lambda: self._remove_folder(folder))
         menu.exec(self.table.viewport().mapToGlobal(pos))
         menu.deleteLater()
+
+    def _expand_branch(self, folder, expanded):
+        # Match whole path components, including descendants hidden by collapsed parents.
+        prefix = folder.path_parts
+        self.table.setUpdatesEnabled(False)
+        try:
+            for path, node in self.folders.items():
+                if path[:len(prefix)] == prefix:
+                    node.setExpanded(expanded)
+        finally:
+            self.table.setUpdatesEnabled(True)
 
     def _folder_frames(self, folder):
         for i in range(folder.childCount()):
