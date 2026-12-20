@@ -7,6 +7,7 @@
    offers them in a card above the archive list; this module also holds the window that manages them.
 """
 from __future__ import annotations
+from collections import deque
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QDrag
@@ -145,6 +146,13 @@ class ImportDialog(QDialog):
         self.hint = QLabel('Плъзни кадър в папка или премести цяла папка върху друга от горното ниво. С десен бутон създай или преименувай папка.')
         self.hint.setContentsMargins(12, 6, 12, 6)
         self.hint.setObjectName('muted')
+        self.history = deque(maxlen=20)
+        self.undo_button = QPushButton('Отмени')
+        self.undo_button.setShortcut('Ctrl+Z')
+        self.undo_button.setToolTip('Върни последната промяна в прегледа (Ctrl+Z)')
+        self.undo_button.setAutoDefault(False)
+        self.undo_button.setEnabled(False)
+        self.undo_button.clicked.connect(self._undo)
         self.edit = QPushButton('Подреждане и етикети…')
         self.edit.clicked.connect(self._place)
         self.edit.setEnabled(False)
@@ -152,6 +160,7 @@ class ImportDialog(QDialog):
         tools = QHBoxLayout()
         tools.setContentsMargins(12, 6, 12, 6)
         tools.addWidget(self.summary, 1)
+        tools.addWidget(self.undo_button)
         tools.addWidget(self.edit)
         self.pickers = (folder, files, self.archive)
         mode_row, self.mode = segment(['Копирай', 'Премести'])
@@ -222,6 +231,7 @@ class ImportDialog(QDialog):
         if self.token:
             # Rebuild the new layout from exactly the rows still in the preview.
             if not self.files:
+                self._clear_undo()
                 self.table.clear()
                 self.folders.clear()
                 self.source_params = {}
@@ -243,6 +253,7 @@ class ImportDialog(QDialog):
 
     # Preview --------------------------------------------------------------------------------
     def preview(self, paths=None):
+        self._clear_undo()
         if paths is not None:
             self.source_params = dict(paths=list(paths))
         self.folders = {}
@@ -262,21 +273,60 @@ class ImportDialog(QDialog):
 
     def _show(self, result):
         self.token = result['token']
+        self.files = {f['index']: dict(f) for group in result['groups'] for f in group['files']}
+        self._build_tree()
+
+    def _clear_undo(self):
+        self.history.clear()
+        self.undo_button.setEnabled(False)
+
+    def _remember(self):
+        # Keep only preview data, never Qt objects or copies of image/header data.
+        folders = [(path, getattr(node, 'values', ()), node.isExpanded())
+                   for path, node in self.folders.items()]
+        selected = {getattr(item, 'path_parts', item.data(0, Qt.UserRole))
+                    for item in self.table.selectedItems()}
+        self.history.append((self.files.copy(), self.placements.copy(), self.tags.copy(),
+                             folders, selected, self.table.verticalScrollBar().value()))
+        self.undo_button.setEnabled(True)
+
+    def _undo(self):
+        if self.task or not self.token or not self.history:
+            return
+        self.files, self.placements, self.tags, folders, selected, scroll = self.history.pop()
+        self._build_tree(folders, selected)
+        self.table.verticalScrollBar().setValue(scroll)
+        self.undo_button.setEnabled(bool(self.history))
+        self.table.setFocus()
+
+    def _build_tree(self, folders=None, selected=frozenset()):
         self.table.setUpdatesEnabled(False)
+        blocked = self.table.blockSignals(True)
         try:
-            for group in result['groups']:
-                for f in group['files']:
-                    index = f['index']
-                    self.files[index] = dict(f)
-                    item = QTreeWidgetItem([f['name']])
-                    item.setData(0, Qt.UserRole, index)
-                    item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled)
-                    item.setIcon(0, icons.archive_icon('fits'))
-                    self._mark(item)
+            self.table.clear()
+            self.folders = {}
+            root = self.table.invisibleRootItem()
+            if folders is not None:
+                # Restore empty folders too, including those absorbed by a merge.
+                for path, values, expanded in sorted(folders, key=lambda row: len(row[0])):
+                    node = self._add_folder(self.folders.get(path[:-1], root), path, values)
+                    node.setExpanded(expanded)
+                    node.setSelected(path in selected)
+            for index, f in self.files.items():
+                item = QTreeWidgetItem([f['name']])
+                item.setData(0, Qt.UserRole, index)
+                item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled)
+                item.setIcon(0, icons.archive_icon('fits'))
+                self._mark(item)
+                if index in selected:
+                    item.setSelected(True)
             self.table.sortItems(0, Qt.AscendingOrder)
-            self.table.expandAll()
+            if folders is None:
+                self.table.expandAll()
         finally:
+            self.table.blockSignals(blocked)
             self.table.setUpdatesEnabled(True)
+        self.edit.setEnabled(bool(self.table.selected_frames() and self.layout_spec))
         self._count()
 
     def _folder_menu(self, pos):
@@ -336,6 +386,8 @@ class ImportDialog(QDialog):
             if QMessageBox.question(self, 'Премахни папката от списъка', prompt,
                                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
+        self._remember()
+        if folder.count:
             # Detach the branch once, including collapsed folders and empty descendants.
             for item in self._folder_frames(folder):
                 self._forget_frame(item)
@@ -357,8 +409,9 @@ class ImportDialog(QDialog):
         self.placements.pop(index, None)
 
     def _remove_frames(self, items):
-        if self.task:
+        if self.task or not items:
             return
+        self._remember()
         for item in items:
             index = item.data(0, Qt.UserRole)
             if index not in self.files:
@@ -415,6 +468,7 @@ class ImportDialog(QDialog):
             QMessageBox.warning(self, title, 'На това ниво вече има папка с това име.')
             return
         if folder is None:
+            self._remember()
             container = parent if parent is not None else self.table.invisibleRootItem()
             folder = self._add_folder(container, path, values)
         elif not self._rename_folder(folder, path, values, key):
@@ -447,6 +501,7 @@ class ImportDialog(QDialog):
                     return False
                 items.append(item)
                 updates[index] = chosen
+        self._remember()
         for parts, node in branch:
             del self.folders[parts]
             node.path_parts = path + parts[depth:]
@@ -560,6 +615,9 @@ class ImportDialog(QDialog):
         updates = self._plan_move(items, target)
         if updates is None:
             return False
+        if not any(self.placements.get(i) != value for i, value in updates.items()):
+            return False
+        self._remember()
         self.placements.update(updates)
         self._refresh_items(items)
         return True
@@ -589,6 +647,7 @@ class ImportDialog(QDialog):
         updates = self._plan_move(items, target, preserve_branch=True)
         if updates is None:
             return False
+        self._remember()
         self.table.setUpdatesEnabled(False)
         try:
             # Include empty descendants. Re-route the original rows, then retire the empty sources.
@@ -703,13 +762,25 @@ class ImportDialog(QDialog):
         value = tag.currentData()
         if value and value.get('type') == 'other' and label.text().strip():
             value = dict(value, label=label.text().strip())
+        # Replace edited values instead of mutating the dictionaries in previous steps.
+        placements = {}
         for index in indices:
-            if reset.isChecked():
+            previous = self.placements.get(index, {})
+            updated = {} if reset.isChecked() else previous.copy()
+            updated.update(changes)
+            if updated != previous:
+                placements[index] = updated
+        change_tag = tag.currentIndex() > 0 and any(self.tags.get(i) != value for i in indices)
+        if not placements and not change_tag:
+            return
+        self._remember()
+        for index, updated in placements.items():
+            if updated:
+                self.placements[index] = updated
+            else:
                 self.placements.pop(index, None)
-            if changes:
-                self.placements.setdefault(index, {}).update(changes)
-            if tag.currentIndex():
-                self.tags[index] = value
+        if change_tag:
+            self.tags.update(dict.fromkeys(indices, value))
         self._refresh_items(items, reveal=folder is None)
 
     def reject(self):
@@ -735,6 +806,7 @@ class ImportDialog(QDialog):
         except Exception as error:
             QMessageBox.warning(self, 'Внеси файлове', str(error))
             return
+        self._clear_undo()
         self.task = started['taskId']
         self.ok.setEnabled(False)
         for control in (*self.pickers, self.table, self.edit, *self.mode.buttons(), self.cancel):
