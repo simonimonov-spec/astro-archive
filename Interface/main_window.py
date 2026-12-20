@@ -53,7 +53,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.app, self.history = app, history
         self.setWindowTitle('Astro Archive · Beta 2')
-        self.setWindowIcon(QIcon(str(ASSETS / 'logo.svg')))
+        self.setWindowIcon(QIcon(str(ASSETS / 'logo.ico')))
         self.setStyleSheet(theme.STYLE)
         self.resize(1400, 860)
         # No system frame: the top bar is the title bar (as in Siril), and the work area can be
