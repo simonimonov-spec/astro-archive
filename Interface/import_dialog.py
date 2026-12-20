@@ -146,6 +146,12 @@ class ImportDialog(QDialog):
         self.hint = QLabel('Плъзни кадър в папка или премести цяла папка върху друга от горното ниво. С десен бутон създай или преименувай папка.')
         self.hint.setContentsMargins(12, 6, 12, 6)
         self.hint.setObjectName('muted')
+        self.expand_button = QPushButton('Разгъни всички')
+        self.collapse_button = QPushButton('Свий всички')
+        for button in (self.expand_button, self.collapse_button):
+            button.setAutoDefault(False)
+        self.expand_button.clicked.connect(self.table.expandAll)
+        self.collapse_button.clicked.connect(self.table.collapseAll)
         self.history = deque(maxlen=20)
         self.redo_history = deque(maxlen=self.history.maxlen)
         self.undo_button = QPushButton('Отмени')
@@ -166,7 +172,11 @@ class ImportDialog(QDialog):
         self.table.itemSelectionChanged.connect(lambda: self.edit.setEnabled(bool(self.table.selected_frames() and self.layout_spec)))
         tools = QHBoxLayout()
         tools.setContentsMargins(12, 6, 12, 6)
+        tools.setSpacing(6)
         tools.addWidget(self.summary, 1)
+        tools.addWidget(self.expand_button)
+        tools.addWidget(self.collapse_button)
+        tools.addSpacing(6)
         tools.addWidget(self.undo_button)
         tools.addWidget(self.redo_button)
         tools.addWidget(self.edit)
@@ -225,7 +235,12 @@ class ImportDialog(QDialog):
     def archive_id(self):
         return self.archive.currentData()
 
+    def _set_folder_buttons(self, enabled):
+        self.expand_button.setEnabled(enabled)
+        self.collapse_button.setEnabled(enabled)
+
     def _archive_changed(self):
+        self._set_folder_buttons(False)
         row = next((a for a in archives_with_path(self.app) if a['id'] == self.archive_id()), {})
         self.layout_spec = None if self.app.foreign_archive(self.archive_id()) else schema(self.app.settings, self.archive_id())
         layout = self.layout_spec or {}
@@ -261,6 +276,7 @@ class ImportDialog(QDialog):
 
     # Preview --------------------------------------------------------------------------------
     def preview(self, paths=None):
+        self._set_folder_buttons(False)
         self._clear_undo()
         if paths is not None:
             self.source_params = dict(paths=list(paths))
@@ -495,6 +511,7 @@ class ImportDialog(QDialog):
             self._remember()
             container = parent if parent is not None else self.table.invisibleRootItem()
             folder = self._add_folder(container, path, values)
+            self._set_folder_buttons(True)
         elif not self._rename_folder(folder, path, values, key):
             return
         if parent is not None:
@@ -697,6 +714,7 @@ class ImportDialog(QDialog):
         self._count()
 
     def _count(self):
+        self._set_folder_buttons(bool(self.folders))
         waiting = sum(bool(f['missing']) for f in self.files.values())
         count = len(self.files)
         self.summary.setText(f'{count} файла · {count - waiting} готови' +
@@ -832,6 +850,7 @@ class ImportDialog(QDialog):
             return
         self._clear_undo()
         self.task = started['taskId']
+        self._set_folder_buttons(False)
         self.ok.setEnabled(False)
         for control in (*self.pickers, self.table, self.edit, *self.mode.buttons(), self.cancel):
             control.setEnabled(False)
