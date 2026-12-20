@@ -64,6 +64,7 @@ class MainWindow(QMainWindow):
         self.setMouseTracking(True)
         self.sync = ImageSync()
         self.archive = ArchivePanel(app, history)
+        self.setAcceptDrops(True)
         self.groups = GroupsPanel(app, history)
         self.side = SideDock(self.archive, self.groups)
         self.workspace = Workspace()
@@ -142,6 +143,15 @@ class MainWindow(QMainWindow):
         from Interface.plugin_ui import PluginPlaces
         self.places = PluginPlaces(self)  # the plugins' tabs, chips, strips and picture buttons
         self.top.path.setText(self._archive_path())
+
+    def dragEnterEvent(self, event):
+        from Interface.import_dialog import accept_frame_drop
+        accept_frame_drop(event)
+
+    def dropEvent(self, event):
+        from Interface.import_dialog import accept_frame_drop
+        if paths := accept_frame_drop(event):
+            QTimer.singleShot(0, self, lambda: self.archive.import_files(paths))
 
     def _task_status(self):
         state = self.app.jobs.snapshot()

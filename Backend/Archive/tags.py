@@ -81,7 +81,7 @@ def preview_groups(paths, layout=None, context=None, route=None):
         target, file_layout = None, layout
         if route:
             target, file_layout = route(meta.get('kind')) or (None, None)
-        item = dict(index=index, name=Path(path).name, exposure=meta.get('exposure'), kind=meta.get('kind'),
+        item = dict(index=index, metadata=meta, name=Path(path).name, exposure=meta.get('exposure'), kind=meta.get('kind'),
                     missing=missing(file_layout, meta, Path(path).name, context))
         if route:
             item['archiveId'] = target

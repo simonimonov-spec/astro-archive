@@ -10,9 +10,9 @@ from __future__ import annotations
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMessageBox,
+from PySide6.QtWidgets import (QAbstractItemView, QDialogButtonBox, QFormLayout, QLineEdit, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMessageBox,
                                QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
-from Backend.Archive.structure import FIELDS
+from Backend.Archive.structure import FIELDS, MANUAL_LIMIT, destination, fields, missing, schema
 from Interface import icons
 from Interface.archive_create import segment
 from Interface.archive_panel import line
@@ -21,19 +21,36 @@ from Interface.worker import background
 OK, MISSING = '#5fd39a', '#f0b35a'
 
 
+TAGS = [('Без етикет', None), ('Астрофотография', dict(kind='astro')),
+        ('Фотометрия', dict(kind='photometry')), ('Променлива звезда', dict(kind='photometry', type='variable')),
+        ('Екзопланета', dict(kind='photometry', type='exoplanet')), ('Друга фотометрия', dict(kind='photometry', type='other'))]
+
+
 def archives_with_path(app):
-    return [a for a in app.settings.value.get('archives', []) if a.get('path') and not a.get('hidden')]
+    return [a for a in app.settings.value.get('archives', []) if (a.get('path') or a.get('storage') == 'reference') and not a.get('hidden')]
+
+
+def accept_frame_drop(event):
+    """Only request a copy from Explorer. Moving is handled after import verification."""
+    paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+    if not paths or not event.possibleActions() & Qt.CopyAction:
+        event.ignore()
+        return []
+    event.setDropAction(Qt.CopyAction)
+    event.accept()
+    return paths
 
 
 class ImportDialog(QDialog):
     def __init__(self, app, archive_id=None, paths=None, parent=None):
         super().__init__(parent)
-        self.app, self.token, self.groups, self.placements, self.task, self.result = app, None, [], {}, None, ''
-        self.setWindowTitle('Внеси файлове')
-        self.resize(760, 520)
+        self.app, self.token, self.task, self.result = app, None, None, ''
+        self.setWindowTitle('Добави кадри')
+        self.setAcceptDrops(True)
+        self.resize(980, 510)
         head = QHBoxLayout()
         head.setContentsMargins(12, 8, 12, 8)
-        title = QLabel('Внеси файлове')
+        title = QLabel('Добави кадри')
         title.setObjectName('title')
         self.archive = QComboBox()
         for a in archives_with_path(app):
@@ -49,16 +66,29 @@ class ImportDialog(QDialog):
         head.addStretch(1)
         head.addWidget(folder)
         head.addWidget(files)
-        self.summary = QLabel('Избери папка или файлове.')
+        self.summary = QLabel('Пусни кадри тук или избери файлове или папка.')
         self.summary.setObjectName('muted')
         self.summary.setContentsMargins(12, 6, 12, 6)
         self.table = QTreeWidget()
         self.table.setRootIsDecorated(False)
-        self.table.setHeaderLabels(['', 'Име', 'Къде ще отиде', ''])
+        self.table.setStyleSheet('QTreeView::item { min-height: 28px; }')
+        self.table.setHeaderLabels(['', 'Кадър', 'Подредба в архива', 'Етикет'])
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table.header().setStretchLastSection(False)
+        self.table.setColumnWidth(3, 175)
         self.table.header().setSectionResizeMode(2, QHeaderView.Stretch)
-        self.table.setColumnWidth(0, 26)
-        self.table.setColumnWidth(1, 220)
-        self.table.itemDoubleClicked.connect(lambda item, _: self._place(item))
+        self.table.setColumnWidth(0, 38)
+        self.table.setColumnWidth(1, 185)
+        self.table.itemDoubleClicked.connect(lambda *_: self._place())
+        self.edit = QPushButton('Подреждане и етикети…')
+        self.edit.clicked.connect(self._place)
+        self.edit.setEnabled(False)
+        self.table.itemSelectionChanged.connect(lambda: self.edit.setEnabled(bool(self.table.selectedItems() and self.layout_spec)))
+        tools = QHBoxLayout()
+        tools.setContentsMargins(12, 6, 12, 6)
+        tools.addWidget(self.summary, 1)
+        tools.addWidget(self.edit)
+        self.pickers = (folder, files, self.archive)
         mode_row, self.mode = segment(['Копирай', 'Премести'])
         self.mode.button(0).setToolTip('Оригиналите остават където са.')
         self.mode.button(1).setToolTip('Копира, проверява копието и праща оригинала в кошчето.')
@@ -68,13 +98,14 @@ class ImportDialog(QDialog):
         self.ok.setObjectName('accent')
         self.ok.setEnabled(False)
         self.ok.clicked.connect(self._import)
-        cancel = QPushButton('Отказ')
+        self.cancel = cancel = QPushButton('Отказ')
         cancel.clicked.connect(self.reject)
         foot = QHBoxLayout()
         foot.setContentsMargins(12, 8, 12, 10)
         foot.addLayout(mode_row)
-        remembered = QLabel('помни се за следващия път')
+        remembered = QLabel('Изборът се запомня')
         remembered.setObjectName('muted')
+        foot.setSpacing(12)
         foot.addWidget(remembered)
         foot.addWidget(self.progress, 1)
         foot.addStretch(0)
@@ -85,7 +116,7 @@ class ImportDialog(QDialog):
         lay.setSpacing(0)
         lay.addLayout(head)
         lay.addWidget(line())
-        lay.addWidget(self.summary)
+        lay.addLayout(tools)
         lay.addWidget(line())
         lay.addWidget(self.table, 1)
         lay.addWidget(line())
@@ -96,12 +127,29 @@ class ImportDialog(QDialog):
         if paths:
             self.preview(paths)
 
+    def dragEnterEvent(self, event):
+        if self.task:
+            event.ignore()
+        else:
+            accept_frame_drop(event)
+
+    def dropEvent(self, event):
+        if self.task:
+            event.ignore()
+        elif paths := accept_frame_drop(event):
+            self.preview(paths)
+
     def archive_id(self):
         return self.archive.currentData()
 
     def _archive_changed(self):
         row = next((a for a in archives_with_path(self.app) if a['id'] == self.archive_id()), {})
-        self.mode.button(1 if row.get('importDefault') == 'move' else 0).setChecked(True)
+        self.layout_spec = None if self.app.foreign_archive(self.archive_id()) else schema(self.app.settings, self.archive_id())
+        self.is_stack = row.get('type', self.archive_id()) == 'stacks'
+        movable = bool(self.layout_spec and row.get('storage') != 'reference')
+        self.mode.button(0).setText('Само препратки' if row.get('storage') == 'reference' else 'Копирай')
+        self.mode.button(1).setEnabled(movable)
+        self.mode.button(1 if movable and row.get('importDefault') == 'move' else 0).setChecked(True)
         if self.sources:
             self.preview(self.sources)  # the tree differs per archive
 
@@ -117,71 +165,165 @@ class ImportDialog(QDialog):
 
     # Preview --------------------------------------------------------------------------------
     def preview(self, paths):
-        self.sources, self.placements = list(paths), {}
+        self.sources = list(paths)
+        self.placements, self.tags, self.files = {}, {}, {}
+        self.token = None
         self.ok.setEnabled(False)
         self.table.clear()
         self.summary.setText('Преглед на файловете…')
-        archive = self.archive_id()
-        work = lambda: self.app.wait_task(self.app.call('archive.import.preview', dict(paths=self.sources, archiveId=archive)))
-        background(work, self._show, lambda error: self.summary.setText(error))
+        params = dict(paths=self.sources, archiveId=self.archive_id())
+        self.ticket = ticket = object()
+
+        def work():
+            return self.app.wait_task(self.app.call('archive.import.preview', params))
+
+        background(work, lambda r: self.ticket is ticket and self._show(r),
+                   lambda error: self.ticket is ticket and self.summary.setText(error))
 
     def _show(self, result):
-        self.token, self.groups = result['token'], result['groups']
+        self.token = result['token']
         self.table.clear()
-        for g in self.groups:
-            where = ' › '.join(x for x in (g['telescope'], g['object'], g['night']) if x)
+        for g in result['groups']:
             for f in g['files']:
-                item = QTreeWidgetItem(['', f['name'], where, ''])
-                item.setData(0, Qt.UserRole, f)
+                index = f['index']
+                self.files[index] = dict(f)
+                item = QTreeWidgetItem(['', f['name'], '', ''])
+                item.setData(0, Qt.UserRole, index)
                 self.table.addTopLevelItem(item)
                 self._mark(item)
+        self.table.sortItems(2, Qt.AscendingOrder)
         self._count()
 
     def _mark(self, item):
-        f = item.data(0, Qt.UserRole)
-        open_fields = [m for m in f.get('missing') or [] if m not in self.placements.get(f['index'], {})]
-        item.setText(0, '!' if open_fields else '✓')
-        item.setForeground(0, QColor(MISSING if open_fields else OK))
-        item.setForeground(2, QColor(MISSING if open_fields else '#e4e4e4'))
-        item.setText(3, 'Избери…' if open_fields else '')
-        item.setToolTip(2, ('Липсва: ' + ', '.join(FIELDS.get(m, m) for m in open_fields) + '. Двоен клик, за да избереш.') if open_fields else '')
+        index = item.data(0, Qt.UserRole)
+        f = self.files[index]
+        meta = dict(f['metadata'], manual=self.placements.get(index, {}))
+        tag = self.tags.get(index)
+        if tag:
+            meta['tag'] = tag
+        label = next((name for name, value in TAGS if value == tag), 'Без етикет')
+        if tag and tag.get('label'):
+            label = tag['label']
+        item.setText(3, label)
+        item.setToolTip(3, label)
+        if self.layout_spec:
+            path = destination(self.app.settings, self.archive_id(), meta, f['name'], self.layout_spec)
+            where = ' › '.join(path.parts[:-1]) or 'В основната папка'
+            if path.name != f['name']:
+                where += ' › ' + path.name
+            f['missing'] = missing(dict(self.layout_spec, style=self.layout_spec.get('style', 'tree')), meta, f['name'])
+        else:
+            where = 'Според правилата на архива'
+        item.setText(2, where)
+        pending = f['missing']
+        hint = 'Липсва: ' + ', '.join(FIELDS[k] for k in pending) if pending else ''
+        item.setText(0, '!' if pending else '✓')
+        item.setToolTip(0, hint)
+        item.setToolTip(2, where + ('\n' + hint if hint else ''))
+        item.setForeground(0, QColor(MISSING if pending else OK))
+        item.setForeground(2, QColor(MISSING) if pending else self.table.palette().text().color())
 
     def _count(self):
-        files = [self.table.topLevelItem(i).data(0, Qt.UserRole) for i in range(self.table.topLevelItemCount())]
-        waiting = sum(1 for f in files if [m for m in f.get('missing') or [] if m not in self.placements.get(f['index'], {})])
-        ready = len(files) - waiting
-        self.summary.setText(f'{len(files)} файла · {ready} готови' + (f' · {waiting} чакат да избереш място (двоен клик)' if waiting else ''))
-        self.ok.setText(f'Внеси {ready}' if waiting else 'Внеси')
-        self.ok.setEnabled(bool(files))
+        waiting = sum(bool(f['missing']) for f in self.files.values())
+        count = len(self.files)
+        self.summary.setText(f'{count} файла · {count - waiting} готови' +
+                             (f' · {waiting} с липсващи данни' if waiting else ''))
+        self.ok.setText(f'Внеси {count}')
+        self.ok.setEnabled(bool(count))
 
-    def _place(self, item):
-        """Where a file without its own value goes: one question per missing field."""
-        f = item.data(0, Qt.UserRole)
-        values = dict(self.placements.get(f['index'], {}))
-        for field in f.get('missing') or []:
-            text, ok = QInputDialog.getText(self, f['name'], f'{FIELDS.get(field, field)}:', text=values.get(field, ''))
-            if not ok:
-                return
-            if text.strip():
-                values[field] = text.strip()
-        self.placements[f['index']] = values
-        self._mark(item)
+    def _place(self):
+        items = self.table.selectedItems()
+        if not items or not self.layout_spec:
+            return
+        indices = [item.data(0, Qt.UserRole) for item in items]
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Подреждане и етикети')
+        dialog.resize(440, 240)
+        form = QFormLayout(dialog)
+        form.addRow(QLabel(items[0].text(1) if len(items) == 1 else f'Избрани кадри: {len(items)}'))
+        tag = QComboBox()
+        tag.addItem('Без промяна')
+        stack = self.is_stack or any(self.files[i]['kind'] == 'stack' for i in indices)
+        for name, value in TAGS:
+            if not (stack and value and value.get('type')):
+                tag.addItem(name, value)
+        form.addRow('Етикет', tag)
+        label = QLineEdit()
+        label.setMaxLength(40)
+        label.setPlaceholderText('Име на етикета')
+        form.addRow('Друг вид', label)
+        label.setEnabled(False)
+        tag.currentIndexChanged.connect(lambda: label.setEnabled((tag.currentData() or {}).get('type') == 'other'))
+        if len(indices) == 1 and (previous := self.tags.get(indices[0])):
+            selected = {k: v for k, v in previous.items() if k != 'label'}
+            tag.setCurrentIndex(next((i for i in range(tag.count()) if tag.itemData(i) == selected), 0))
+            label.setText(previous.get('label', ''))
+        inputs = {}
+        levels = self.layout_spec.get('levels', []) if self.layout_spec.get('style', 'tree') == 'tree' else []
+        for level in levels:
+            key = level.get('field')
+            if key not in FIELDS or key in inputs or key == 'tag':
+                continue
+            field = inputs[key] = QLineEdit()
+            field.setMaxLength(MANUAL_LIMIT)
+            field.setPlaceholderText('Без промяна')
+            if len(items) == 1:
+                f = self.files[indices[0]]
+                current = fields(dict(f['metadata'], manual=self.placements.get(indices[0], {})), f['name'], styled=True)
+                field.setPlaceholderText('Липсва стойност' if key in f['missing'] else str(current.get(key) or ''))
+            form.addRow(FIELDS[key], field)
+        reset = QCheckBox('Върни автоматичната подредба')
+        if inputs:
+            form.addRow(reset)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText('Приложи')
+        buttons.button(QDialogButtonBox.Cancel).setText('Отказ')
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        dialog.finished.connect(dialog.deleteLater)
+        if not dialog.exec():
+            return
+        changes = {k: w.text().strip() for k, w in inputs.items() if w.text().strip()}
+        for item, index in zip(items, indices):
+            if reset.isChecked():
+                self.placements.pop(index, None)
+            if changes:
+                self.placements.setdefault(index, {}).update(changes)
+            if tag.currentIndex():
+                value = tag.currentData()
+                if value and value.get('type') == 'other' and label.text().strip():
+                    value = dict(value, label=label.text().strip())
+                self.tags[index] = value
+            self._mark(item)
+        self.table.sortItems(2, Qt.AscendingOrder)
         self._count()
 
-    # Import ---------------------------------------------------------------------------------
+    def reject(self):
+        if not self.task:
+            self.ticket = None
+            super().reject()
+
     def _import(self):
-        files = [self.table.topLevelItem(i).data(0, Qt.UserRole) for i in range(self.table.topLevelItemCount())]
-        skipped = [f for f in files if [m for m in f.get('missing') or [] if m not in self.placements.get(f['index'], {})]]
+        skipped = [f for f in self.files.values() if f['missing']]
         if skipped and QMessageBox.question(self, 'Внеси файлове', f'{len(skipped)} файла нямат място и ще отидат в „Неизвестен…“. Да продължа ли?') != QMessageBox.Yes:
             return
         mode = 'move' if self.mode.checkedId() == 1 else 'copy'
+        if mode == 'move' and QMessageBox.question(
+                self, 'Премести', 'След проверка на копията оригиналите ще отидат в кошчето. Да продължа ли?',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
         try:
-            started = self.app.call('archive.import', dict(token=self.token, mode=mode, placements={str(i): v for i, v in self.placements.items()}))
+            started = self.app.call('archive.import', dict(
+                token=self.token, mode=mode, tags={str(i): t for i, t in self.tags.items()},
+                placements={str(i): v for i, v in self.placements.items()}))
         except Exception as error:
             QMessageBox.warning(self, 'Внеси файлове', str(error))
             return
         self.task = started['taskId']
         self.ok.setEnabled(False)
+        for control in (*self.pickers, self.table, self.edit, *self.mode.buttons(), self.cancel):
+            control.setEnabled(False)
         self.progress.show()
         self.timer = QTimer(self, interval=200, timeout=self._poll)
         self.timer.start()
@@ -191,16 +333,22 @@ class ImportDialog(QDialog):
             task = dict(self.app.jobs.tasks[self.task])
         self.progress.setValue(int(task.get('progress', 0) * 100))
         self.summary.setText(task.get('phase', ''))
-        if task['state'] == 'running':
+        if task['state'] not in ('completed', 'blocked', 'cancelled', 'failed'):
             return
         self.timer.stop()
+        self.task = None
         if task['state'] == 'completed':
             r = task['result']
-            self.result = f"Внесени: {len(r['imported'])}" + (f" · вече в архива: {len(r['duplicates'])}" if r['duplicates'] else '')                 + (f" · с грешка: {len(r['errors'])}" if r['errors'] else '')
+            self.result = f"Внесени: {len(r['imported'])}"
+            if r['duplicates']:
+                self.result += f" · вече в архива: {len(r['duplicates'])}"
+            if r['errors']:
+                self.result += f" · с грешка: {len(r['errors'])}"
+                QMessageBox.warning(self, self.result, '\n'.join(str(e.get('problem') or e) for e in r['errors'][:5]))
             self.accept()
         else:
             QMessageBox.warning(self, 'Внеси файлове', task.get('problem') or 'Внасянето спря.')
-            self.ok.setEnabled(True)
+            self.reject()
 
 
 class WatchFoldersDialog(QDialog):

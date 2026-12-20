@@ -129,6 +129,8 @@ class ArchivePanel(QWidget):
         new_menu.addSeparator()
         new_menu.addAction('Нов архив…', self.create_archive)
         new_menu.addAction('Свържи съществуващ архив…', lambda: self.create_archive(True))
+        new_menu.addSeparator()
+        new_menu.addAction('Добави кадри…', lambda: self.import_files())
         self.b_new.setMenu(new_menu)
         self.b_new.setPopupMode(QToolButton.InstantPopup)
         self.b_import = flat('Внеси ▾', 'Внеси файлове', 'download')
@@ -266,7 +268,7 @@ class ArchivePanel(QWidget):
 
     # Navigation -------------------------------------------------------------------------
     def archives(self):
-        return [a for a in self.app.settings.value.get('archives', []) if a.get('path') and not a.get('hidden')]
+        return [a for a in self.app.settings.value.get('archives', []) if (a.get('path') or a.get('storage') == 'reference') and not a.get('hidden')]
 
     def load(self):
         self.tree.clear()
@@ -360,11 +362,16 @@ class ArchivePanel(QWidget):
 
     def import_files(self, paths=None):
         from Interface.import_dialog import ImportDialog
+        if not self.archives():
+            self.create_archive()
+            if not self.archives():
+                return False
         dialog = ImportDialog(self.app, self.archive, paths, self)
         done = dialog.exec()
         if done:
-            self.refresh()
-            QTimer.singleShot(0, lambda: self.footer.setText(dialog.result))  # after the new listing has filled in
+            self.go(dialog.archive_id())
+            QTimer.singleShot(0, lambda result=dialog.result: self.footer.setText(result))  # after the new listing has filled in
+        dialog.deleteLater()
         return done
 
     def watch_folders(self):

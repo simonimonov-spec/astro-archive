@@ -92,7 +92,7 @@ def fields(meta,name,aliases=None,styled=False,formula=None):
     if styled:values.update(_derived(values,meta,name,formula is None or 'constellation' in formula))
     values['telescope']=(aliases or {}).get(meta.get('telescope'),meta.get('telescope','Неизвестен телескоп'))
     # A value chosen by hand at import ("Къде да отиде?") wins over the file's own data.
-    if styled:values.update(manual(meta))
+    values.update(manual(meta))
     if styled:values={k:(None if v=='' else v) for k,v in values.items()}
     return values
 
@@ -136,7 +136,8 @@ def render(formula,meta,name,aliases=None,styled=False):
     values=fields(meta,name,aliases,styled,formula)
     if '{' in formula:
         # Derived values must win over raw meta keys of the same name (e.g. tag is a dict there).
-        derived={k:values[k] for k in (*_DERIVED,*manual(meta)) if k in values} if styled else {}
+        derived={k:values[k] for k in _DERIVED if k in values} if styled else {}
+        derived.update(manual(meta))
         text=display(formula,name,dict(meta,headers=values,**derived),aliases)
         return text.replace('—','Неизвестно') if styled else text
     return expression(formula,values)
