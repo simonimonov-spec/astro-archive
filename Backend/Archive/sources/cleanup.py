@@ -129,7 +129,7 @@ class SourceCleanup:
             result.setdefault(Path(path).anchor, []).append(Path(path))
         return list(result.values())
 
-    def discard(self, paths, label, expected=None, copies=None, referenced=None):
+    def discard(self, paths, label, expected=None, copies=None, referenced=None, progress=None):
         """Send imported originals to the trash, one restorable entry per drive.
 
         Same safety as clean(): files inside an archive, the data folder or a
@@ -157,8 +157,11 @@ class SourceCleanup:
                     targets[path] = copies[str(original)]
                 files.append(path)
         entries, removed = [], 0
+        offset = 0
         for group in self.groups(files):
-            entry, count = self._discard_group(group, wanted, label, errors, targets)
+            entry, count = self._discard_group(group, wanted, label, errors, targets,
+                                               progress=progress, offset=offset, total=len(files))
+            offset += len(group)
             removed += count
             if entry:
                 entries.append(entry)
@@ -176,7 +179,7 @@ class SourceCleanup:
         copy = self.catalog.archived_path(value, owned=True)
         return copy is not None and copy.resolve() != path
 
-    def _discard_group(self, files, wanted, label, errors, targets=None):
+    def _discard_group(self, files, wanted, label, errors, targets=None, *, progress=None, offset=0, total=None):
         targets = targets or {}
         root = Path(os.path.commonpath([p.parent for p in files]))
         entry = uuid.uuid4().hex
@@ -189,7 +192,10 @@ class SourceCleanup:
             db.execute('INSERT INTO trash VALUES(?,?,?)', (entry, json.dumps(manifest, ensure_ascii=False), 'staged'))
         removed, emptied = 0, []
         try:
-            for path in files:
+            for index, path in enumerate(files, 1):
+                # Report between files, outside the verified removal and its manifest update.
+                if progress:
+                    progress(offset + index, total)
                 try:
                     value = digest(path)
                     if wanted.get(path) and value != wanted[path]:

@@ -877,7 +877,7 @@ class ImportDialog(QDialog):
     def _poll(self):
         with self.app.jobs.lock:
             task = dict(self.app.jobs.tasks[self.task])
-        self.progress.setValue(int(task.get('progress', 0) * 100))
+        self.progress.setValue(100 if task['state'] == 'completed' else min(99, int(task.get('progress', 0) * 100)))
         self.summary.setText(task.get('phase', ''))
         if task['state'] not in ('completed', 'blocked', 'cancelled', 'failed'):
             return

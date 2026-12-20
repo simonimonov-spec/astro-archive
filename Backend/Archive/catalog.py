@@ -672,15 +672,17 @@ class Catalog:
             if row.get('id') not in archives or row.get('storage')=='reference' or row.get('sharedSource') or (self.shared_sources and self.shared_sources.get(row['id'])):continue
             if row.get('importDefault')!=mode:row['importDefault']=mode;changed=True
         if changed:self.settings.save()
-    def move_originals(self,originals,errors,copies=None):
+    def move_originals(self,originals,errors,copies=None,progress=None):
         """Send verified, recorded originals (path -> hash of the archive copy) to the trash.
         ``copies`` maps each original to its archive copy, which is hashed again before
         the original is removed. The reference records are read again here, once, since the
         import may have changed them. Problems are per file; such originals stay in place."""
         if not originals:return 0
         try:
-            outcome=self.source_cleanup.discard(list(originals),'Преместени при внасяне',expected=originals,copies=copies)
+            outcome=self.source_cleanup.discard(list(originals),'Преместени при внасяне',expected=originals,copies=copies,progress=progress)
             errors.extend(outcome['errors']);return outcome['removed']
+        except InterruptedError:
+            raise
         except Exception as error:
             errors.append(dict(path=str(Path(next(iter(originals))).parent),problem='Оригиналите не бяха преместени в кошчето: '+str(error)));return 0
     def refuse_reference_source(self,source):
@@ -695,6 +697,12 @@ class Catalog:
         imported=[];duplicates=[];errors=[];context=context or {};tags={str(Path(k)):v for k,v in (tags or {}).items()};touched=set();shared_touched=set();verified_sources={}
         sources={row['id']:row.get('sharedSource') for row in self.settings.value['archives']}
         batch=ImportBatch(self,self.put_many,imported,errors,touched,originals,copies,1 if checkpoint else 500)
+        # One pass over incoming frames, plus a verification pass for move mode.
+        # Jobs marks the task 100% only after the catalog and history are committed.
+        total=len(paths)
+        first_share=50 if mode=='move' else 99
+        def move_progress(index,count):
+            progress(50+49*(index-1)//count,100,f'Проверка и преместване на оригиналите · {index}/{count}')
         # Headers and SHA-256 are read ahead in parallel; copies and records follow in the given order.
         with self.store.db() as lookup,contextlib.closing(in_order(read_frame,[Path(p) for p in paths],self.settings.value['workers'],cancel)) as ahead:
             try:
@@ -783,12 +791,16 @@ class Catalog:
                                 raise
                             finally:temporary.unlink(missing_ok=True)
                     except Exception as error:errors.append(dict(path=str(source),problem=str(error)))
-                    finally:progress(index,len(paths),'Внасяне с проверка за дубликати')
+                    finally:
+                        phase=f'Внасяне с проверка за дубликати · {index}/{total}' if index<total else 'Записване в каталога'
+                        progress(first_share*index//total,100,phase)
             finally:batch.flush()  # copies already made keep their records when the import is cancelled
         for archive in shared_touched:
             try:self.shared_sources.refresh(archive)
             except (OSError,ValueError):pass # The host already acknowledged the import.
-        moved=self.move_originals(originals,errors,copies)
+        if originals:
+            progress(50,100,'Подготовка за преместване на оригиналите')
+        moved=self.move_originals(originals,errors,copies,progress=move_progress)
         self.remember_mode(reached,mode)
         for archive in touched:self.browse.cache.pop(archive,None)
         self.events.emit('archive.changed');self.events.emit('archive.summary.changed')

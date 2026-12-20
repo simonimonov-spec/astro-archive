@@ -1,6 +1,10 @@
 """English for texts the code puts together from pieces (lang_en.py holds the pieces themselves)."""
 
 TEXTS = {
+    'Внасяне с проверка за дубликати · {}/{}': 'Import and duplicate check · {}/{}',
+    'Записване в каталога': 'Saving to the catalog',
+    'Подготовка за преместване на оригиналите': 'Preparing to move originals',
+    'Проверка и преместване на оригиналите · {}/{}': 'Verifying and moving originals · {}/{}',
     'Разгъни с подпапките': 'Expand folder and subfolders',
     'Свий с подпапките': 'Collapse folder and subfolders',
     'Разгъни всички': 'Expand all',
