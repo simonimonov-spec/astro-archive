@@ -9,7 +9,7 @@
 from __future__ import annotations
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QDrag
 from PySide6.QtWidgets import (QAbstractItemView, QDialogButtonBox, QFormLayout, QLineEdit, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMessageBox,
                                QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 from Backend.Archive.structure import FIELDS, MANUAL_LIMIT, destination, fields, missing, schema
@@ -41,13 +41,66 @@ def accept_frame_drop(event):
     return paths
 
 
+class FrameTree(QTreeWidget):
+    """Keep the original preview indices. Qt must never insert or delete rows on drop."""
+    def __init__(self, dialog):
+        super().__init__(dialog)
+        self.dialog = dialog
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.setDragDropMode(QAbstractItemView.DragDrop)
+        self.setDragDropOverwriteMode(True)
+        self.setAutoExpandDelay(550)
+        self.setUniformRowHeights(True)
+        self.setIndentation(22)
+        self.setStyleSheet('QTreeView::item { min-height: 28px; }')
+        self.setHeaderLabels(['Папки и кадри', 'Състояние', 'Етикет'])
+        self.header().setStretchLastSection(False)
+        self.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.setColumnWidth(1, 200)
+        self.setColumnWidth(2, 185)
+
+    def startDrag(self, actions):
+        items = self.selectedItems()
+        if not items or not self.dialog.levels:
+            return
+        drag = QDrag(self)
+        drag.setMimeData(self.mimeData(items))
+        drag.setPixmap(icons.archive_icon('fits').pixmap(24, 24))
+        drag.exec(Qt.MoveAction)
+        self.setState(QAbstractItemView.NoState)
+        self.viewport().update()
+        drag.deleteLater()
+
+    def dragEnterEvent(self, event):
+        if event.source() is self:
+            event.acceptProposedAction()
+        else:
+            event.ignore()  # External files are handled by ImportDialog.
+
+    def dragMoveEvent(self, event):
+        super().dragMoveEvent(event)  # scrolling, hover expansion and drop indicator
+        target = self.itemAt(event.position().toPoint())
+        if event.source() is self and target and target.flags() & Qt.ItemIsDropEnabled:
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        target = self.itemAt(event.position().toPoint())
+        if event.source() is self and target and target.flags() & Qt.ItemIsDropEnabled:
+            if self.dialog.move_frames(self.selectedItems(), target):
+                event.acceptProposedAction()
+                return
+        event.ignore()
+
+
 class ImportDialog(QDialog):
     def __init__(self, app, archive_id=None, paths=None, parent=None):
         super().__init__(parent)
         self.app, self.token, self.task, self.result = app, None, None, ''
         self.setWindowTitle('Добави кадри')
         self.setAcceptDrops(True)
-        self.resize(980, 510)
+        self.resize(980, 620)
         head = QHBoxLayout()
         head.setContentsMargins(12, 8, 12, 8)
         title = QLabel('Добави кадри')
@@ -69,17 +122,11 @@ class ImportDialog(QDialog):
         self.summary = QLabel('Пусни кадри тук или избери файлове или папка.')
         self.summary.setObjectName('muted')
         self.summary.setContentsMargins(12, 6, 12, 6)
-        self.table = QTreeWidget()
-        self.table.setRootIsDecorated(False)
-        self.table.setStyleSheet('QTreeView::item { min-height: 28px; }')
-        self.table.setHeaderLabels(['', 'Кадър', 'Подредба в архива', 'Етикет'])
-        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.table.header().setStretchLastSection(False)
-        self.table.setColumnWidth(3, 175)
-        self.table.header().setSectionResizeMode(2, QHeaderView.Stretch)
-        self.table.setColumnWidth(0, 38)
-        self.table.setColumnWidth(1, 185)
-        self.table.itemDoubleClicked.connect(lambda *_: self._place())
+        self.table = FrameTree(self)
+        self.table.itemDoubleClicked.connect(self._double_clicked)
+        self.hint = QLabel('Плъзни кадри върху папка, за да промениш подредбата преди внасяне.')
+        self.hint.setContentsMargins(12, 6, 12, 6)
+        self.hint.setObjectName('muted')
         self.edit = QPushButton('Подреждане и етикети…')
         self.edit.clicked.connect(self._place)
         self.edit.setEnabled(False)
@@ -119,6 +166,7 @@ class ImportDialog(QDialog):
         lay.addLayout(tools)
         lay.addWidget(line())
         lay.addWidget(self.table, 1)
+        lay.addWidget(self.hint)
         lay.addWidget(line())
         lay.addLayout(foot)
         self.sources = []
@@ -145,6 +193,9 @@ class ImportDialog(QDialog):
     def _archive_changed(self):
         row = next((a for a in archives_with_path(self.app) if a['id'] == self.archive_id()), {})
         self.layout_spec = None if self.app.foreign_archive(self.archive_id()) else schema(self.app.settings, self.archive_id())
+        layout = self.layout_spec or {}
+        self.levels = layout.get('levels', []) if layout.get('style', 'tree') == 'tree' else []
+        self.hint.setVisible(bool(self.levels))
         self.is_stack = row.get('type', self.archive_id()) == 'stacks'
         movable = bool(self.layout_spec and row.get('storage') != 'reference')
         self.mode.button(0).setText('Само препратки' if row.get('storage') == 'reference' else 'Копирай')
@@ -166,6 +217,7 @@ class ImportDialog(QDialog):
     # Preview --------------------------------------------------------------------------------
     def preview(self, paths):
         self.sources = list(paths)
+        self.folders = {}
         self.placements, self.tags, self.files = {}, {}, {}
         self.token = None
         self.ok.setEnabled(False)
@@ -182,17 +234,67 @@ class ImportDialog(QDialog):
 
     def _show(self, result):
         self.token = result['token']
-        self.table.clear()
-        for g in result['groups']:
-            for f in g['files']:
-                index = f['index']
-                self.files[index] = dict(f)
-                item = QTreeWidgetItem(['', f['name'], '', ''])
-                item.setData(0, Qt.UserRole, index)
-                self.table.addTopLevelItem(item)
-                self._mark(item)
-        self.table.sortItems(2, Qt.AscendingOrder)
+        self.table.setUpdatesEnabled(False)
+        try:
+            for group in result['groups']:
+                for f in group['files']:
+                    index = f['index']
+                    self.files[index] = dict(f)
+                    item = QTreeWidgetItem([f['name']])
+                    item.setData(0, Qt.UserRole, index)
+                    item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled)
+                    item.setIcon(0, icons.archive_icon('fits'))
+                    self._mark(item)
+            self.table.sortItems(0, Qt.AscendingOrder)
+            self.table.expandAll()
+        finally:
+            self.table.setUpdatesEnabled(True)
         self._count()
+
+    def _folder_for(self, parts, meta, name):
+        parent = self.table.invisibleRootItem()
+        values = None
+        for depth in range(1, len(parts) + 1):
+            prefix = parts[:depth]
+            if prefix not in self.folders:
+                folder = QTreeWidgetItem(parent, [prefix[-1]])
+                folder.setIcon(0, icons.archive_icon('folder'))
+                folder.setFlags(Qt.ItemIsEnabled)
+                folder.path_parts = prefix
+                folder.count = 0
+                if self.levels:
+                    # Use underlying values, not rendered labels such as "Наблюдателна нощ …".
+                    if values is None:
+                        values = fields(meta, name, styled='style' in self.layout_spec,
+                                        formula=''.join(level['formula'] for level in self.levels))
+                    folder.values = [values.get(level.get('field')) for level in self.levels[:depth]]
+                    folder.setFlags(Qt.ItemIsEnabled | Qt.ItemIsDropEnabled)
+                self.folders[prefix] = folder
+            parent = self.folders[prefix]
+        return parent
+
+    def _attach(self, item, parent):
+        old = item.parent()
+        if old is parent or (not old and item.treeWidget() and parent is self.table.invisibleRootItem()):
+            return
+        selected = item.isSelected()
+        if old:
+            old.removeChild(item)
+        elif item.treeWidget():
+            self.table.takeTopLevelItem(self.table.indexOfTopLevelItem(item))
+        parent.addChild(item)
+        # Keep empty preview folders available for a return move. Only files are imported.
+        for folder, delta in ((old, -1), (item.parent(), 1)):
+            while folder:
+                folder.count += delta
+                folder.setText(1, '1 кадър' if folder.count == 1 else f'{folder.count} кадъра')
+                if delta > 0 and selected:
+                    folder.setExpanded(True)
+                folder = folder.parent()
+        item.setSelected(selected)
+
+    def _path(self, meta, name):
+        return destination(self.app.settings, self.archive_id(), meta, name, self.layout_spec)
 
     def _mark(self, item):
         index = item.data(0, Qt.UserRole)
@@ -204,24 +306,58 @@ class ImportDialog(QDialog):
         label = next((name for name, value in TAGS if value == tag), 'Без етикет')
         if tag and tag.get('label'):
             label = tag['label']
-        item.setText(3, label)
-        item.setToolTip(3, label)
+        item.setText(2, label)
+        item.setToolTip(2, label)
+        path = self._path(meta, f['name']) if self.layout_spec else Path(f['name'])
+        self._attach(item, self._folder_for(path.parts[:-1], meta, f['name']))
+        item.setToolTip(0, str(path))
         if self.layout_spec:
-            path = destination(self.app.settings, self.archive_id(), meta, f['name'], self.layout_spec)
-            where = ' › '.join(path.parts[:-1]) or 'В основната папка'
-            if path.name != f['name']:
-                where += ' › ' + path.name
             f['missing'] = missing(dict(self.layout_spec, style=self.layout_spec.get('style', 'tree')), meta, f['name'])
-        else:
-            where = 'Според правилата на архива'
-        item.setText(2, where)
         pending = f['missing']
-        hint = 'Липсва: ' + ', '.join(FIELDS[k] for k in pending) if pending else ''
-        item.setText(0, '!' if pending else '✓')
-        item.setToolTip(0, hint)
-        item.setToolTip(2, where + ('\n' + hint if hint else ''))
-        item.setForeground(0, QColor(MISSING if pending else OK))
-        item.setForeground(2, QColor(MISSING) if pending else self.table.palette().text().color())
+        status = 'Липсва: ' + ', '.join(FIELDS[k] for k in pending) if pending else (
+            'Ръчно подреден' if meta['manual'] else 'Готов')
+        item.setText(1, status)
+        item.setToolTip(1, status)
+        item.setForeground(1, QColor(MISSING if pending else OK))
+
+    def move_frames(self, items, target):
+        if not items or self.task or not self.levels:
+            return False
+        prefix = target.path_parts
+        updates = {}
+        for item in items:
+            index = item.data(0, Qt.UserRole)
+            f = self.files[index]
+            chosen = dict(self.placements.get(index, {}))
+            meta = dict(f['metadata'], manual=chosen)
+            if self.tags.get(index):
+                meta['tag'] = self.tags[index]
+            original = self._path(meta, f['name']).parts
+            for depth, value in enumerate(target.values):
+                if original[depth] == prefix[depth]:
+                    continue
+                key = self.levels[depth].get('field')
+                if key in FIELDS and key != 'tag' and value is not None:
+                    text = str(value).strip()
+                    if 0 < len(text) <= MANUAL_LIMIT:
+                        chosen[key] = text
+            # A custom formula or tag may prevent this move. Never partially apply a batch.
+            if self._path(meta, f['name']).parts[:len(prefix)] != prefix:
+                self.summary.setText('Папката зависи от други данни. Използвай „Подреждане и етикети“.')
+                return False
+            if chosen:
+                updates[index] = chosen
+        self.placements.update(updates)
+        self._refresh_items(items)
+        return True
+
+    def _refresh_items(self, items):
+        for item in items:
+            self._mark(item)
+        self.table.sortItems(0, Qt.AscendingOrder)
+        if items:
+            self.table.scrollToItem(items[0])
+        self._count()
 
     def _count(self):
         waiting = sum(bool(f['missing']) for f in self.files.values())
@@ -230,6 +366,10 @@ class ImportDialog(QDialog):
                              (f' · {waiting} с липсващи данни' if waiting else ''))
         self.ok.setText(f'Внеси {count}')
         self.ok.setEnabled(bool(count))
+
+    def _double_clicked(self, item, column):
+        if item.data(0, Qt.UserRole) is not None:
+            self._place()
 
     def _place(self):
         items = self.table.selectedItems()
@@ -240,7 +380,7 @@ class ImportDialog(QDialog):
         dialog.setWindowTitle('Подреждане и етикети')
         dialog.resize(440, 240)
         form = QFormLayout(dialog)
-        form.addRow(QLabel(items[0].text(1) if len(items) == 1 else f'Избрани кадри: {len(items)}'))
+        form.addRow(QLabel(items[0].text(0) if len(items) == 1 else f'Избрани кадри: {len(items)}'))
         tag = QComboBox()
         tag.addItem('Без промяна')
         stack = self.is_stack or any(self.files[i]['kind'] == 'stack' for i in indices)
@@ -259,8 +399,7 @@ class ImportDialog(QDialog):
             tag.setCurrentIndex(next((i for i in range(tag.count()) if tag.itemData(i) == selected), 0))
             label.setText(previous.get('label', ''))
         inputs = {}
-        levels = self.layout_spec.get('levels', []) if self.layout_spec.get('style', 'tree') == 'tree' else []
-        for level in levels:
+        for level in self.levels:
             key = level.get('field')
             if key not in FIELDS or key in inputs or key == 'tag':
                 continue
@@ -285,7 +424,7 @@ class ImportDialog(QDialog):
         if not dialog.exec():
             return
         changes = {k: w.text().strip() for k, w in inputs.items() if w.text().strip()}
-        for item, index in zip(items, indices):
+        for index in indices:
             if reset.isChecked():
                 self.placements.pop(index, None)
             if changes:
@@ -295,9 +434,7 @@ class ImportDialog(QDialog):
                 if value and value.get('type') == 'other' and label.text().strip():
                     value = dict(value, label=label.text().strip())
                 self.tags[index] = value
-            self._mark(item)
-        self.table.sortItems(2, Qt.AscendingOrder)
-        self._count()
+        self._refresh_items(items)
 
     def reject(self):
         if not self.task:

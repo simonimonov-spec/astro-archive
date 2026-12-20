@@ -1,6 +1,12 @@
 """English for texts the code puts together from pieces (lang_en.py holds the pieces themselves)."""
 
 TEXTS = {
+    'Готов': 'Ready',
+    '1 кадър': '1 frame',
+    'Папки и кадри': 'Folders and frames',
+    'Ръчно подреден': 'Manually placed',
+    'Плъзни кадри върху папка, за да промениш подредбата преди внасяне.': 'Drag frames onto a folder to change their placement before import.',
+    'Папката зависи от други данни. Използвай „Подреждане и етикети“.': 'This folder depends on other data. Use Placement and tags.',
     'След проверка на копията оригиналите ще отидат в кошчето. Да продължа ли?': 'After verification the originals will go to the Recycle Bin. Continue?',
     'Добави кадри…': 'Add frames…',
     'Добави кадри': 'Add frames',
