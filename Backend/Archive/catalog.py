@@ -701,7 +701,14 @@ class Catalog:
         # Jobs marks the task 100% only after the catalog and history are committed.
         total=len(paths)
         first_share=50 if mode=='move' else 99
+        report = getattr(cancel, 'report_transfer', None)
+        started = time.monotonic()
+        copied = processed = 0
+        if report:
+            report(started=started, copied=0, processed=0, done=0, total=total)
         def move_progress(index,count):
+            if report:
+                report(started=started, copied=copied, verifying=verifying, done=index-1, total=count)
             progress(50+49*(index-1)//count,100,f'Проверка и преместване на оригиналите · {index}/{count}')
         # Headers and SHA-256 are read ahead in parallel; copies and records follow in the given order.
         with self.store.db() as lookup,contextlib.closing(in_order(read_frame,[Path(p) for p in paths],self.settings.value['workers'],cancel)) as ahead:
@@ -717,7 +724,9 @@ class Catalog:
                         if self.shared_sources and (sources.get(archive) or self.shared_sources.get(archive)):
                             remote_ids,duplicate=self.shared_sources.import_file(archive,source,fingerprint,context,sources.get(archive))
                             imported.extend(remote_ids)
-                            if remote_ids:shared_touched.add(archive)
+                            if remote_ids:
+                                shared_touched.add(archive)
+                                if not duplicate:copied += m.get('size', 0)
                             verified_sources[str(source)]=fingerprint
                             if duplicate:duplicates.append(str(source))
                             continue
@@ -781,6 +790,7 @@ class Catalog:
                                 if extra:
                                     side=companion_path(target);atomic_json(side,extra);m['companionMtime']=side.stat().st_mtime_ns
                                 batch.add(archive,(target,m,None,fingerprint,None),source,target,owned,moving)
+                                copied += m['size']
                             except BaseException:
                                 if owned:target.unlink(missing_ok=True);companion_path(target).unlink(missing_ok=True)
                                 # Keep a complete temporary copy for disk-full recovery.
@@ -792,13 +802,19 @@ class Catalog:
                             finally:temporary.unlink(missing_ok=True)
                     except Exception as error:errors.append(dict(path=str(source),problem=str(error)))
                     finally:
+                        if report:
+                            processed += ready.get('meta', {}).get('size', 0)
+                            report(started=started, copied=copied, processed=processed, done=index, total=total)
                         phase=f'Внасяне с проверка за дубликати · {index}/{total}' if index<total else 'Записване в каталога'
                         progress(first_share*index//total,100,phase)
             finally:batch.flush()  # copies already made keep their records when the import is cancelled
         for archive in shared_touched:
             try:self.shared_sources.refresh(archive)
             except (OSError,ValueError):pass # The host already acknowledged the import.
+        verifying = time.monotonic()
         if originals:
+            if report:
+                report(started=started, copied=copied, verifying=verifying, done=0, total=len(originals))
             progress(50,100,'Подготовка за преместване на оригиналите')
         moved=self.move_originals(originals,errors,copies,progress=move_progress)
         self.remember_mode(reached,mode)

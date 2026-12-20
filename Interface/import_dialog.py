@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 from collections import deque
+import math
+import time
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QDrag
@@ -111,6 +113,77 @@ class FrameTree(QTreeWidget):
         event.ignore()
 
 
+class TransferMeter:
+    """Live throughput over recent completed files and an estimate for the entire import."""
+    def __init__(self, sizes, moving):
+        self.size = sum(sizes) if all(sizes) else 0
+        self.moving = moving
+        self.samples = deque()
+        self.paused_at = None
+        self.paused = 0
+        self.verify_pause = None
+        self.last_step = None
+        self.finish = None
+
+    def text(self, task, now):
+        data = task.get('transfer')
+        if not data:
+            return 'Изчисляване…'
+        if task.get('paused'):
+            if self.paused_at is None:
+                self.paused_at = now
+            return 'На пауза'
+        if self.paused_at is not None:
+            self.paused += now - self.paused_at
+            self.paused_at = None
+        elapsed = max(0, now - data['started'] - self.paused)
+        copied, done, total = data['copied'], data['done'], data['total']
+        verifying = data.get('verifying')
+        remaining = None
+        if verifying is not None:
+            if self.verify_pause is None:
+                self.verify_pause = self.paused
+            copy_time = max(0, verifying - data['started'] - self.verify_pause)
+            duration = elapsed - copy_time
+            speed = f'Средна скорост {copied / copy_time / 1e6:.2f} MB/s' if copy_time else 'Изчисляване…'
+            if done and duration > 0:
+                speed += f' · Проверка {done / duration:.1f} кадъра/с'
+                remaining = duration * (total - done) / done
+            elif copy_time:
+                remaining = copy_time
+        else:
+            if not self.samples:
+                self.samples.append((0, 0))
+            self.samples.append((elapsed, copied))
+            while len(self.samples) > 2 and self.samples[1][0] <= elapsed - 6:
+                self.samples.popleft()
+            start, previous = self.samples[0]
+            speed = 'Изчисляване…'
+            if done and elapsed > start:
+                if copied:
+                    speed = f'Скорост {(copied - previous) / (elapsed - start) / 1e6:.2f} MB/s'
+                else:
+                    speed = f'Обработка {done / elapsed:.1f} кадъра/с'
+                processed = data['processed']
+                fraction = processed / self.size if self.size and processed else done / total
+                remaining = elapsed * max(0, 1 / fraction - 1)
+                # Until the first verification sample, budget a second pass for copied bytes only.
+                if self.moving and processed:
+                    remaining += elapsed / fraction * copied / processed
+        step = (verifying, done)
+        if step != self.last_step:
+            self.last_step = step
+            self.finish = elapsed + remaining if remaining else None
+        eta = 'Оставащо време — изчисляване…'
+        if self.finish is not None and self.finish > elapsed:
+            minutes, seconds = divmod(math.ceil(self.finish - elapsed), 60)
+            hours, minutes = divmod(minutes, 60)
+            eta = f'Оставащо време ≈ {hours:02d}:{minutes:02d}:{seconds:02d}'
+        elif not verifying and done == total and not self.moving:
+            eta = 'Завършване…'
+        return speed + ' · ' + eta
+
+
 class ImportDialog(QDialog):
     def __init__(self, app, archive_id=None, paths=None, parent=None):
         super().__init__(parent)
@@ -184,6 +257,9 @@ class ImportDialog(QDialog):
         mode_row, self.mode = segment(['Копирай', 'Премести'])
         self.mode.button(0).setToolTip('Оригиналите остават където са.')
         self.mode.button(1).setToolTip('Копира, проверява копието и праща оригинала в кошчето.')
+        self.transfer_info = QLabel()
+        self.transfer_info.setContentsMargins(12, 6, 12, 6)
+        self.transfer_info.hide()
         self.progress = QProgressBar()
         self.progress.hide()
         self.ok = QPushButton('Внеси')
@@ -212,6 +288,7 @@ class ImportDialog(QDialog):
         lay.addWidget(line())
         lay.addWidget(self.table, 1)
         lay.addWidget(self.hint)
+        lay.addWidget(self.transfer_info)
         lay.addWidget(line())
         lay.addLayout(foot)
         self.source_params = {}
@@ -870,6 +947,11 @@ class ImportDialog(QDialog):
         self.ok.setEnabled(False)
         for control in (*self.pickers, self.table, self.edit, *self.mode.buttons(), self.cancel):
             control.setEnabled(False)
+        sizes = [f['metadata'].get('size', 0) for f in self.files.values()]
+        self.meter = TransferMeter(sizes, mode == 'move')
+        self.hint.hide()
+        self.transfer_info.setText('Изчисляване…')
+        self.transfer_info.show()
         self.progress.show()
         self.timer = QTimer(self, interval=200, timeout=self._poll)
         self.timer.start()
@@ -879,6 +961,7 @@ class ImportDialog(QDialog):
             task = dict(self.app.jobs.tasks[self.task])
         self.progress.setValue(100 if task['state'] == 'completed' else min(99, int(task.get('progress', 0) * 100)))
         self.summary.setText(task.get('phase', ''))
+        self.transfer_info.setText(self.meter.text(task, time.monotonic()))
         if task['state'] not in ('completed', 'blocked', 'cancelled', 'failed'):
             return
         self.timer.stop()

@@ -410,6 +410,11 @@ class TaskControl(threading.Event):
         self.samples = {}
         self.pending_workers = 0
 
+    def report_transfer(self, **counters):
+        # Replace the snapshot so readers can keep it after releasing the task lock.
+        with self.jobs.lock:
+            self.jobs.tasks[self.ident]['transfer'] = counters
+
     def before_report_write(self):
         # След тази граница автоматичният отчет може вече да е заменен.
         with self.jobs.lock:

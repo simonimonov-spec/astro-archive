@@ -1,6 +1,13 @@
 """English for texts the code puts together from pieces (lang_en.py holds the pieces themselves)."""
 
 TEXTS = {
+    'Скорост {} MB/s': 'Speed {} MB/s',
+    'Средна скорост {} MB/s': 'Average speed {} MB/s',
+    'Обработка {} кадъра/с': 'Processing {} frames/s',
+    'Проверка {} кадъра/с': 'Verifying {} frames/s',
+    'Оставащо време ≈ {}': 'Time remaining ≈ {}',
+    'Оставащо време — изчисляване…': 'Estimating time remaining…',
+    'Завършване…': 'Finishing…',
     'Внасяне с проверка за дубликати · {}/{}': 'Import and duplicate check · {}/{}',
     'Записване в каталога': 'Saving to the catalog',
     'Подготовка за преместване на оригиналите': 'Preparing to move originals',
