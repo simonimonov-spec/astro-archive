@@ -1,6 +1,9 @@
 """English for texts the code puts together from pieces (lang_en.py holds the pieces themselves)."""
 
 TEXTS = {
+    'Изтрий празната папка': 'Delete empty folder',
+    'Списъкът е празен. Оригиналите остават на диска.': 'The list is empty. Original files remain on disk.',
+    'Невалиден избор на кадри за внасяне.': 'Invalid selection of frames to import.',
     'Готов': 'Ready',
     '1 кадър': '1 frame',
     'Папки и кадри': 'Folders and frames',

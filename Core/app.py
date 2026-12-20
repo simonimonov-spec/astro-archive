@@ -865,9 +865,17 @@ class App:
                 chosen={paths[int(i)]:t for i,t in raw.items() if re.fullmatch(r'\d+',str(i)) and int(i)<len(paths) and t}
                 # "Къде да отиде?": placements come by file index, like the tags; values are checked per file.
                 places={paths[int(i)]:v for i,v in raw_places.items() if re.fullmatch(r'\d+',str(i)) and int(i)<len(paths) and v}
+                # Resolve tags and placements against the original indices before filtering.
+                if 'indices' in p:
+                    try:paths=previews.selected_paths(entry,p['indices'])
+                    except ValueError:
+                        previews.put_back(p['token'],entry)
+                        raise
                 def run(c,r):
                     try:result=self.catalog.import_files(paths,c,r,forced_archive=entry['archiveId'],context=entry.get('context') or None,tags=chosen,mode=p.get('mode'),placements=places)
-                    finally:self.clear_drops(paths)
+                    finally:
+                        # The native picker uses original files, never delete their enclosing session.
+                        if 'indices' not in p:self.clear_drops(paths)
                     # Pasted into a folder and "Остави тук": move the new files there; their headers follow the folder.
                     if p.get('keepHere') is True and entry.get('target') and result['imported']:
                         # The import itself succeeded; a folder that cannot take them is only reported.
@@ -881,7 +889,11 @@ class App:
                                      on_skip=lambda:previews.put_back(p['token'],entry))
                 except Exception:previews.put_back(p['token'],entry);raise
             if method=='archive.import.preview':
-                if p.get('paths'):
+                if 'fromToken' in p:
+                    entry=previews.take(p['fromToken'],consume=False)
+                    selected=previews.selected_paths(entry,p.get('indices'))
+                    collect=lambda cancel,progress:(selected,Path(selected[0]).parent.name)
+                elif p.get('paths'):
                     # Files and folders pasted from Explorer or dropped onto the archive.
                     from Backend.Fits.images import IMAGES as IMAGES_
                     given=[Path(str(x)) for x in p['paths'] if str(x)][:10000]
@@ -891,7 +903,9 @@ class App:
                         for item in given:
                             found.extend(self.image_files(item,cancel) if item.is_dir() else [str(item)] if item.suffix.lower() in IMAGES_ else [])
                             progress(len(found),max(1,len(found)),'Откриване на файловете за внасяне')
-                        return found,given[0].parent.name if len(given)>1 else given[0].name
+                        # A folder and one of its files can arrive together in the same drop.
+                        found=list(dict.fromkeys(map(Path,found)))
+                        return list(map(str,found)),given[0].parent.name if len(given)>1 else given[0].name
                 elif p.get('folder'):
                     from Backend.Fits.images import IMAGES
                     folder=self.known_folder(p.get('path')) if p.get('path') else self.choose_folder('Внеси папка с изображения (включително подпапките)')

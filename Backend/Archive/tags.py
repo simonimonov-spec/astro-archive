@@ -108,10 +108,19 @@ class ImportPreviews:
             self.items[token] = dict(paths=list(paths), archiveId=archive_id, context=clean_context(context), created=now, target=target)
         return token
 
-    def take(self, token):
+    @staticmethod
+    def selected_paths(entry, indices):
+        paths = entry['paths']
+        if not isinstance(indices, list) or not indices or any(
+                type(i) is not int or not 0 <= i < len(paths) for i in indices):
+            raise ValueError('Невалиден избор на кадри за внасяне.')
+        selected = set(indices)
+        return [path for i, path in enumerate(paths) if i in selected]
+
+    def take(self, token, *, consume=True):
         import time
         with self.lock:
-            entry = self.items.pop(str(token), None)
+            entry = self.items.pop(str(token), None) if consume else self.items.get(str(token))
         if not entry or time.time() - entry['created'] >= PREVIEW_SECONDS:
             raise ValueError('Прегледът на внасянето е изтекъл. Избери файловете отново.')
         return entry

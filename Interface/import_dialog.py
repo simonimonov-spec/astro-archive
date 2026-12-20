@@ -172,7 +172,7 @@ class ImportDialog(QDialog):
         lay.addWidget(self.hint)
         lay.addWidget(line())
         lay.addLayout(foot)
-        self.sources = []
+        self.source_params = {}
         self._archive_changed()
         self.archive.currentIndexChanged.connect(self._archive_changed)
         if paths:
@@ -204,8 +204,17 @@ class ImportDialog(QDialog):
         self.mode.button(0).setText('Само препратки' if row.get('storage') == 'reference' else 'Копирай')
         self.mode.button(1).setEnabled(movable)
         self.mode.button(1 if movable and row.get('importDefault') == 'move' else 0).setChecked(True)
-        if self.sources:
-            self.preview(self.sources)  # the tree differs per archive
+        if self.token:
+            # Rebuild the new layout from exactly the rows still in the preview.
+            if not self.files:
+                self.table.clear()
+                self.folders.clear()
+                self.source_params = {}
+                self.token = None
+                return
+            self.source_params = dict(fromToken=self.token, indices=list(self.files))
+        if self.source_params:
+            self.preview()
 
     def _folder(self):
         folder = QFileDialog.getExistingDirectory(self, 'Папка с кадри (и подпапките ѝ)')
@@ -218,15 +227,16 @@ class ImportDialog(QDialog):
             self.preview(files)
 
     # Preview --------------------------------------------------------------------------------
-    def preview(self, paths):
-        self.sources = list(paths)
+    def preview(self, paths=None):
+        if paths is not None:
+            self.source_params = dict(paths=list(paths))
         self.folders = {}
         self.placements, self.tags, self.files = {}, {}, {}
         self.token = None
         self.ok.setEnabled(False)
         self.table.clear()
         self.summary.setText('Преглед на файловете…')
-        params = dict(paths=self.sources, archiveId=self.archive_id())
+        params = dict(self.source_params, archiveId=self.archive_id())
         self.ticket = ticket = object()
 
         def work():
@@ -255,32 +265,78 @@ class ImportDialog(QDialog):
         self._count()
 
     def _folder_menu(self, pos):
-        if not self.token or self.task or not self.levels:
+        if not self.token or self.task:
             return
-        folder = self.table.itemAt(pos)
-        if folder is not None and folder.data(0, Qt.UserRole) is not None:
-            folder = folder.parent()
+        node = self.table.itemAt(pos)
+        frame = node is not None and node.data(0, Qt.UserRole) is not None
+        folder = node.parent() if frame else node
+        if node is None and not self.levels:
+            return
         menu = QMenu(self.table)
-        parent = folder
-        if folder is not None and len(folder.path_parts) == len(self.levels):
-            parent = folder.parent()
-        create = menu.addAction('Нова папка')
-        sibling = rename = None
-        if folder is not None:
-            if parent is folder:
-                sibling = menu.addAction('Нова папка на същото ниво')
-            menu.addSeparator()
-            rename = menu.addAction('Преименувай…')
-        action = menu.exec(self.table.viewport().mapToGlobal(pos))
+        if frame:
+            items = self.table.selectedItems() if node.isSelected() else [node]
+            remove = menu.addAction('Премахни от списъка')
+            remove.triggered.connect(lambda: self._remove_frames(items))
+            if self.levels:
+                menu.addSeparator()
+        if self.levels:
+            parent = folder
+            if folder is not None and len(folder.path_parts) == len(self.levels):
+                parent = folder.parent()
+            menu.addAction('Нова папка', lambda: self._edit_folder(parent))
+            if folder is not None:
+                if parent is folder:
+                    menu.addAction('Нова папка на същото ниво', lambda: self._edit_folder(folder.parent()))
+                menu.addSeparator()
+                menu.addAction('Преименувай…', lambda: self._edit_folder(folder.parent(), folder))
+        if not frame and folder is not None:
+            if self.levels:
+                menu.addSeparator()
+            delete = menu.addAction('Изтрий празната папка')
+            delete.setEnabled(folder.count == 0)
+            delete.triggered.connect(lambda: self._remove_folder(folder))
+        menu.exec(self.table.viewport().mapToGlobal(pos))
         menu.deleteLater()
-        if action is None:
+
+    def _remove_folder(self, folder):
+        if folder.count or self.task:
             return
-        if action is create:
-            self._edit_folder(parent)
-        elif action is sibling:
-            self._edit_folder(folder.parent())
-        elif action is rename:
-            self._edit_folder(folder.parent(), folder)
+        prefix = folder.path_parts
+        for path in list(self.folders):
+            if path[:len(prefix)] == prefix:
+                del self.folders[path]
+        self._detach(folder)
+
+    def _remove_frames(self, items):
+        if self.task:
+            return
+        for item in items:
+            index = item.data(0, Qt.UserRole)
+            if index not in self.files:
+                continue
+            del self.files[index]
+            self.tags.pop(index, None)
+            self.placements.pop(index, None)
+            self._detach(item)
+        self._count()
+
+    def _detach(self, item):
+        parent = item.parent()
+        if parent is None:
+            self.table.takeTopLevelItem(self.table.indexOfTopLevelItem(item))
+        else:
+            parent.removeChild(item)
+            if item.data(0, Qt.UserRole) is not None:
+                self._adjust_counts(parent, -1)
+
+    @staticmethod
+    def _adjust_counts(folder, delta, expand=False):
+        while folder:
+            folder.count += delta
+            folder.setText(1, '1 кадър' if folder.count == 1 else f'{folder.count} кадъра')
+            if expand:
+                folder.setExpanded(True)
+            folder = folder.parent()
 
     def _edit_folder(self, parent, folder=None):
         base = parent.path_parts if parent is not None else ()
@@ -387,19 +443,10 @@ class ImportDialog(QDialog):
         if old is parent or (not old and item.treeWidget() and parent is self.table.invisibleRootItem()):
             return
         selected = item.isSelected()
-        if old:
-            old.removeChild(item)
-        elif item.treeWidget():
-            self.table.takeTopLevelItem(self.table.indexOfTopLevelItem(item))
+        if item.treeWidget():
+            self._detach(item)
         parent.addChild(item)
-        # Keep empty preview folders available for a return move. Only files are imported.
-        for folder, delta in ((old, -1), (item.parent(), 1)):
-            while folder:
-                folder.count += delta
-                folder.setText(1, '1 кадър' if folder.count == 1 else f'{folder.count} кадъра')
-                if delta > 0 and selected:
-                    folder.setExpanded(True)
-                folder = folder.parent()
+        self._adjust_counts(item.parent(), 1, selected)
         item.setSelected(selected)
 
     def _path(self, meta, name):
@@ -473,6 +520,8 @@ class ImportDialog(QDialog):
         count = len(self.files)
         self.summary.setText(f'{count} файла · {count - waiting} готови' +
                              (f' · {waiting} с липсващи данни' if waiting else ''))
+        if not count:
+            self.summary.setText('Списъкът е празен. Оригиналите остават на диска.')
         self.ok.setText(f'Внеси {count}')
         self.ok.setEnabled(bool(count))
 
@@ -551,6 +600,8 @@ class ImportDialog(QDialog):
             super().reject()
 
     def _import(self):
+        if self.task or not self.token or not self.files:
+            return
         skipped = [f for f in self.files.values() if f['missing']]
         if skipped and QMessageBox.question(self, 'Внеси файлове', f'{len(skipped)} файла нямат място и ще отидат в „Неизвестен…“. Да продължа ли?') != QMessageBox.Yes:
             return
@@ -561,7 +612,7 @@ class ImportDialog(QDialog):
             return
         try:
             started = self.app.call('archive.import', dict(
-                token=self.token, mode=mode, tags={str(i): t for i, t in self.tags.items()},
+                token=self.token, mode=mode, indices=list(self.files), tags={str(i): t for i, t in self.tags.items()},
                 placements={str(i): v for i, v in self.placements.items()}))
         except Exception as error:
             QMessageBox.warning(self, 'Внеси файлове', str(error))
