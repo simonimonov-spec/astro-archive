@@ -1,6 +1,7 @@
 """English for texts the code puts together from pieces (lang_en.py holds the pieces themselves)."""
 
 TEXTS = {
+    'Повтори последната отменена промяна (Ctrl+Y)': 'Redo the last undone change (Ctrl+Y)',
     'Върни последната промяна в прегледа (Ctrl+Z)': 'Undo the last preview change (Ctrl+Z)',
     'Премахни папката от списъка…': 'Remove folder from the list…',
     'Премахни папката от списъка': 'Remove folder from the list',

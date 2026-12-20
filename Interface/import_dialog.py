@@ -147,12 +147,19 @@ class ImportDialog(QDialog):
         self.hint.setContentsMargins(12, 6, 12, 6)
         self.hint.setObjectName('muted')
         self.history = deque(maxlen=20)
+        self.redo_history = deque(maxlen=self.history.maxlen)
         self.undo_button = QPushButton('Отмени')
         self.undo_button.setShortcut('Ctrl+Z')
         self.undo_button.setToolTip('Върни последната промяна в прегледа (Ctrl+Z)')
         self.undo_button.setAutoDefault(False)
         self.undo_button.setEnabled(False)
         self.undo_button.clicked.connect(self._undo)
+        self.redo_button = QPushButton('Повтори')
+        self.redo_button.setShortcut('Ctrl+Y')
+        self.redo_button.setToolTip('Повтори последната отменена промяна (Ctrl+Y)')
+        self.redo_button.setAutoDefault(False)
+        self.redo_button.setEnabled(False)
+        self.redo_button.clicked.connect(self._redo)
         self.edit = QPushButton('Подреждане и етикети…')
         self.edit.clicked.connect(self._place)
         self.edit.setEnabled(False)
@@ -161,6 +168,7 @@ class ImportDialog(QDialog):
         tools.setContentsMargins(12, 6, 12, 6)
         tools.addWidget(self.summary, 1)
         tools.addWidget(self.undo_button)
+        tools.addWidget(self.redo_button)
         tools.addWidget(self.edit)
         self.pickers = (folder, files, self.archive)
         mode_row, self.mode = segment(['Копирай', 'Премести'])
@@ -278,25 +286,41 @@ class ImportDialog(QDialog):
 
     def _clear_undo(self):
         self.history.clear()
-        self.undo_button.setEnabled(False)
+        self.redo_history.clear()
+        self._update_history_buttons()
 
-    def _remember(self):
+    def _update_history_buttons(self):
+        self.undo_button.setEnabled(bool(self.history))
+        self.redo_button.setEnabled(bool(self.redo_history))
+
+    def _snapshot(self):
         # Keep only preview data, never Qt objects or copies of image/header data.
         folders = [(path, getattr(node, 'values', ()), node.isExpanded())
                    for path, node in self.folders.items()]
         selected = {getattr(item, 'path_parts', item.data(0, Qt.UserRole))
                     for item in self.table.selectedItems()}
-        self.history.append((self.files.copy(), self.placements.copy(), self.tags.copy(),
-                             folders, selected, self.table.verticalScrollBar().value()))
-        self.undo_button.setEnabled(True)
+        return (self.files.copy(), self.placements.copy(), self.tags.copy(),
+                folders, selected, self.table.verticalScrollBar().value())
+
+    def _remember(self):
+        self.history.append(self._snapshot())
+        self.redo_history.clear()
+        self._update_history_buttons()
 
     def _undo(self):
-        if self.task or not self.token or not self.history:
+        self._restore_step(self.history, self.redo_history)
+
+    def _redo(self):
+        self._restore_step(self.redo_history, self.history)
+
+    def _restore_step(self, source, destination):
+        if self.task or not self.token or not source:
             return
-        self.files, self.placements, self.tags, folders, selected, scroll = self.history.pop()
+        destination.append(self._snapshot())
+        self.files, self.placements, self.tags, folders, selected, scroll = source.pop()
         self._build_tree(folders, selected)
         self.table.verticalScrollBar().setValue(scroll)
-        self.undo_button.setEnabled(bool(self.history))
+        self._update_history_buttons()
         self.table.setFocus()
 
     def _build_tree(self, folders=None, selected=frozenset()):
