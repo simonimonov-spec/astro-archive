@@ -1,4 +1,9 @@
-"""Apply a verified Windows release after the launcher exits."""
+"""Apply a downloaded, verified Beta 2 release after the program has closed, then start it again.
+
+Runs from a temporary copy of the bundled Python (Backend/Foundation/updates.py install), so the
+program's own .runtime can be replaced too. Data/, Plugins/ and data-location.json are never
+touched. Changed files are saved first; any failure puts them back before the old program starts.
+"""
 import ctypes
 from ctypes import wintypes
 import hashlib
@@ -12,18 +17,16 @@ import subprocess
 import sys
 import zipfile
 
-
-LAUNCHER = 'AstroArchive.exe'
-REQUIRED = {LAUNCHER, 'start.pyw', 'requirements-lock.txt', 'Tools/runtime_probe.py'}
-ROOT_FILES = REQUIRED | {'README.md', 'LICENSE.txt', 'requirements.txt', 'Tools/apply_update.py'}
-PROGRAM_DIRS = {'Backend', 'Bridge', 'UI', 'docs'}
-PROTECTED = {'cache', '__pycache__', '.runtime', '.venv'}
-MAX_UNPACKED = 1_000_000_000
+REQUIRED = {'start.pyw', 'Astro Archive Beta 2.cmd', '.runtime/python/pythonw.exe', 'Tools/apply_update.py'}
+ROOT_FILES = {'start.pyw', 'Astro Archive Beta 2.cmd', 'README.md', 'LICENSE.txt', 'requirements.txt', 'requirements-lock.txt', 'release.json'}
+PROGRAM_DIRS = {'Backend', 'Core', 'Interface', 'Rust', 'Tools', 'docs', '.runtime'}
+PROTECTED = {'__pycache__'}  # Data/, Plugins/ and data-location.json are not in ROOT_FILES or PROGRAM_DIRS, so never written
+MAX_UNPACKED = 4_000_000_000
 
 
 def program_path(name):
     parts = name.split('/')
-    if any(not part or part in {'.', '..'} or '\\' in part or ntpath.isreserved(part)
+    if any(not part or part in {'.', '..'} or '\\' in part or ':' in part or ntpath.isreserved(part)
            or part.casefold() in PROTECTED for part in parts):
         raise ValueError('Невалиден програмен път в обновяването: ' + name)
     if name not in ROOT_FILES and (len(parts) == 1 or parts[0] not in PROGRAM_DIRS):
@@ -51,6 +54,7 @@ def digest(path):
 
 
 def prepare(root, stage, package, expected):
+    """Unpack into stage/incoming and save every file that will change into stage/backup."""
     incoming, backup = stage / 'incoming', stage / 'backup'
     for tree in (incoming, backup):
         if tree.exists():
@@ -64,12 +68,12 @@ def prepare(root, stage, package, expected):
         with zipfile.ZipFile(stream) as archive:
             entries = archive.infolist()
             folders = {entry.filename.partition('/')[0] for entry in entries}
-            if (len(folders) != 1 or not next(iter(folders)).startswith('AstroArchive_')
+            if (len(folders) != 1 or not next(iter(folders)).startswith('AstroArchive2_')
                     or sum(entry.file_size for entry in entries) > MAX_UNPACKED):
                 raise ValueError('Неочаквана структура на Windows пакета.')
             for entry in entries:
                 name = entry.filename.partition('/')[2]
-                if entry.is_dir():
+                if entry.is_dir() or not name:
                     continue
                 relative = program_path(name)
                 if name.casefold() in seen or stat.S_ISLNK(entry.external_attr >> 16):
@@ -80,10 +84,10 @@ def prepare(root, stage, package, expected):
                 staged = incoming / relative
                 staged.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(entry) as source, staged.open('xb') as output:
-                    shutil.copyfileobj(source, output)
+                    shutil.copyfileobj(source, output, 4 << 20)
                 existed = target.exists()
                 if existed:
-                    if digest(staged) == digest(target):
+                    if target.stat().st_size == staged.stat().st_size and digest(staged) == digest(target):
                         continue
                     saved = backup / relative
                     saved.parent.mkdir(parents=True, exist_ok=True)
@@ -91,16 +95,14 @@ def prepare(root, stage, package, expected):
                 changes.append((name, existed))
     if not REQUIRED <= names:
         raise ValueError('В Windows пакета липсват необходими програмни файлове.')
-    # Replace the launcher last so either launcher can recover an interrupted install.
-    return sorted(changes, key=lambda item: item[0] == LAUNCHER)
+    return changes
 
 
 def restore(root, stage, pending):
     for name, existed in reversed(json.loads(pending.read_text(encoding='utf-8'))):
-        relative = program_path(name)
-        target = destination(root, relative)
+        target = destination(root, program_path(name))
         if existed:
-            saved = stage / 'backup' / relative
+            saved = stage / 'backup' / program_path(name)
             if target.is_file() and digest(target) == digest(saved):
                 continue
             temporary = stage / 'restore.tmp'
@@ -111,12 +113,10 @@ def restore(root, stage, pending):
     pending.unlink()
 
 
-def apply(root, stage, package=None, expected=None):
+def apply(root, stage, package, expected):
     pending = stage / 'pending.json'
     if pending.exists():
         restore(root, stage, pending)
-    if package is None:
-        return
     changes = prepare(root, stage, package, expected)
     temporary = stage / 'pending.tmp'
     with temporary.open('w', encoding='utf-8') as stream:
@@ -126,70 +126,48 @@ def apply(root, stage, package=None, expected=None):
     os.replace(temporary, pending)
     try:
         for name, _ in changes:
-            relative = program_path(name)
-            target = destination(root, relative)
+            target = destination(root, program_path(name))
             target.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(stage / 'incoming' / relative, target)
+            os.replace(stage / 'incoming' / program_path(name), target)
         pending.unlink()
     except Exception:
         restore(root, stage, pending)
         raise
 
 
-def run(parent, package=None, expected=None):
-    stage = Path(__file__).resolve().parent
-    root = stage.parent.parent
+def wait_for(pid):
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel.OpenProcess.restype = wintypes.HANDLE
     kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    kernel.ReleaseMutex.argtypes = [wintypes.HANDLE]
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
-    kernel.CreateMutexW.restype = wintypes.HANDLE
-    parent_handle = kernel.OpenProcess(0x00100000, False, parent)  # SYNCHRONIZE
-    if parent_handle:
+    handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if handle:
         try:
-            if kernel.WaitForSingleObject(parent_handle, 30000) != 0:
-                raise RuntimeError('Стартерът все още работи.')
+            if kernel.WaitForSingleObject(handle, 120000) != 0:
+                raise RuntimeError('Програмата все още работи. Затвори я и опитай обновяването отново.')
         finally:
-            kernel.CloseHandle(parent_handle)
-    identity = hashlib.sha256(str(root).casefold().encode('utf-8')).hexdigest()
-    launcher = kernel.CreateMutexW(None, False, 'Local\\AstroArchive-Launcher-' + identity)
-    if not launcher:
-        raise ctypes.WinError(ctypes.get_last_error())
+            kernel.CloseHandle(handle)
+
+
+def start(root):
+    subprocess.Popen([str(root / '.runtime' / 'python' / 'pythonw.exe'), str(root / 'start.pyw')], cwd=root,
+                     creationflags=0x00000008 | 0x00000200)  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+
+
+def run(pid, root, package, expected):
+    stage = Path(__file__).resolve().parent
+    wait_for(pid)
     try:
-        if kernel.WaitForSingleObject(launcher, 30000) not in (0, 0x80):
-            raise RuntimeError('Друга проверка за обновяване все още работи.')
-        try:
-            desktop = kernel.CreateMutexW(None, False, 'Local\\AstroArchive-' + identity[:32])
-            already_running = ctypes.get_last_error() == 183
-            if not desktop:
-                raise ctypes.WinError(ctypes.get_last_error())
-            try:
-                if already_running:
-                    raise RuntimeError('Затвори работещото копие и опитай отново.')
-                apply(root, stage, package, expected)
-                shutil.rmtree(stage, ignore_errors=True)
-            finally:
-                kernel.CloseHandle(desktop)
-        finally:
-            kernel.ReleaseMutex(launcher)
+        apply(root, stage, package, expected)
+        (stage / 'done').write_text('ok', encoding='utf-8')
     finally:
-        kernel.CloseHandle(launcher)
-    args = [str(root / LAUNCHER)]
-    if package is None:
-        args.append('--skip-update-once')
-    subprocess.Popen(args, cwd=root)
+        start(root)  # the new program, or the old one after a restore
 
 
 if __name__ == '__main__':
-    parent = int(sys.argv[1])
     try:
-        if sys.argv[2:] == ['--recover']:
-            run(parent)
-        else:
-            run(parent, Path(sys.argv[2]), sys.argv[3])
+        run(int(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
     except Exception as error:
         ctypes.windll.user32.MessageBoxW(0, str(error), 'Astro Archive | Обновяването е спряно', 0x10)
         sys.exit(1)

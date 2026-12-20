@@ -11,18 +11,6 @@ from pathlib import Path
 LIMIT = 300  # frames in one GIF
 
 
-def _offset(reference, image):
-    """Shift (dy, dx) that moves image onto reference, by phase correlation."""
-    import numpy as np
-    a = np.fft.fft2(np.nan_to_num(reference - np.nanmean(reference)))
-    b = np.fft.fft2(np.nan_to_num(image - np.nanmean(image)))
-    cross = a * np.conj(b)
-    peak = np.fft.ifft2(cross / (np.abs(cross) + 1e-12)).real
-    dy, dx = np.unravel_index(int(np.argmax(peak)), peak.shape)
-    height, width = peak.shape
-    return (dy - height if dy > height // 2 else dy), (dx - width if dx > width // 2 else dx)
-
-
 def _time(header):
     return str(header.get('DATE-OBS') or header.get('DATE') or '')[:19]
 
@@ -31,9 +19,9 @@ def render(items, edge=640, align=True, same=True, crop=None, cancel=None, progr
     """[(key, path)] -> [(key, image, time)] in time order, as 8-bit PIL images."""
     import numpy as np
     from PIL import Image
-    from scipy.ndimage import shift
     from Backend.Fits.images import pixels, gray
     from Backend.Imaging.display import bayer_info, demosaic, stretch
+    from Core.imaging_native import phase_offset, shift_pixels, to_bytes
     if not items:
         raise ValueError('Няма кадри за GIF.')
     if len(items) > LIMIT:
@@ -51,8 +39,8 @@ def render(items, edge=640, align=True, same=True, crop=None, cancel=None, progr
         data, header, _ = pixels(path)
         step = max(1, math.ceil(max(data.shape[1] * w, data.shape[0] * h) / edge))
         info = bayer_info(header, data.shape) if data.ndim == 2 else None
-        data = demosaic(data, info) if info else data
-        frames.append((_time(header), key, data[::step, ::step].astype(np.float32)))
+        data = demosaic(data, info, step) if info else data[::step, ::step].astype(np.float32)
+        frames.append((_time(header), key, data))
     frames.sort(key=lambda item: item[0])
     reference = frames[0][2]
     levels, result = None, []
@@ -62,14 +50,15 @@ def render(items, edge=640, align=True, same=True, crop=None, cancel=None, progr
         if data.ndim != reference.ndim:  # mono and colour mixed: show all as mono
             data = gray(data) if data.ndim == 3 else data
         elif align and data is not reference:
-            dy, dx = _offset(gray(reference) if reference.ndim == 3 else reference, gray(data) if data.ndim == 3 else data)
-            data = shift(np.nan_to_num(data), (dy, dx) + ((0,) if data.ndim == 3 else ()), order=1, mode='constant')
+            # phase correlation and the whole-pixel move run in Imaging.dll (Rust/Imaging/src/phase.rs)
+            dy, dx = phase_offset(gray(reference) if reference.ndim == 3 else reference, gray(data) if data.ndim == 3 else data)
+            data = shift_pixels(data, dy, dx)
         rows, columns = data.shape[:2]
         data = data[int(y * rows):int((y + h) * rows) or 1, int(x * columns):int((x + w) * columns) or 1]
         shown, used = stretch(data, dict(mode=0, fixed=levels) if levels else dict(mode=0))
         if same and levels is None:
             levels = used
-        image = Image.fromarray((np.clip(shown, 0, 1) * 255).astype(np.uint8))
+        image = Image.fromarray(to_bytes(shown))
         if max(image.size) > edge:
             image.thumbnail((edge, edge))
         result.append((key, image, when))

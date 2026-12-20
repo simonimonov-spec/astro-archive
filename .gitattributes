@@ -9,3 +9,5 @@
 *.cmd text eol=crlf
 *.png binary
 *.ico binary
+*.dll binary
+*.dat binary

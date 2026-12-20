@@ -61,10 +61,9 @@ def night_of(path: Path) -> str:
 def header(path: Path, keys=('TELESCOP', 'INSTRUME', 'SWCREATE', 'CREATOR', 'ORIGIN', 'OBJECT')) -> dict:
     """A few primary-header values; empty on any problem."""
     try:
-        from astropy.io import fits
-        with fits.open(path, mode='readonly', memmap=True, lazy_load_hdus=True) as hdus:
-            head = hdus[0].header
-            return {k: str(head.get(k, '')) for k in keys if head.get(k) not in (None, '')}
+        from Core.archive_native import fits_header
+        head = dict(fits_header(path, primary_only=True)[0])  # Archive.dll; astropy's values
+        return {k: str(head[k]) for k in keys if head.get(k) not in (None, '')}
     except Exception:
         return {}
 

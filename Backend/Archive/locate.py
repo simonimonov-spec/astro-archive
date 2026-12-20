@@ -183,33 +183,18 @@ def _pool(folder,recursive,cancel,budget,errors):
     """Files under a folder grouped by size, and whether every folder could be read.
     Hidden and system entries, links, junctions and cloud placeholders (which
     would be downloaded when read) are skipped. The sizes of skipped placeholders
-    are kept under the key PLACEHOLDERS: a lost file of such a size may be one of them."""
-    pool={PLACEHOLDERS:set()};pending=[str(folder)];complete=True
-    while pending:
-        if cancel.is_set():raise InterruptedError()
-        if budget:budget.check()
-        current=pending.pop()
-        try:
-            with os.scandir(current) as entries:
-                for entry in entries:
-                    try:
-                        if entry.name.startswith('.') or entry.is_symlink() or getattr(entry,'is_junction',lambda:False)():continue
-                        if entry.is_dir(follow_symlinks=False):
-                            if recursive and not _skipped_folder(entry):pending.append(entry.path)
-                            continue
-                    except OSError:continue  # an entry that cannot even be classified is not searched
-                    flags=attributes(entry)
-                    if flags&(OFFLINE|RECALL_ON_OPEN|RECALL_ON_DATA_ACCESS):
-                        if not flags&(HIDDEN|SYSTEM):
-                            try:pool[PLACEHOLDERS].add(entry.stat(follow_symlinks=False).st_size)
-                            except OSError:complete=False  # its size is unknown: it may be the lost file
-                        continue
-                    if flags&(HIDDEN|SYSTEM):continue
-                    try:size=entry.stat(follow_symlinks=False).st_size
-                    except OSError as error:complete=False;errors.append(dict(path=entry.path,problem=str(error)));continue
-                    pool.setdefault(size,[]).append(Path(entry.path))
-        except OSError as error:complete=False;errors.append(dict(path=str(current),problem=str(error)))
-    return pool,complete
+    are kept under the key PLACEHOLDERS: a lost file of such a size may be one of them.
+    The folders are read in Archive.dll on several threads (Rust/Archive/src/files.rs)."""
+    from Core.archive_native import search_area
+    if cancel.is_set():raise InterruptedError()
+    if budget:budget.check()
+    left=None if not budget or budget.deadline is None else max(0.,budget.deadline-time.monotonic())
+    found=search_area(folder,recursive,cancel,left)
+    if found['exhausted']:raise BudgetExhausted()
+    pool={PLACEHOLDERS:set(found['placeholders'])}
+    for path,size in found['files']:pool.setdefault(size,[]).append(Path(path))
+    errors.extend(found['errors'])
+    return pool,found['complete']
 
 UNREADABLE=object()
 

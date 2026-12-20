@@ -3,11 +3,11 @@ from __future__ import annotations
 import hashlib,json,math,re,threading,uuid
 from pathlib import Path
 import numpy as np
-from astropy.io import fits
 from PIL import Image
 from Backend.Foundation.runtime import atomic_json
-from Backend.Fits.images import pixels,gray
-from Backend.Analysis.alignment import project,warp
+from Backend.Fits.images import pixels,write_fits
+from Backend.Analysis.alignment import project
+from Core.imaging_native import coverage_add
 from Backend.Analysis.psf import analysis_plane
 
 VERSION='coverage-mean-2'
@@ -47,35 +47,32 @@ class CoverageProducts:
         corners=[]
         for r in rows:corners.extend(project(np.asarray(r['transform']),np.array([[0,0],[r['width'],0],[r['width'],r['height']],[0,r['height']]])))
         low=np.floor(np.min(corners,axis=0));high=np.ceil(np.max(corners,axis=0));width,height=(high-low).astype(int)
-        budget=q.catalog.settings.value['memoryMb']*1024**2;source=max(r['width']*r['height'] for r in rows)
+        budget=getattr(cancel,'memory_mb',q.catalog.settings.value['memoryMb'])*1024**2;source=max(r['width']*r['height'] for r in rows)
         if min(width,height)<=0 or width*height*20+source*24>budget:raise ValueError('Общото покритие надвишава RAM бюджета. Намали избора или увеличи лимита в настройките.')
         counts=np.zeros((height,width),np.uint32);seconds=np.zeros((height,width),np.float64)
         ys=max(1,math.ceil(height/600));xs=max(1,math.ceil(width/800));shape=(math.ceil(height/ys),math.ceil(width/xs));scale=np.diag([1/xs,1/ys,1.])
         total=np.zeros(shape,np.float64);contributions=np.zeros(shape,np.uint32)
         for index,r in enumerate(rows,1):
             if cancel.is_set():raise InterruptedError('Създаването на покритието е отменено.')
-            file=q.catalog.path(r['id']);before=file.stat();data,header,_=pixels(file);valid=np.isfinite(gray(data)).astype(np.float32)
+            file=q.catalog.path(r['id']);before=file.stat();data,header,_=pixels(file)
             if (before.st_size,before.st_mtime_ns)!=(r['sourceSize'],r['sourceMtime']):raise ValueError('Кадър е променен след анализа; покритието не е запазено.')
-            projected=warp(valid,r['transform'],(height,width),origin=low,order=0)>.5
             exposure=float(r['meta'].get('exposure') or 0);exposure=exposure if math.isfinite(exposure) and exposure>0 else 0
-            counts+=projected;seconds+=projected*exposure
-            plane,_=analysis_plane(data,header);matrix=scale@np.asarray(r['transform']);origin=low/np.array([xs,ys])
-            weight=warp(np.isfinite(plane).astype(np.float32),matrix,shape,origin=origin,order=1)
-            sample=warp(np.nan_to_num(plane),matrix,shape,origin=origin,order=1);covered=weight>.999
-            total[covered]+=sample[covered]/weight[covered];contributions+=covered
+            plane,_=analysis_plane(data,header);transform=np.asarray(r['transform'],float)
+            # Frame count, seconds and the mean preview are added in Imaging.dll (Rust/Imaging/src/coverage.rs).
+            coverage_add(data,plane,np.linalg.inv(transform),low,np.linalg.inv(scale@transform),low/np.array([xs,ys]),exposure,counts,seconds,total,contributions)
             after=file.stat()
             if (before.st_size,before.st_mtime_ns)!=(after.st_size,after.st_mtime_ns):raise ValueError('Кадър е променен по време на четенето; покритието не е запазено.')
-            del data,plane,valid,projected,sample,weight
+            del data,plane
             progress(index,len(rows),'Покритие, експозиция и усреднен диагностичен преглед')
         average=np.divide(total,contributions,out=np.zeros_like(total),where=contributions>0);valid=contributions>0
         values=average[valid]
         lo,hi=np.percentile(values,[.5,99.8]) if len(values) else (0,1)
         stretched=np.arcsinh(15*np.clip((average-lo)/max(float(hi-lo),1e-8),0,1))/np.arcsinh(15)
         rgba=np.zeros((*shape,4),np.uint8);rgba[...,:3]=np.rint(stretched[...,None]*255).astype(np.uint8);rgba[...,3]=valid*255
-        header=fits.Header();header['MAPTYPE']='FRAMECOUNT';header['NCOMBINE']=len(rows);header['XOFFSET']=float(low[0]);header['YOFFSET']=float(low[1]);header['COVVERS']=VERSION
+        header=dict(MAPTYPE='FRAMECOUNT',NCOMBINE=len(rows),XOFFSET=float(low[0]),YOFFSET=float(low[1]),COVVERS=VERSION)
         temporary=path.with_name(key+'.'+uuid.uuid4().hex+'.tmp')
         try:
-            fits.HDUList([fits.PrimaryHDU(counts,header),fits.ImageHDU(seconds,name='EXPOSURE'),fits.ImageHDU(average.astype(np.float32),name='MEAN_PREVIEW')]).writeto(temporary)
+            with open(temporary,'xb') as output:write_fits(output,[(counts,header,None),(seconds,None,'EXPOSURE'),(average.astype(np.float32),None,'MEAN_PREVIEW')])
             if cancel.is_set():raise InterruptedError()
             temporary.replace(path);Image.fromarray(rgba).save(temporary,format='PNG');temporary.replace(png)
         finally:temporary.unlink(missing_ok=True)

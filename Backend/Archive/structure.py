@@ -50,9 +50,8 @@ def _angle(value,hours=False):
 
 @functools.lru_cache(maxsize=4096)
 def _constellation(ra,dec):
-    from astropy import units
-    from astropy.coordinates import SkyCoord, get_constellation
-    return str(get_constellation(SkyCoord(ra=ra*units.deg,dec=dec*units.deg)))
+    from Core.archive_native import constellations
+    return constellations([(ra,dec)])[0]
 
 def constellation(values):
     """Full constellation name from RA/DEC (degrees) or OBJCTRA/OBJCTDEC; '' when unknown."""

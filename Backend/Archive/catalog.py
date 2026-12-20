@@ -1,10 +1,10 @@
 """Persistent incremental catalog and archive actions, independent of the UI."""
 from __future__ import annotations
 from Backend.Foundation.branding import companion as companion_path, marker as archive_marker
-import contextlib, datetime as dt, hashlib, json, os, shutil, threading, time, uuid, zipfile
+import contextlib, datetime as dt, hashlib, itertools, json, os, shutil, tempfile, threading, time, uuid, zipfile
 from pathlib import Path
 from Backend.Foundation.runtime import atomic_json, read_json, within, digest, parallel
-from Backend.Fits.images import metadata, IMAGES, FITS, component, finite, missing_fields, METADATA_VERSION, METADATA_FIELDS
+from Backend.Fits.images import metadata, IMAGES, FITS, component, finite, METADATA_VERSION, METADATA_FIELDS
 from Backend.Archive.structure import schema,destination,render,FIELDS,preset
 from Backend.Archive.browse import BrowseIndex, blank, accumulate
 from Backend.Archive import assets as asset_model
@@ -12,39 +12,22 @@ from Backend.Archive.search import Search
 from Backend.Archive.archives import archive_for
 from Backend.Archive import formats
 from Backend.Archive import locate
+from Core.archive_native import put_files,read_rows,walk
 
-def listing(root,images,materials,errors,cancel,workers=4):
-    """All archive files with size and date from the folder listings alone.
-
-    Folders are read several at a time; no file is opened or queried one by one.
-    Hidden entries, links and junctions are skipped, exactly as before."""
-    from concurrent.futures import ThreadPoolExecutor
-    def read(folder):
-        files,folders=[],[]
-        try:
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    if entry.name.startswith('.') or entry.is_symlink() or getattr(entry,'is_junction',lambda:False)():continue
-                    if entry.is_dir(follow_symlinks=False):folders.append(Path(entry.path));continue
-                    try:stat=entry.stat(follow_symlinks=False)
-                    except OSError as error:errors.append(dict(path=entry.path,problem=str(error)));continue
-                    files.append((entry.path,entry.name,stat.st_size,stat.st_mtime_ns))
-        except OSError as error:errors.append(dict(path=str(folder),problem=str(error)))
-        return files,folders
-    prefix=len(os.path.join(str(root),''))  # root plus one separator
-    pending=[Path(root)]
-    with ThreadPoolExecutor(max(1,min(16,int(workers or 4))),thread_name_prefix='AstroArchive-list') as pool:
-        while pending:
-            if cancel.is_set():raise InterruptedError()
-            batch,pending=pending,[]
-            for files,folders in pool.map(read,batch):
-                pending.extend(folders)
-                for path,name,size,mtime in files:
-                    suffix=os.path.splitext(name)[1].lower()
-                    if suffix in IMAGES and not name.endswith('.coverage.fits'):
-                        images[path[prefix:].replace(os.sep,'/')]=(Path(path),size,mtime)
-                    elif asset_model.SUFFIXES.get(suffix) in asset_model.ASSET_CATEGORIES and asset_model.is_asset(name):
-                        materials[path[prefix:].replace(os.sep,'/')]=(Path(path),size,mtime)
+def listing(root,images,materials,errors,cancel,workers=4,born=None):
+    """Classify directory entries in the native archive index; ``born`` collects creation times."""
+    assets={suffix for suffix,category in asset_model.SUFFIXES.items()
+            if category in asset_model.ASSET_CATEGORIES}
+    def receive(packet):
+        if 'errorPath' in packet:
+            errors.append(dict(path=packet['errorPath'],problem=packet['problem']))
+            return
+        for relative,size,mtime,is_image,created in packet['files']:
+            (images if is_image else materials)[relative]=(root/relative,size,mtime)
+            if born is not None and created is not None:born[relative]=created
+    # The task's pace for this drive (fewer threads on a busy HDD), at most the chosen workers.
+    if hasattr(cancel,'width'):workers=max(1,cancel.width(workers,root))
+    walk(root,IMAGES,assets,cancel,receive,workers)
 
 def free_name(target):
     """The same name, or "name (1).fit", "name (2).fit"… when a different file already uses it."""
@@ -56,6 +39,77 @@ def free_name(target):
 def inspect_file(path):
     try:return dict(meta=metadata(path))
     except Exception as error:return dict(error=str(error))
+
+def in_order(function,items,workers,cancel,path=str):
+    """parallel() over items, yielded as (item, result) in the original order.
+    ``path`` names the file of an item, so the task can pace reads per drive."""
+    done={};position=0
+    for index,result in parallel(lambda i:function(items[i]),range(len(items)),workers,cancel,source=lambda i:path(items[i])):
+        done[index]=result
+        while position in done:yield items[position],done.pop(position);position+=1
+
+def read_frame(source):
+    """Header and SHA-256 of a frame to import, read ahead on a worker thread."""
+    try:
+        if source.suffix.lower() not in IMAGES or source.is_symlink():raise ValueError('Неподдържан файл.')
+        return dict(meta=metadata(source),fingerprint=digest(source))
+    except Exception as error:return dict(error=str(error))
+
+class ImportBatch:
+    """Records of an import written together: up to 500 files or 2 s of work in one transaction.
+    The operation lock is held while records are pending, so no other archive operation sees
+    a copied file without its record. A copy whose record cannot be written is removed again.
+    A resumable import (checkpoint) uses limit=1: each published file is recorded before the next."""
+    def __init__(self,catalog,put,imported,errors,touched,originals,copies,limit=500):
+        self.catalog,self.put,self.limit=catalog,put,limit
+        self.imported,self.errors,self.touched,self.originals,self.copies=imported,errors,touched,originals,copies
+        self.pending=[];self.started=0;self.fingerprints=set();self.relatives=set()
+    def seen(self,archive,fingerprint):return (archive,fingerprint) in self.fingerprints
+    def taken(self,archive):return {rel for a,rel in self.relatives if a==archive}
+    def add(self,archive,item,source,target=None,owned=False,moving=False):
+        """item: (path, meta, added, fingerprint, relative) as for put_many."""
+        if not self.pending:self.catalog.operation_lock.acquire();self.started=time.monotonic()
+        self.pending.append((archive,item,str(source),target,owned,moving))
+        self.fingerprints.add((archive,item[3]))
+        if item[4] is not None:self.relatives.add((archive,item[4]))
+        if len(self.pending)>=self.limit or time.monotonic()-self.started>=2:self.flush()
+    def flush(self):
+        if not self.pending:return
+        batch=self.pending[:];self.pending.clear();self.fingerprints.clear();self.relatives.clear()
+        try:
+            for archive,group in itertools.groupby(batch,key=lambda entry:entry[0]):
+                group=list(group)
+                try:ids=self.put(archive,[entry[1] for entry in group])
+                except Exception:ids=None  # find the failing file; the others are still written
+                for n,(_,item,source,target,owned,moving) in enumerate(group):
+                    try:ident=ids[n] if ids else self.put(archive,[item])[0]
+                    except Exception as error:
+                        self.errors.append(dict(path=source,problem=str(error)))
+                        if owned:target.unlink(missing_ok=True);companion_path(target).unlink(missing_ok=True)
+                        continue
+                    self.imported.append(ident);self.touched.add(archive)
+                    if moving:self.originals[source]=item[3];self.copies[source]=str(target)
+        finally:self.catalog.operation_lock.release()
+
+class FrameWriter:
+    """Checkpoints of a scan: up to 1000 frames or 10 s of work in one transaction.
+    A failing batch is written file by file, so one bad file does not stop the others."""
+    def __init__(self,catalog,archive,errors):
+        self.catalog,self.archive,self.errors=catalog,archive,errors;self.pending=[];self.written=time.monotonic()
+    def add(self,item):
+        self.pending.append(item)
+        if len(self.pending)>=1000 or time.monotonic()-self.written>=10:self.flush()
+    def problem(self,rel,path,error):
+        self.errors.append(dict(path=str(path),problem=str(error)))
+        with self.catalog.store.db() as db:db.execute("UPDATE files SET meta=json_set(meta,'$.indexProblem',?) WHERE archive=? AND relative=? AND json_valid(meta)",(str(error),self.archive,rel))
+    def flush(self):
+        batch=self.pending[:];self.pending.clear();self.written=time.monotonic()
+        try:
+            if batch:self.catalog.put_many(self.archive,batch)
+        except (OSError,ValueError):
+            for item in batch:
+                try:self.catalog.put_many(self.archive,[item])
+                except (OSError,ValueError) as error:self.problem(item[4],item[0],error)
 
 class Catalog:
     def __init__(self,store,settings,events):
@@ -81,12 +135,13 @@ class Catalog:
     def is_reference(self,archive_id):
         """Whether files of this archive stay where they are and its tree is virtual."""
         return any(a.get('id')==archive_id and a.get('storage')=='reference' for a in self.settings.value['archives'])
-    def free_relative(self,table,archive,relative):
+    def free_relative(self,table,archive,relative,taken=()):
         """A virtual path no record of the archive uses, trashed ones included,
-        so a new import never takes over the row of a file waiting in the trash."""
+        so a new import never takes over the row of a file waiting in the trash.
+        ``taken`` holds paths of records not written yet."""
         candidate=Path(relative);number=0
         with self.store.db() as db:
-            while db.execute(f'SELECT 1 FROM {table} WHERE archive=? AND relative=?',(archive,candidate.as_posix())).fetchone():
+            while candidate.as_posix() in taken or db.execute(f'SELECT 1 FROM {table} WHERE archive=? AND relative=?',(archive,candidate.as_posix())).fetchone():
                 number+=1;candidate=Path(relative).with_name(f'{Path(relative).stem} ({number}){Path(relative).suffix}')
         return candidate.as_posix()
     def root(self,ident):
@@ -120,7 +175,8 @@ class Catalog:
     def record(self,ident):
         if self.shared_sources and ident.startswith('shared-'):
             return self.shared_sources.record(ident)
-        with self.store.db() as db:row=db.execute('SELECT f.id,f.archive,f.relative,f.size,f.mtime,f.added,f.fingerprint,f.meta,f.deleted,d.decision FROM files f LEFT JOIN decisions d ON d.file=f.id WHERE f.id=? AND f.deleted=0',(ident,)).fetchone()
+        rows=read_rows(self.store.path,'SELECT f.id,f.archive,f.relative,f.size,f.mtime,f.added,f.fingerprint,f.meta,f.deleted,d.decision FROM files f LEFT JOIN decisions d ON d.file=f.id WHERE f.id=? AND f.deleted=0',(ident,))
+        row=rows[0] if rows else None
         if not row or (self.shared_sources and self.shared_sources.get(row['archive'])):
             raise FileNotFoundError('Кадърът вече не е в активния архив.')
         row=dict(row);row['meta']=json.loads(row['meta']);return row
@@ -196,6 +252,7 @@ class Catalog:
         if any(info.get('sharedSource') for info in infos.values()):raise ValueError('Споделеният архив е само за четене.')
         updates=[];touched=set();held=[]
         with self.operation_lock:
+            self.require_unlocked(ids)
             try:
                 for archive in archives:
                     lock=self.scan_locks.setdefault(archive,threading.Lock())
@@ -242,78 +299,98 @@ class Catalog:
         if not ids:raise ValueError('Няма файлове в избраното.')
         return ids
     def tag_paths(self,archive,prefixes,tag):return self.set_tag(self.tag_ids(archive,prefixes),tag)
-    def put(self,archive,path,meta,added=None,fingerprint=None,*,relative=None,_scan_db=None):
-        meta=dict(meta)
-        if self.settings.archive(archive).get('type',archive)=='stacks' and meta.get('kind')=='frame':
-            meta.update(kind='stack',framesKnown=bool(meta.get('frameCountRecorded')))
-            if not meta['framesKnown'] and not any(finite(meta.get('headers',{}).get(k)) is not None for k in ('TOTEXP','TOTALEXP','EXPTOT','TEXPTIME')):meta['totalExposure']=None
-        if relative is None:root=self.root(archive);rel=Path(path).resolve().relative_to(root).as_posix()
-        else:rel=Path(relative).as_posix();meta.setdefault('location',str(Path(path).resolve()))
-        with self.store.db() if _scan_db is None else contextlib.nullcontext(_scan_db) as db:
-            previous=db.execute('SELECT id,added,fingerprint,size,mtime,meta FROM files WHERE archive=? AND relative=?',(archive,rel)).fetchone()
-            # Reference archives keep import choices in the database instead of a companion file.
-            context=meta.get('importContext')
-            if context is None and previous and relative is not None:context=json.loads(previous['meta']).get('importContext')
-            if context:meta['importContext']=dict(context);meta.update(context)
-            if previous and (previous['size'],previous['mtime'])==(meta['size'],meta['mtime']):
-                old_meta=json.loads(previous['meta'])
-                for key in ('sourceFiles','sourceNights','provenanceOverride','sourceStackCount','telescopes','sourceStacks','combination','processing'):
-                    if key in old_meta and key not in meta:meta[key]=old_meta[key]
-            meta.update(meta.get('provenanceOverride',{}))
-            if 'frames' in meta.get('provenanceOverride',{}):meta['framesKnown']=True
-            meta['missingFields']=missing_fields(meta)
-            ident=previous['id'] if previous else uuid.uuid4().hex
-            db.execute('''INSERT INTO files VALUES(?,?,?,?,?,?,?,?,0) ON CONFLICT(archive,relative) DO UPDATE SET
-                 size=excluded.size,mtime=excluded.mtime,meta=excluded.meta,deleted=0,
-                 fingerprint=CASE WHEN files.size!=excluded.size OR files.mtime!=excluded.mtime THEN excluded.fingerprint ELSE COALESCE(excluded.fingerprint,files.fingerprint) END''',
-                (ident,archive,rel,meta['size'],meta['mtime'],previous['added'] if previous else added or time.time(),fingerprint,json.dumps(meta,ensure_ascii=False)))
-            # Each scan item remains individually durable as before, but reuses
-            # one connection instead of opening and configuring one per file.
-            if _scan_db is not None:db.commit()
-        return ident
+    def put(self,archive,path,meta,added=None,fingerprint=None,*,relative=None):
+        return self.put_many(archive,[(path,meta,added,fingerprint,relative)])[0]
+    def write_requests(self,archive,items,adjust=None):
+        """Write requests for Archive.dll from (path, meta, added, fingerprint, relative).
+        A given relative path is trusted (scan listing, reference record); otherwise it is
+        the resolved path under the archive folder. Reference records keep their location."""
+        reference=self.is_reference(archive);root=None;batch=[]
+        for path,meta,added,fingerprint,relative in items:
+            meta=dict(meta)
+            if adjust:adjust(meta)
+            if relative is None:root=root or self.root(archive);relative=Path(path).resolve().relative_to(root)
+            if reference:meta.setdefault('location',str(Path(path).resolve()))
+            batch.append(dict(relative=Path(relative).as_posix(),meta=meta,added=added or time.time(),fingerprint=fingerprint,
+                              reference=reference,id=uuid.uuid4().hex))
+        return batch
+    def put_many(self,archive,items):
+        """Record frames in one transaction in Archive.dll, which keeps the previous id,
+        date added and provenance of an unchanged file."""
+        def adjust(meta):
+            if meta.get('kind')=='frame':
+                meta.update(kind='stack',framesKnown=bool(meta.get('frameCountRecorded')))
+                if not meta['framesKnown'] and not any(finite(meta.get('headers',{}).get(k)) is not None for k in ('TOTEXP','TOTALEXP','EXPTOT','TEXPTIME')):meta['totalExposure']=None
+        stacks=self.settings.archive(archive).get('type',archive)=='stacks'
+        return put_files(self.store.path,archive,self.write_requests(archive,items,adjust if stacks else None))
     def put_asset(self,archive,path,meta,added=None,fingerprint=None,*,relative=None):
         """Record a non-image material (video, table, document...) of an archive."""
-        meta=dict(meta)
-        if relative is None:root=self.root(archive);rel=Path(path).resolve().relative_to(root).as_posix()
-        else:rel=Path(relative).as_posix();meta.setdefault('location',str(Path(path).resolve()))
-        with self.store.db() as db:
-            previous=db.execute('SELECT id,added FROM assets WHERE archive=? AND relative=?',(archive,rel)).fetchone()
-            ident=previous['id'] if previous else uuid.uuid4().hex
-            db.execute('''INSERT INTO assets VALUES(?,?,?,?,?,?,?,?,?,0) ON CONFLICT(archive,relative) DO UPDATE SET
-                category=excluded.category,size=excluded.size,mtime=excluded.mtime,meta=excluded.meta,deleted=0,
-                fingerprint=COALESCE(excluded.fingerprint,CASE WHEN assets.size=excluded.size AND assets.mtime=excluded.mtime THEN assets.fingerprint END)''',
-                (ident,archive,rel,meta.get('category','document'),meta['size'],meta['mtime'],previous['added'] if previous else added or time.time(),fingerprint,json.dumps(meta,ensure_ascii=False)))
-        return ident
+        return self.put_assets(archive,[(path,meta,added,fingerprint,relative)])[0]
+    def put_assets(self,archive,items):
+        """Record materials in one transaction in Archive.dll; a known file keeps its id and date added."""
+        return put_files(self.store.path,archive,self.write_requests(archive,items),'putAssets')
     def asset_hints(self,archive,relative):
         """Object, night and telescope of the nearest image folder above a material."""
         parts=Path(relative).parts[:-1]
         with self.store.db() as db:
             for depth in range(len(parts),0,-1):
                 prefix='/'.join(parts[:depth])+'/'
-                row=db.execute('SELECT c_object,c_night,c_telescope FROM files WHERE archive=? AND deleted=0 AND substr(relative,1,?)=? LIMIT 1',(archive,len(prefix),prefix)).fetchone()
+                # Everything under "a/b/" sorts in ["a/b/", "a/b0"), so the (archive, relative) index is used.
+                row=db.execute('SELECT c_object,c_night,c_telescope FROM files WHERE archive=? AND relative>=? AND relative<? AND deleted=0 LIMIT 1',(archive,prefix,prefix[:-1]+'0')).fetchone()
                 if row:return dict(object=row[0],night=row[1],telescope=row[2])
         return {}
-    def index_assets(self,archive,found,complete):
+    def inspect_assets(self,archive,changed,cancel,born=None):
+        """Read changed materials {path: relative} in parallel and write them in batches.
+        The hints (object, night, telescope) are looked up once per folder."""
+        errors=[];hints={};pending=[];born=born or {}
+        for rel in changed.values():
+            folder=Path(rel).parent.as_posix()
+            if folder not in hints:hints[folder]=self.asset_hints(archive,rel)
+        def read(path):
+            try:return dict(meta=asset_model.inspect(path,hints[Path(changed[path]).parent.as_posix()]))
+            except (OSError,ValueError) as error:return dict(error=str(error))
+        def flush():
+            batch=pending[:];pending.clear()
+            try:
+                if batch:self.put_assets(archive,batch)
+            except (OSError,ValueError):
+                for item in batch:  # find the failing file; the others are still written
+                    try:self.put_assets(archive,[item])
+                    except (OSError,ValueError) as error:errors.append(dict(path=str(item[0]),problem=str(error)))
+        try:
+            for path,result in parallel(read,list(changed),self.settings.value['workers'],cancel):
+                if 'error' in result:errors.append(dict(path=path,problem=result['error']));continue
+                rel=changed[path]
+                try:added=born.get(rel) or getattr(Path(path).stat(),'st_birthtime',time.time())
+                except OSError as error:errors.append(dict(path=path,problem=str(error)));continue
+                pending.append((Path(path),result['meta'],added,None,rel))
+                if len(pending)>=1000:flush()
+        finally:flush()
+        return errors
+    def index_assets(self,archive,found,complete,cancel=None,born=None):
         """Incremental listing of materials; unchanged files are only compared by size and time."""
         with self.store.db() as db:
             known={r['relative']:r for r in db.execute('SELECT relative,size,mtime,deleted FROM assets WHERE archive=?',(archive,))}
-        errors=[]
-        for rel,(path,size,mtime) in found.items():
-            row=known.get(rel)
-            if row and not row['deleted'] and (row['size'],row['mtime'])==(size,mtime):continue
-            try:self.put_asset(archive,path,asset_model.inspect(path,self.asset_hints(archive,rel)),added=getattr(path.stat(),'st_birthtime',time.time()))
-            except (OSError,ValueError) as error:errors.append(dict(path=str(path),problem=str(error)))
+        changed={str(path):rel for rel,(path,size,mtime) in found.items()
+                 if not ((row:=known.get(rel)) and not row['deleted'] and (row['size'],row['mtime'])==(size,mtime))}
+        errors=self.inspect_assets(archive,changed,cancel or threading.Event(),born)
         if complete:
             with self.store.db() as db:db.executemany('UPDATE assets SET deleted=1 WHERE archive=? AND relative=?',[(archive,rel) for rel,row in known.items() if rel not in found and not row['deleted']])
         return errors
-    def scan(self,archive,cancel,progress,verify=False,wait=False):
+    def scan(self,archive,cancel,progress,verify=False,wait=False,check_source=None):
         lock=self.scan_locks.setdefault(archive,threading.Lock())
         if not lock.acquire(blocking=False):
             if not wait:raise ValueError('Този архив вече се обновява.')
             progress(0,1,'Изчакване на текущата проверка на архива')
             while not lock.acquire(timeout=.2):
                 if cancel.is_set():raise InterruptedError('Проверката е отменена.')
-        try:previous=self.index_status(archive)
+        try:
+            with self.store.db() as db:
+                if db.execute('SELECT 1 FROM archive_edit_recovery WHERE source=? OR target=?',(archive,archive)).fetchone():
+                    raise ValueError('Първо възстанови прекъснатата операция от менюто на архива.')
+            if check_source:
+                check_source()
+            previous=self.index_status(archive)
         except BaseException:lock.release();raise
         state=dict(state='running',complete=False,metadataVersion=METADATA_VERSION,totalFiles=0,scannedFiles=0,errors=[],verify=bool(verify));last_notice=0;started=time.monotonic()
         def publish(force=False):
@@ -328,9 +405,9 @@ class Catalog:
             # path is not evidence that the files were deleted.
             try:root=self.root(archive)
             except FileNotFoundError:return self.scan_unavailable(archive,state,publish,previous)
-            found={};materials={};errors=[];walk_errors=[];state['root']=str(root);publish(True)
+            found={};materials={};born={};errors=[];walk_errors=[];state['root']=str(root);publish(True)
             progress(0,1,'Откриване на кадрите в архива')
-            listing(root,found,materials,walk_errors,cancel,self.settings.value['workers'])
+            listing(root,found,materials,walk_errors,cancel,self.settings.value['workers'],born)
             errors.extend(walk_errors)
             fields=' AND '.join("json_type(meta,'$."+key+"') IS NOT NULL" for key in METADATA_FIELDS)
             known_sql="SELECT relative,size,mtime,deleted,COALESCE(json_extract(meta,'$.companionMtime'),0) AS companion,CASE WHEN json_valid(meta) THEN (json_extract(meta,'$.metadataVersion')=? AND "+fields+" AND json_type(meta,'$.indexProblem') IS NULL) ELSE 0 END AS complete FROM files WHERE archive=?"
@@ -371,26 +448,23 @@ class Catalog:
                 # add header blocks): read it again. Its date alone is not compared.
                 if p.suffix.lower() in FITS:return size!=row['size']
                 return (size,mtime)!=(row['size'],row['mtime'])
-            changed=[str(p) for rel,(p,size,mtime) in found.items() if stale(rel,p,size,mtime)]
+            changed={str(p):rel for rel,(p,size,mtime) in found.items() if stale(rel,p,size,mtime)}
             state.update(totalFiles=len(found),scannedFiles=len(found)-len(changed));publish(True)
-            count=0
-            with self.store.db() if changed else contextlib.nullcontext(None) as scan_db:
-                for path,result in parallel(inspect_file,changed,self.settings.value['workers'],cancel):
-                    count+=1
+            count=0;writer=FrameWriter(self,archive,errors)
+            try:
+                for path,result in parallel(inspect_file,list(changed),self.settings.value['workers'],cancel):
+                    count+=1;rel=changed[path]  # from the listing: already relative to the archive folder
                     try:
                         if 'error' in result:raise ValueError(result['error'])
-                        self.put(archive,Path(path),result['meta'],added=getattr(Path(path).stat(),'st_birthtime',time.time()),_scan_db=scan_db)
-                    except (OSError,ValueError) as error:
-                        scan_db.rollback()
-                        errors.append(dict(path=path,problem=str(error)))
-                        relative=Path(path).relative_to(root).as_posix()
-                        scan_db.execute("UPDATE files SET meta=json_set(meta,'$.indexProblem',?) WHERE archive=? AND relative=? AND json_valid(meta)",(str(error),archive,relative));scan_db.commit()
+                        writer.add((Path(path),result['meta'],born.get(rel) or getattr(Path(path).stat(),'st_birthtime',time.time()),None,rel))
+                    except (OSError,ValueError) as error:writer.problem(rel,path,error)
                     state.update(scannedFiles=len(found)-len(changed)+count,errors=errors[:50]);publish()
                     if count%20==0 or count==len(changed):progress(count,len(changed),'Проверка и допълване на метаданните' if verify else 'Обновяване на записаните метаданни')
+            finally:writer.flush()  # files already read are kept when the scan is cancelled
             if cancel.is_set():raise InterruptedError()
             if materials or not walk_errors:
                 progress(0,1,'Обновяване на материалите в базата')
-                errors.extend(self.index_assets(archive,materials,not walk_errors))
+                errors.extend(self.index_assets(archive,materials,not walk_errors,cancel,born))
             with self.store.db() as db:
                 # Only records whose file was proven absent are soft deleted; an inaccessible
                 # subtree, a read error or a mass loss is not evidence of deletion.
@@ -466,22 +540,23 @@ class Catalog:
         state.update(totalFiles=len(rows),scannedFiles=len(rows)-len(changed));publish(True)
         progress(0,1,'Проверка на файловете на местата им')
         count=0;paths={str(p):rel for rel,p in changed}
-        for path,result in parallel(inspect_file,list(paths),self.settings.value['workers'],cancel):
-            count+=1;rel=paths[path]
-            try:
-                if 'error' in result:raise ValueError(result['error'])
-                self.put(archive,Path(path),dict(result['meta'],location=str(Path(path).resolve())),added=getattr(Path(path).stat(),'st_birthtime',time.time()),relative=rel)
-            except (OSError,ValueError) as error:
-                errors.append(dict(path=path,problem=str(error)))
-                with self.store.db() as db:db.execute("UPDATE files SET meta=json_set(meta,'$.indexProblem',?) WHERE archive=? AND relative=? AND json_valid(meta)",(str(error),archive,rel))
-            state.update(scannedFiles=len(rows)-len(changed)+count,errors=errors[:50]);publish()
-            if count%20==0 or count==len(changed):progress(count,len(changed),'Обновяване на записаните метаданни')
+        writer=FrameWriter(self,archive,errors)
+        try:
+            for path,result in parallel(inspect_file,list(paths),self.settings.value['workers'],cancel):
+                count+=1;rel=paths[path]
+                try:
+                    if 'error' in result:raise ValueError(result['error'])
+                    writer.add((Path(path),dict(result['meta'],location=str(Path(path).resolve())),getattr(Path(path).stat(),'st_birthtime',time.time()),None,rel))
+                except (OSError,ValueError) as error:writer.problem(rel,path,error)
+                state.update(scannedFiles=len(rows)-len(changed)+count,errors=errors[:50]);publish()
+                if count%20==0 or count==len(changed):progress(count,len(changed),'Обновяване на записаните метаданни')
+        finally:writer.flush()  # files already read are kept when the check is cancelled
         if cancel.is_set():raise InterruptedError()
+        moved={}
         for row in materials:
             found=located(row)
-            if not found or (found[1].st_size,found[1].st_mtime_ns)==(row['size'],row['mtime']):continue
-            try:self.put_asset(archive,found[0],asset_model.inspect(found[0],self.asset_hints(archive,row['relative'])),relative=row['relative'])
-            except (OSError,ValueError) as error:errors.append(dict(path=str(found[0]),problem=str(error)))
+            if found and (found[1].st_size,found[1].st_mtime_ns)!=(row['size'],row['mtime']):moved[str(found[0])]=row['relative']
+        errors.extend(self.inspect_assets(archive,moved,cancel))
         with self.store.db() as db:
             missing=db.execute("SELECT relative,json_extract(meta,'$.missingFields') FROM files WHERE archive=? AND deleted=0 AND json_array_length(meta,'$.missingFields')>0",(archive,)).fetchall()
         state.update(state='completed',complete=not errors,totalFiles=len(rows),scannedFiles=len(rows),errorCount=len(errors),missingMetadataFiles=len(missing),missingExamples=[dict(path=r[0],fields=json.loads(r[1])) for r in missing[:50]],savedUtc=dt.datetime.now(dt.timezone.utc).isoformat(),errors=errors[:50])
@@ -497,7 +572,7 @@ class Catalog:
         for key in ['archive','telescope','object','night','kind']:
             value=filters.get(key)
             if value not in (None,''):
-                where.append('f.archive=?' if key=='archive' else f"json_extract(f.meta,'$.{key}')=?");args.append(value)
+                where.append('f.archive=?' if key=='archive' else f'f.c_{key}=?');args.append(value)
         if filters.get('since'):where.append('f.added>=?');args.append(float(filters['since']))
         wanted=filters.get('tag') or ''
         if wanted:
@@ -508,19 +583,20 @@ class Catalog:
             else:where.append("f.c_tag_kind='photometry' AND f.c_tag_type=?");args.append(wanted)
         if filters.get('relative'):
             prefix=filters['relative'].replace('\\','/').rstrip('/')
-            where.append('(f.relative=? OR substr(f.relative,1,?)=?)');args.extend([prefix,len(prefix)+1,prefix+'/'])
+            where.append('(f.relative=? OR (f.relative>=? AND f.relative<?))')
+            args.extend([prefix,prefix+'/',prefix+'0'])
         if filters.get('ids') is not None:  # Beta 1.3 UI: the Tools panel passes a project's chosen files
             ids=filters['ids']
             if not isinstance(ids,list) or len(ids)>20000:raise ValueError('Невалиден списък с файлове.')
             where.append('f.id IN (SELECT value FROM json_each(?))');args.append(json.dumps([str(i) for i in ids]))
         fields="f.id,f.archive,f.relative,f.size,f.mtime,f.added,f.fingerprint,json_remove(f.meta,'$.headers','$.sourceFiles') AS meta,f.deleted" if slim else 'f.id,f.archive,f.relative,f.size,f.mtime,f.added,f.fingerprint,f.meta,f.deleted'
-        with self.store.db() as db:
-            rows=db.execute('SELECT '+fields+',d.decision FROM files f LEFT JOIN decisions d ON d.file=f.id WHERE '+' AND '.join(where)+' ORDER BY f.relative',args).fetchall()
+        rows=read_rows(self.store.path,'SELECT '+fields+',d.decision FROM files f LEFT JOIN decisions d ON d.file=f.id WHERE '+' AND '.join(where)+' ORDER BY f.relative',args)
         result=[]
         from Backend.Archive import tags as tag_model
         wanted=filters.get('tag') or ''
         for row in rows:
-            r=dict(row);r['meta']=json.loads(r['meta']);result.append(r)
+            row['meta']=json.loads(row['meta'])
+            result.append(row)
         if self.shared_sources and filters.get('ids') is None:
             for archive in shared:
                 if not filters.get('archive') or filters['archive']==archive:
@@ -542,21 +618,20 @@ class Catalog:
             dateKind='observation' if kind in ('frame','stack','night','day') else 'modified',
             firstObservation=nights[0]+'T00:00:00' if nights else observed[0] if observed else None,lastObservation=nights[-1]+'T00:00:00' if nights else observed[-1] if observed else None,
             minimumExposure=bool(t['exposureUnknown']),minimumFrames=bool(t['framesUnknown']),unknownExposure=t['exposureUnknown'],building=bool(index and index.get('building')),stale=bool(index and index.get('stale')),metadataIncomplete=t['metadataIncomplete'])
-    def duplicate(self,archive,source,fingerprint):
-        """Size -> cached 64 KiB prefix -> full hash; an exact match is mandatory."""
+    def duplicate(self,archive,source,fingerprint,db=None):
+        """Size -> cached 64 KiB prefix -> full hash; an exact match is mandatory.
+        ``db`` is an open connection to reuse for the reads."""
         def valid(row):
             try:
                 path=self.resolve(archive,row['relative']);stat=path.stat()
                 if (stat.st_size,stat.st_mtime_ns)!=(row['size'],row['mtime']):self.put(archive,path,metadata(path),relative=row['relative'] if self.is_reference(archive) else None);return None
                 return path
             except (OSError,ValueError):return None
-        with self.store.db() as db:known=db.execute('SELECT * FROM files WHERE archive=? AND deleted=0 AND fingerprint=?',(archive,fingerprint)).fetchall()
-        for row in known:
-            if valid(row):return True
-        size=source.stat().st_size
-        with self.store.db() as db:
+        with contextlib.nullcontext(db) if db else self.store.db() as db:
+            known=db.execute('SELECT * FROM files WHERE archive=? AND deleted=0 AND fingerprint=?',(archive,fingerprint)).fetchall()
+            if any(valid(row) for row in known):return True
             candidates=db.execute('''SELECT f.id,f.relative,f.size,f.mtime,p.size AS ps,p.mtime AS pm,p.value AS prefix FROM files f LEFT JOIN prefixes p ON p.file=f.id
-                WHERE f.archive=? AND f.deleted=0 AND f.size=? AND f.fingerprint IS NULL''',(archive,size)).fetchall()
+                WHERE f.archive=? AND f.deleted=0 AND f.size=? AND f.fingerprint IS NULL''',(archive,source.stat().st_size)).fetchall()
         if not candidates:return False
         def first(path):
             with path.open('rb') as stream:return hashlib.sha256(stream.read(65536)).hexdigest()
@@ -611,7 +686,7 @@ class Catalog:
     def refuse_reference_source(self,source):
         """A reference archive never points into an archive folder or the program's data folder."""
         if self.source_cleanup.protected(Path(source).resolve()):raise ValueError('Файлът вече е в архив или в папката на програмата.')
-    def import_files(self,paths,cancel,progress,forced_archive=None,context=None,tags=None,mode=None,placements=None):
+    def import_files(self,paths,cancel,progress,forced_archive=None,context=None,tags=None,mode=None,placements=None,checkpoint=None):
         from Backend.Archive import tags as tag_model
         from Backend.Archive.structure import clean_manual
         placements={str(Path(k)):v for k,v in (placements or {}).items()}
@@ -619,91 +694,97 @@ class Catalog:
         originals={};copies={};reached=set();referenced=None
         imported=[];duplicates=[];errors=[];context=context or {};tags={str(Path(k)):v for k,v in (tags or {}).items()};touched=set();shared_touched=set();verified_sources={}
         sources={row['id']:row.get('sharedSource') for row in self.settings.value['archives']}
-        for index,source in enumerate(map(Path,paths),1):
-            if cancel.is_set():raise InterruptedError()
+        batch=ImportBatch(self,self.put_many,imported,errors,touched,originals,copies,1 if checkpoint else 500)
+        # Headers and SHA-256 are read ahead in parallel; copies and records follow in the given order.
+        with self.store.db() as lookup,contextlib.closing(in_order(read_frame,[Path(p) for p in paths],self.settings.value['workers'],cancel)) as ahead:
             try:
-                if source.suffix.lower() not in IMAGES or source.is_symlink():raise ValueError('Неподдържан файл.')
-                m=metadata(source);fingerprint=digest(source)
-                archive=forced_archive or archive_for(self.settings.value['archives'],m['kind'])
-                reached.add(archive)
-                self.check_format(archive,source)
-                if self.shared_sources and (sources.get(archive) or self.shared_sources.get(archive)):
-                    remote_ids,duplicate=self.shared_sources.import_file(archive,source,fingerprint,context,sources.get(archive))
-                    imported.extend(remote_ids)
-                    if remote_ids:shared_touched.add(archive)
-                    verified_sources[str(source)]=fingerprint
-                    if duplicate:duplicates.append(str(source))
-                    continue
-                reference=self.is_reference(archive);root=None if reference else self.copy_root(archive)
-                if reference:self.refuse_reference_source(source)
-                moving=self.import_mode(archive,mode)=='move'
-                if moving:
-                    if referenced is None:referenced=self.source_cleanup.referenced()  # read once for the batch, not per file
-                    self.source_cleanup.refuse(source,referenced)
-                with self.operation_lock:
-                    if self.duplicate(archive,source,fingerprint):duplicates.append(str(source));continue
-                    for key in ('object','telescope','night'):
-                        if context.get(key):m[key]=context[key]
-                    for key in ('sourceNights','sourceFiles','kind','provenanceOverride','sourceStackCount','telescopes','sourceStacks','combination','processing'):
-                        if context.get(key) is not None:m[key]=context[key]
-                    m.update(m.get('provenanceOverride',{}))
-                    file_tag=tag_model.normalize(tags[str(source)],stack=m.get('kind')=='stack' or self.settings.archive(archive).get('type',archive)=='stacks') if tags.get(str(source)) else None
-                    if file_tag:m['tag']=file_tag
-                    # "Къде да отиде?": values chosen by hand for fields the file does not have.
-                    chosen=clean_manual(placements[str(source)]) if str(source) in placements else None
-                    if chosen:m.update(manual=chosen,manualSort=True)
-                    if reference:
-                        # The file stays where it is; only its virtual place in the tree is recorded.
-                        rel=self.free_relative('files',archive,destination(self.settings,archive,m,source.name).as_posix())
-                        stat=source.stat();m.update(size=stat.st_size,mtime=stat.st_mtime_ns,location=str(source.resolve()))
-                        side=companion_path(source)
-                        if side.exists():m['companionMtime']=side.stat().st_mtime_ns
-                        kept={k:m[k] for k in ('object','telescope','night','sourceFiles','sourceNights','kind','provenanceOverride','sourceStackCount','telescopes','sourceStacks','combination','processing') if context.get(k) is not None and k in m}
-                        if file_tag:kept['tag']=file_tag
-                        if chosen:kept.update(manual=chosen,manualSort=True)
-                        if kept:m['importContext']=kept
-                        imported.append(self.put(archive,source,m,fingerprint=fingerprint,relative=rel));touched.add(archive)
-                        continue
-                    target=root/destination(self.settings,archive,m,source.name)
-                    target.parent.mkdir(parents=True,exist_ok=True)
-                    target=free_name(target)
-                    target=within(root,target.relative_to(root).as_posix(),existing=False)
-                    temporary=target.with_name('.astroarchive-'+uuid.uuid4().hex+'.partial')
-                    owned=False
+                for index,(source,ready) in enumerate(ahead,1):
+                    if cancel.is_set():raise InterruptedError()
                     try:
-                        shutil.copy2(source,temporary)
-                        if digest(temporary)!=fingerprint:raise OSError('Неуспешна проверка на копието.')
-                        # Link the verified same-volume copy atomically where supported.
-                        # Existing names are never replaced; other filesystems use an exclusive copy.
-                        try:os.link(temporary,target);owned=True
-                        except FileExistsError:raise
-                        except OSError:
-                            with target.open('xb') as output:
-                                owned=True
-                                with temporary.open('rb') as input_:shutil.copyfileobj(input_,output,4*1024*1024)
-                        m.update(size=target.stat().st_size,mtime=target.stat().st_mtime_ns)
-                        source_side=companion_path(source)
-                        extra=read_json(source_side,{}) if source_side.exists() else {}
-                        if source.suffix.lower() not in FITS:extra.setdefault('created',m.get('created'))
-                        if context:extra.update({k:m[k] for k in ('object','telescope','night','sourceFiles','sourceNights','kind','provenanceOverride','sourceStackCount','telescopes','sourceStacks','combination','processing') if k in m})
-                        if file_tag:extra['tag']=file_tag
-                        if chosen:extra.update(manual=chosen,manualSort=True)
-                        if extra:
-                            side=companion_path(target);atomic_json(side,extra);m['companionMtime']=side.stat().st_mtime_ns
-                        imported.append(self.put(archive,target,m,fingerprint=fingerprint))
-                        touched.add(archive)
-                        if moving:originals[str(source)]=fingerprint;copies[str(source)]=str(target)
-                    except BaseException:
-                        if owned:target.unlink(missing_ok=True);companion_path(target).unlink(missing_ok=True)
-                        # Keep a complete temporary copy for disk-full recovery.
-                        if temporary.exists() and temporary.stat().st_size==source.stat().st_size:
-                            recovery=self.store.folder/'Recovery';recovery.mkdir(exist_ok=True)
-                            saved=recovery/(uuid.uuid4().hex+'-'+source.name);shutil.copy2(temporary,saved)
-                            atomic_json(saved.with_suffix(saved.suffix+'.json'),dict(source=str(source),destination=str(target)))
-                        raise
-                    finally:temporary.unlink(missing_ok=True)
-            except Exception as error:errors.append(dict(path=str(source),problem=str(error)))
-            finally:progress(index,len(paths),'Внасяне с проверка за дубликати')
+                        if 'error' in ready:raise ValueError(ready['error'])
+                        m=ready['meta'];fingerprint=ready['fingerprint']
+                        archive=forced_archive or archive_for(self.settings.value['archives'],m['kind'])
+                        reached.add(archive)
+                        self.check_format(archive,source)
+                        if self.shared_sources and (sources.get(archive) or self.shared_sources.get(archive)):
+                            remote_ids,duplicate=self.shared_sources.import_file(archive,source,fingerprint,context,sources.get(archive))
+                            imported.extend(remote_ids)
+                            if remote_ids:shared_touched.add(archive)
+                            verified_sources[str(source)]=fingerprint
+                            if duplicate:duplicates.append(str(source))
+                            continue
+                        reference=self.is_reference(archive);root=None if reference else self.copy_root(archive)
+                        if reference:self.refuse_reference_source(source)
+                        moving=self.import_mode(archive,mode)=='move'
+                        if moving:
+                            if referenced is None:referenced=self.source_cleanup.referenced()  # read once for the batch, not per file
+                            self.source_cleanup.refuse(source,referenced)
+                        with self.operation_lock:
+                            if batch.seen(archive,fingerprint) or self.duplicate(archive,source,fingerprint,lookup):duplicates.append(str(source));continue
+                            for key in ('object','telescope','night'):
+                                if context.get(key):m[key]=context[key]
+                            for key in ('sourceNights','sourceFiles','kind','provenanceOverride','sourceStackCount','telescopes','sourceStacks','combination','processing'):
+                                if context.get(key) is not None:m[key]=context[key]
+                            m.update(m.get('provenanceOverride',{}))
+                            file_tag=tag_model.normalize(tags[str(source)],stack=m.get('kind')=='stack' or self.settings.archive(archive).get('type',archive)=='stacks') if tags.get(str(source)) else None
+                            if file_tag:m['tag']=file_tag
+                            # "Къде да отиде?": values chosen by hand for fields the file does not have.
+                            chosen=clean_manual(placements[str(source)]) if str(source) in placements else None
+                            if chosen:m.update(manual=chosen,manualSort=True)
+                            if reference:
+                                # The file stays where it is; only its virtual place in the tree is recorded.
+                                rel=self.free_relative('files',archive,destination(self.settings,archive,m,source.name).as_posix(),batch.taken(archive))
+                                stat=source.stat();m.update(size=stat.st_size,mtime=stat.st_mtime_ns,location=str(source.resolve()))
+                                side=companion_path(source)
+                                if side.exists():m['companionMtime']=side.stat().st_mtime_ns
+                                kept={k:m[k] for k in ('object','telescope','night','sourceFiles','sourceNights','kind','provenanceOverride','sourceStackCount','telescopes','sourceStacks','combination','processing') if context.get(k) is not None and k in m}
+                                if file_tag:kept['tag']=file_tag
+                                if chosen:kept.update(manual=chosen,manualSort=True)
+                                if kept:m['importContext']=kept
+                                batch.add(archive,(source,m,None,fingerprint,rel),source)
+                                continue
+                            target=root/destination(self.settings,archive,m,source.name)
+                            target.parent.mkdir(parents=True,exist_ok=True)
+                            target=free_name(target)
+                            target=within(root,target.relative_to(root).as_posix(),existing=False)
+                            temporary=target.with_name('.astroarchive-'+uuid.uuid4().hex+'.partial')
+                            owned=False
+                            try:
+                                if checkpoint:
+                                    target=checkpoint(source,target,fingerprint)
+                                else:
+                                    shutil.copy2(source,temporary)
+                                    if digest(temporary)!=fingerprint:raise OSError('Неуспешна проверка на копието.')
+                                    # Link the verified same-volume copy atomically where supported.
+                                    # Existing names are never replaced; other filesystems use an exclusive copy.
+                                    try:os.link(temporary,target);owned=True
+                                    except FileExistsError:raise
+                                    except OSError:
+                                        with target.open('xb') as output:
+                                            owned=True
+                                            with temporary.open('rb') as input_:shutil.copyfileobj(input_,output,4*1024*1024)
+                                m.update(size=target.stat().st_size,mtime=target.stat().st_mtime_ns)
+                                source_side=companion_path(source)
+                                extra=read_json(source_side,{}) if source_side.exists() else {}
+                                if source.suffix.lower() not in FITS:extra.setdefault('created',m.get('created'))
+                                if context:extra.update({k:m[k] for k in ('object','telescope','night','sourceFiles','sourceNights','kind','provenanceOverride','sourceStackCount','telescopes','sourceStacks','combination','processing') if k in m})
+                                if file_tag:extra['tag']=file_tag
+                                if chosen:extra.update(manual=chosen,manualSort=True)
+                                if extra:
+                                    side=companion_path(target);atomic_json(side,extra);m['companionMtime']=side.stat().st_mtime_ns
+                                batch.add(archive,(target,m,None,fingerprint,None),source,target,owned,moving)
+                            except BaseException:
+                                if owned:target.unlink(missing_ok=True);companion_path(target).unlink(missing_ok=True)
+                                # Keep a complete temporary copy for disk-full recovery.
+                                if temporary.exists() and temporary.stat().st_size==source.stat().st_size:
+                                    recovery=self.store.folder/'Recovery';recovery.mkdir(exist_ok=True)
+                                    saved=recovery/(uuid.uuid4().hex+'-'+source.name);shutil.copy2(temporary,saved)
+                                    atomic_json(saved.with_suffix(saved.suffix+'.json'),dict(source=str(source),destination=str(target)))
+                                raise
+                            finally:temporary.unlink(missing_ok=True)
+                    except Exception as error:errors.append(dict(path=str(source),problem=str(error)))
+                    finally:progress(index,len(paths),'Внасяне с проверка за дубликати')
+            finally:batch.flush()  # copies already made keep their records when the import is cancelled
         for archive in shared_touched:
             try:self.shared_sources.refresh(archive)
             except (OSError,ValueError):pass # The host already acknowledged the import.
@@ -731,7 +812,7 @@ class Catalog:
                     folders=[p for f in folders for p in f.iterdir() if p.is_dir() and not p.name.startswith('.') and not p.is_symlink()][:5000]
                 names.update(p.name for p in folders)
         return sorted(names,key=str.casefold)[:500]
-    def import_assets(self,items,cancel,progress,forced_archive=None,mode=None):
+    def import_assets(self,items,cancel,progress,forced_archive=None,mode=None,checkpoint=None):
         """Copy materials next to their observation: <image folder>/Материали/<file>.
 
         ``items`` holds (path, hints) pairs; hints give object/night/telescope from the
@@ -739,45 +820,58 @@ class Catalog:
         """
         if mode not in (None,'copy','move'):raise ValueError('Непознат начин на внасяне: избери копиране или преместване.')
         imported=[];duplicates=[];errors=[];originals={};copies={};reached=set();referenced=None
-        for index,(source,hints) in enumerate(items,1):
-            if cancel.is_set():raise InterruptedError()
-            source=Path(source)
+        batch=ImportBatch(self,self.put_assets,imported,errors,set(),originals,copies,1 if checkpoint else 500)
+        def read(entry):
+            source=Path(entry[0])
             try:
                 if not asset_model.is_asset(source) or source.is_symlink():raise ValueError('Неподдържан файл.')
-                archive=forced_archive or archive_for(self.settings.value['archives'],'frame');reached.add(archive);self.check_format(archive,source);reference=self.is_reference(archive);root=None if reference else self.copy_root(archive)
-                if reference:self.refuse_reference_source(source)
-                meta=asset_model.inspect(source,hints);fingerprint=digest(source)
-                moving=self.import_mode(archive,mode)=='move'
-                if moving:
-                    if referenced is None:referenced=self.source_cleanup.referenced()  # read once for the batch, not per file
-                    self.source_cleanup.refuse(source,referenced)
-                with self.operation_lock:
-                    with self.store.db() as db:
-                        if db.execute('SELECT 1 FROM assets WHERE archive=? AND deleted=0 AND fingerprint=?',(archive,fingerprint)).fetchone():duplicates.append(str(source));continue
-                    image_meta=dict(meta,kind='frame',headers={})
-                    if reference:
-                        rel=self.free_relative('assets',archive,(destination(self.settings,archive,image_meta,source.name).parent/'Материали'/component(source.name)).as_posix())
-                        stat=source.stat();meta.update(size=stat.st_size,mtime=stat.st_mtime_ns,sourceName=source.name,location=str(source.resolve()))
-                        imported.append(self.put_asset(archive,source,meta,fingerprint=fingerprint,relative=rel));continue
-                    folder=root/destination(self.settings,archive,image_meta,source.name).parent/'Материали'
-                    target=folder/component(source.name)
-                    target=free_name(target)
-                    folder.mkdir(parents=True,exist_ok=True)
-                    target=within(root,target.relative_to(root).as_posix(),existing=False)
-                    temporary=target.with_name('.astroarchive-'+uuid.uuid4().hex+'.partial')
+                return dict(meta=asset_model.inspect(source,entry[1]),fingerprint=digest(source))
+            except Exception as error:return dict(error=str(error))
+        # Headers and SHA-256 are read ahead in parallel; copies and records follow in the given order.
+        with self.store.db() as lookup,contextlib.closing(in_order(read,list(items),self.settings.value['workers'],cancel,lambda entry:str(entry[0]))) as ahead:
+            try:
+                for index,((source,hints),ready) in enumerate(ahead,1):
+                    if cancel.is_set():raise InterruptedError()
+                    source=Path(source)
                     try:
-                        shutil.copy2(source,temporary)
-                        if digest(temporary)!=fingerprint:raise OSError('Неуспешна проверка на копието.')
-                        try:os.link(temporary,target)
-                        except FileExistsError:raise
-                        except OSError:
-                            with target.open('xb') as output,temporary.open('rb') as input_:shutil.copyfileobj(input_,output,4*1024*1024)
-                    finally:temporary.unlink(missing_ok=True)
-                    stat=target.stat();meta.update(size=stat.st_size,mtime=stat.st_mtime_ns,sourceName=source.name)
-                    imported.append(self.put_asset(archive,target,meta,fingerprint=fingerprint))
-                    if moving:originals[str(source)]=fingerprint;copies[str(source)]=str(target)
-            except Exception as error:errors.append(dict(path=str(source),problem=str(error)))
-            finally:progress(index,len(items),'Внасяне на материалите')
+                        if 'error' in ready:raise ValueError(ready['error'])
+                        archive=forced_archive or archive_for(self.settings.value['archives'],'frame');reached.add(archive);self.check_format(archive,source);reference=self.is_reference(archive);root=None if reference else self.copy_root(archive)
+                        if reference:self.refuse_reference_source(source)
+                        meta=ready['meta'];fingerprint=ready['fingerprint']
+                        moving=self.import_mode(archive,mode)=='move'
+                        if moving:
+                            if referenced is None:referenced=self.source_cleanup.referenced()  # read once for the batch, not per file
+                            self.source_cleanup.refuse(source,referenced)
+                        with self.operation_lock:
+                            if batch.seen(archive,fingerprint) or lookup.execute('SELECT 1 FROM assets WHERE archive=? AND deleted=0 AND fingerprint=?',(archive,fingerprint)).fetchone():duplicates.append(str(source));continue
+                            image_meta=dict(meta,kind='frame',headers={})
+                            if reference:
+                                rel=self.free_relative('assets',archive,(destination(self.settings,archive,image_meta,source.name).parent/'Материали'/component(source.name)).as_posix(),batch.taken(archive))
+                                stat=source.stat();meta.update(size=stat.st_size,mtime=stat.st_mtime_ns,sourceName=source.name,location=str(source.resolve()))
+                                batch.add(archive,(source,meta,None,fingerprint,rel),source);continue
+                            folder=root/destination(self.settings,archive,image_meta,source.name).parent/'Материали'
+                            target=folder/component(source.name)
+                            target=free_name(target)
+                            folder.mkdir(parents=True,exist_ok=True)
+                            target=within(root,target.relative_to(root).as_posix(),existing=False)
+                            temporary=target.with_name('.astroarchive-'+uuid.uuid4().hex+'.partial')
+                            owned=False
+                            if checkpoint:
+                                target=checkpoint(source,target,fingerprint)
+                            else:
+                                try:
+                                    shutil.copy2(source,temporary)
+                                    if digest(temporary)!=fingerprint:raise OSError('Неуспешна проверка на копието.')
+                                    try:os.link(temporary,target);owned=True
+                                    except FileExistsError:raise
+                                    except OSError:
+                                        with target.open('xb') as output,temporary.open('rb') as input_:owned=True;shutil.copyfileobj(input_,output,4*1024*1024)
+                                finally:temporary.unlink(missing_ok=True)
+                            stat=target.stat();meta.update(size=stat.st_size,mtime=stat.st_mtime_ns,sourceName=source.name)
+                            batch.add(archive,(target,meta,None,fingerprint,None),source,target,owned,moving)
+                    except Exception as error:errors.append(dict(path=str(source),problem=str(error)))
+                    finally:progress(index,len(items),'Внасяне на материалите')
+            finally:batch.flush()  # copies already made keep their records when the import is cancelled
         moved=self.move_originals(originals,errors,copies)
         self.remember_mode(reached,mode)
         if imported:self.events.emit('archive.changed')
@@ -812,8 +906,36 @@ class Catalog:
             for ident in ids:
                 self.record(ident);db.execute('INSERT OR REPLACE INTO decisions VALUES(?,?,?)',(ident,decision,time.time()))
         return dict(updated=len(ids))
+    def locked_files(self,ids):
+        with self.store.db() as db:
+            return {r[0] for r in db.execute('SELECT ref FROM file_locks WHERE ref IN (SELECT value FROM json_each(?))',
+                                             (json.dumps(list(ids)),))}
+
+    def require_unlocked(self,ids):
+        if self.locked_files(ids):
+            raise ValueError('Има заключени кадри. Първо ги отключи.')
+
+    def set_file_lock(self,ids,locked,confirmed=False):
+        from Core.native import group_request
+        ids = list(dict.fromkeys(ids))
+        if not ids or type(locked) is not bool:
+            raise ValueError('Избери архивни кадри.')
+        group_request(self.settings.core,trash=dict(action='lock' if locked else 'unlock',confirmed=confirmed))
+        with self.operation_lock,self.store.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            count = db.execute('SELECT count(*) FROM files WHERE deleted=0 AND id IN (SELECT value FROM json_each(?))',
+                               (json.dumps(ids),)).fetchone()[0]
+            if count!=len(ids):
+                raise ValueError('Избери само налични локални кадри.')
+            sql = 'INSERT OR IGNORE INTO file_locks VALUES(?)' if locked else 'DELETE FROM file_locks WHERE ref=?'
+            changed = db.executemany(sql,[(i,) for i in ids]).rowcount
+        self.events.emit('archive.changed')
+        return changed
+
     def trash(self,ids,confirmed=False,cancel=None,progress=None):
-        if not confirmed:raise ValueError('Необходимо е потвърждение за кошчето.')
+        from Core.native import group_request
+        ids = list(dict.fromkeys(ids))
+        group_request(self.settings.core,trash=dict(action='trash',confirmed=confirmed,locked=bool(self.locked_files(ids))))
         if any(ident.startswith('shared-') for ident in ids):
             raise ValueError('Споделените оригинали се преместват в кошчето от хоста.')
         result=[];folder=self.store.folder/'Trash';folder.mkdir(exist_ok=True)
@@ -822,34 +944,51 @@ class Catalog:
                 if result:self.events.emit('archive.changed')
                 raise InterruptedError('Преместването в кошчето е спряно.')
             with self.operation_lock:
+                self.require_unlocked([ident])
                 row=self.record(ident);source=self.path(ident);original_hash=digest(source);entry=uuid.uuid4().hex
                 target=folder/(entry+'.zip');temporary=target.with_suffix('.partial')
                 manifest=dict(id=entry,file=row,hash=original_hash,originalName=source.name,created=time.time(),zip=target.name)
                 side=companion_path(source)
+                manifest['sideHash']=digest(side) if side.exists() else None
                 with zipfile.ZipFile(temporary,'x',zipfile.ZIP_DEFLATED,compresslevel=3,allowZip64=True) as archive:
                     archive.write(source,'image'+source.suffix)
                     if side.exists():archive.write(side,'metadata.json')
                 with zipfile.ZipFile(temporary) as archive:
                     if archive.testzip() is not None:raise OSError('Повредено копие в кошчето.')
+                    if manifest['sideHash']:
+                        with archive.open('metadata.json') as metadata:
+                            if hashlib.file_digest(metadata,'sha256').hexdigest()!=manifest['sideHash']:
+                                raise OSError('Метаданните са променени. Оригиналът е запазен.')
                     with archive.open(archive.namelist()[0]) as stream:
                         if hashlib.file_digest(stream, 'sha256').hexdigest() != original_hash:
                             raise OSError('Кошчето не съвпада с оригинала.')
+                with temporary.open('r+b') as stream:os.fsync(stream.fileno())
                 os.replace(temporary,target)
                 with self.store.db() as db:db.execute('INSERT INTO trash VALUES(?,?,?)',(entry,json.dumps(manifest,ensure_ascii=False),'staged'))
-                if digest(source)!=original_hash:raise OSError('Кадърът е променен; запазен е оригиналът.')
+                if digest(source)!=original_hash or (digest(side) if side.exists() else None)!=manifest['sideHash']:
+                    raise OSError('Кадърът или метаданните са променени. Оригиналът е запазен.')
                 source.unlink()
-                side.unlink(missing_ok=True)
+                if manifest['sideHash']:side.unlink(missing_ok=True)
                 with self.store.db() as db:
                     db.execute('UPDATE files SET deleted=1 WHERE id=?',(ident,));db.execute("UPDATE trash SET state='trashed' WHERE id=?",(entry,))
                 result.append(entry)
                 self.browse.cache.pop(row['archive'],None)
             if progress is not None:progress(index,len(ids),'Преместване на изображения в кошчето')
         self.events.emit('archive.changed');return dict(trashed=result)
-    def trash_list(self):
-        with self.store.db() as db:return [dict(**json.loads(r['manifest']),state=r['state']) for r in db.execute('SELECT * FROM trash')]
+    def trash_list(self,entry=None):
+        with self.store.db() as db:
+            rows = db.execute('SELECT * FROM trash') if entry is None else db.execute('SELECT * FROM trash WHERE id=?',(entry,))
+            return [dict(**json.loads(r['manifest']),state=r['state']) for r in rows]
+
+    def trash_summary(self):
+        with self.store.db() as db:
+            return [dict(row) for row in db.execute("""SELECT id,state,json_extract(manifest,'$.kind') AS kind,
+                json_extract(manifest,'$.originalName') AS name,json_extract(manifest,'$.created') AS created,
+                json_extract(manifest,'$.file.relative') AS path FROM trash""")]
     def restore(self,entry):
         with self.operation_lock:
-            manifest=next((m for m in self.trash_list() if m['id']==entry),None)
+            if not entry:raise ValueError('Избери запис в кошчето.')
+            manifest=next(iter(self.trash_list(entry)),None)
             if not manifest:raise ValueError('Непознат запис в кошчето.')
             if manifest.get('kind')=='source':return self.source_cleanup.restore(manifest)
             row=manifest['file'];reference=self.is_reference(row['archive'])
@@ -860,21 +999,34 @@ class Catalog:
             else:root=self.root(row['archive']);target=within(root,row['relative'],existing=False)
             target.parent.mkdir(parents=True,exist_ok=True)
             archive_path=within(self.store.folder/'Trash',manifest['zip'])
-            if target.exists():raise FileExistsError('На старото място вече има файл; няма да го заменя.')
-            owned=False
-            try:
-                with target.open('xb') as output:
-                    owned=True
-                    with zipfile.ZipFile(archive_path) as archive,archive.open(archive.namelist()[0]) as source:shutil.copyfileobj(source,output,4*1024*1024)
-                if digest(target)!=manifest['hash']:raise OSError('Възстановеният файл не съвпада.')
-                with zipfile.ZipFile(archive_path) as archive:
-                    if 'metadata.json' in archive.namelist():
-                        side=companion_path(target)
-                        if side.exists():raise FileExistsError('Вече има метаданни на старото място.')
-                        atomic_json(side,json.loads(archive.read('metadata.json')))
-            except BaseException:
-                if owned:target.unlink(missing_ok=True)
-                raise
+            state = manifest.pop('state')
+            side = companion_path(target)
+            if state=='trashed' and (target.exists() or side.exists()):
+                raise FileExistsError('На старото място вече има файл или метаданни. Няма да ги заменя.')
+            if manifest.get('restorePath',str(target))!=str(target):
+                raise ValueError('Архивът е преместен след започване на възстановяването.')
+            with zipfile.ZipFile(archive_path) as archive:
+                image = archive.namelist()[0]
+                has_side = 'metadata.json' in archive.namelist()
+                side_hash = manifest.get('sideHash')
+                if has_side:
+                    with archive.open('metadata.json') as stream:
+                        actual = hashlib.file_digest(stream,'sha256').hexdigest()
+                    if side_hash and actual!=side_hash:
+                        raise OSError('Метаданните в кошчето са повредени.')
+                    side_hash = actual
+                elif side_hash:
+                    raise OSError('Липсват метаданни в кошчето.')
+                for path,sha in ((target,manifest['hash']),(side,side_hash)):
+                    if path.is_symlink() or path.is_junction() or (path.exists() and (not sha or digest(path)!=sha)):
+                        raise FileExistsError('На старото място има различен файл или метаданни.')
+                manifest['restorePath'] = str(target)
+                with self.store.db() as db:
+                    db.execute("UPDATE trash SET state='restoring',manifest=? WHERE id=?",
+                               (json.dumps(manifest,ensure_ascii=False),entry))
+                for path,member,sha in ((target,image,manifest['hash']),(side,'metadata.json',side_hash)):
+                    if sha and not path.exists():
+                        self._restore_member(archive,member,path,sha)
             meta=dict(row['meta'],size=target.stat().st_size,mtime=target.stat().st_mtime_ns)
             side=companion_path(target);meta['companionMtime']=side.stat().st_mtime_ns if side.exists() else 0
             relative=None
@@ -885,17 +1037,35 @@ class Catalog:
             self.put(row['archive'],target,meta,fingerprint=manifest['hash'],relative=relative)
             with self.store.db() as db:db.execute('DELETE FROM trash WHERE id=?',(entry,))
             archive_path.unlink();self.browse.cache.pop(row['archive'],None);self.events.emit('archive.changed');return dict(restored=True)
-    def empty_trash(self,confirmed=False):
-        if not confirmed:raise ValueError('Необходимо е отделно потвърждение за окончателно изтриване.')
+    def empty_trash(self,confirmed=False,entry=None):
+        from Core.native import group_request
+        if confirmed is not True:raise ValueError('Необходимо е отделно потвърждение за окончателно изтриване.')
         count=0
         with self.operation_lock:
-            for m in self.trash_list():
-                if m['state']!='trashed':continue
+            for m in self.trash_list(entry):
+                if m['state']!='trashed' and entry is None:continue
+                group_request(self.settings.core,trash=dict(action='purge',state=m['state'],confirmed=confirmed))
                 if m.get('kind')=='source':self.source_cleanup.empty(m)
                 else:within(self.store.folder/'Trash',m['zip']).unlink(missing_ok=True)
                 with self.store.db() as db:db.execute('DELETE FROM trash WHERE id=?',(m['id'],))
                 count+=1
         return dict(deleted=count)
+
+    @staticmethod
+    def _restore_member(archive,member,path,sha):
+        # Publish only a complete file and let an existing destination win.
+        with tempfile.TemporaryDirectory(prefix='.astroarchive-restore-',dir=path.parent) as temp:
+            partial = Path(temp)/'copy'
+            with archive.open(member) as source,partial.open('xb') as output:
+                shutil.copyfileobj(source,output,4*1024*1024)
+                output.flush()
+                os.fsync(output.fileno())
+            if digest(partial)!=sha:
+                raise OSError('Копието в кошчето не съвпада.')
+            if os.name=='nt':
+                partial.rename(path)
+            else:
+                os.link(partial,path)
     def rename(self,archive,relative,new_name):
         if component(new_name)!=new_name or not new_name:raise ValueError('Невалидно име.')
         root=self.root(archive);source=within(root,relative)
@@ -907,6 +1077,7 @@ class Catalog:
         if source_side and source_side.exists() and target_side.exists():raise FileExistsError('Вече има метаданни с това име.')
         old=source.relative_to(root).as_posix();new=target.relative_to(root).as_posix();rows=self.query(dict(archive=archive,relative=old))
         with self.operation_lock:
+            self.require_unlocked(row['id'] for row in rows)
             source.rename(target)
             try:
                 if source_side and source_side.exists():source_side.rename(target_side)
@@ -927,7 +1098,7 @@ class Catalog:
         layout=schema(self.settings,archive);depth=len(Path(rel).parts);level=layout['levels'][depth-1] if folder and 0<depth<=len(layout['levels']) else {}
         meta=row['meta'] if row else {};group=cache['groups'].get(rel,blank());kind='day' if level.get('field')=='night' else 'folder'
         if row:kind=meta.get('kind','frame')
-        details=self.browse.details(archive,rel,kind);s=path.stat() if path else None
+        details=self.browse.details(archive,rel,kind);s=(path.stat() if path.exists() else path.lstat()) if path else None
         info=dict(group['info']) if folder else {k:(', '.join(map(str,v)) if isinstance(v,list) else str(v)) for k,v in meta.items() if k not in ('headers','sourceFiles','provenanceOverride','missingFields') and v is not None}
         info['realTelescope']=info.get('telescope','');info['sourceStackCount']=meta.get('sourceStackCount',0) if row else ''
         aliases=self.settings.value.get('preferences',{}).get('customization',{}).get('archive',{}).get('telescopeLabels',{})
@@ -963,20 +1134,43 @@ class Catalog:
             if rest:found[head]=False
             elif table=='files' and Path(head).suffix.lower() in IMAGES:found.setdefault(head,True)
         return [(is_file,name) for name,is_file in found.items()]
+    def ids_under(self,archive,relative):
+        """Ids of every file in a folder of the archive and its subfolders (a night, an object…)."""
+        prefix=relative.replace(chr(92),'/').strip('/')
+        with self.store.db() as db:
+            if not prefix:return [r[0] for r in db.execute('SELECT id FROM files WHERE archive=? AND deleted=0 ORDER BY relative',(archive,))]
+            low=prefix+'/';high=prefix+'0'  # '0' follows '/', so this is every path that starts with "prefix/"
+            return [r[0] for r in db.execute('SELECT id FROM files WHERE archive=? AND deleted=0 AND relative>=? AND relative<? ORDER BY relative',(archive,low,high))]
+    def objects_of(self,ids):
+        """The objects the files show, in one query."""
+        found=set()
+        with self.store.db() as db:
+            for start in range(0,len(ids),500):
+                chunk=ids[start:start+500]
+                found.update(r[0] or '' for r in db.execute(f"SELECT json_extract(meta,'$.object') FROM files WHERE id IN ({','.join('?'*len(chunk))})",chunk))
+        return sorted(found)
     def listing(self,archive,relative='',offset=0,search=''):
         relative=relative.replace('\\','/').strip('/')
         if self.is_reference(archive):return self.virtual_listing(archive,relative,offset,search)
         folder=self.resolve(archive,relative);root=self.root(archive)
         # scandir does not stat every image. Only the visible page is enriched.
         names=[]
+        # An archive of saved analyses also lists its .json/.csv files and the links to the frames.
+        analyses=self.settings.archive(archive).get('template')=='analyses'
         with os.scandir(folder) as entries:
             for p in entries:
-                if p.name.startswith('.') or p.is_symlink():continue
+                if p.name.startswith('.') or p.is_symlink() and not analyses:continue
                 directory=p.is_dir(follow_symlinks=False)
                 if directory and getattr(Path(p.path),'is_junction',lambda:False)():continue
-                if directory or Path(p.name).suffix.lower() in IMAGES and not p.name.endswith('.coverage.fits'):names.append((not directory,p.name))
+                if directory or analyses or Path(p.name).suffix.lower() in IMAGES and not p.name.endswith('.coverage.fits'):names.append((not directory,p.name))
         names.sort(key=lambda e:(e[0],e[1].casefold()));filtered=[e for e in names if search.casefold() in e[1].casefold()];offset=max(0,int(offset))
         entries=[self.entry(archive,(relative+'/' if relative else '')+name,folder/name) for _,name in filtered[offset:offset+100]]
+        if analyses:
+            for e in entries:
+                path=folder/e['name']
+                if e['kind']!='folder' and (path.is_symlink() or path.suffix.lower()=='.lnk'):e['kind']='link'
+                elif path.suffix.lower()=='.json':e['kind']='analysis'
+                elif e['kind']=='image' and path.suffix.lower() not in IMAGES:e['kind']='file'
         layout=schema(self.settings,archive);anchor='/'.join(relative.split('/')[:max(0,len(layout['levels'])-1)]) if relative else ''
         menu=self.listing_menu(archive,anchor)
         return dict(archiveId=archive,relativePath=relative,fullPath=str(folder),total=len(filtered),offset=offset,pageSize=100,directFiles=sum(d for d,_ in names),directFolders=sum(not d for d,_ in names),entries=entries,problem=None,

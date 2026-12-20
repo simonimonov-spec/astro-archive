@@ -1,14 +1,30 @@
 """Previewed, journaled metadata edits and routing. Originals survive failed batches."""
 from Backend.Foundation.branding import companion as companion_path
-import base64,contextlib,copy, datetime as dt, itertools, json, os, re, shutil, threading, time, uuid
+import base64,contextlib,copy, datetime as dt, itertools, json, os, re, shutil, tempfile, threading, time, uuid
 from pathlib import Path
 from Backend.Foundation.runtime import atomic_json,within,digest,read_json
-from Backend.Fits.images import FITS,IMAGES,metadata,finite,component,image_hdu
+from Backend.Fits.images import FITS,IMAGES,metadata,finite,component,edit_header
 from Backend.Archive.structure import destination,validate,preset,schema,FIELDS,render
 
 HEADER_KEYS=dict(object='OBJECT',telescope='TELESCOP',night='PSNIGHT',observed='DATE-OBS',filter='FILTER',sensor='DETECTOR',frames='NCOMBINE',exposure='EXPTIME',totalExposure='TOTEXP',sourceStackCount='PSSTKCNT',telescopes='PSTSCOPS',created='DATE')
 ROUTING_FIELDS=('telescope','object','night','filter','sensor')
 PORTABLE_FIELDS=('sourceFiles','sourceNights','provenanceOverride','sourceStacks','combination','processing','kind','tag')
+@contextlib.contextmanager
+def edit_batch_lock(batch):
+    with (batch/'active.lock').open('a+b') as handle:
+        handle.seek(0)
+        try:
+            if os.name=='nt':
+                import msvcrt
+                msvcrt.locking(handle.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                from fcntl import flock, LOCK_EX, LOCK_NB
+                flock(handle,LOCK_EX|LOCK_NB)
+        except OSError as error:
+            raise ValueError('Операцията още се изпълнява в друго копие на програмата.') from error
+        yield
+
+
 @contextlib.contextmanager
 def acquire(lock,cancel,progress):
     if not lock.acquire(blocking=False):
@@ -343,6 +359,7 @@ class ArchiveEditor:
         """Only the database changes: every file keeps its real place on disk."""
         if schema(self.catalog.settings,archive)!=plan['structures'][archive]:raise ValueError('Архивът или структурата са променени; направи нов преглед.')
         with acquire(self.catalog.operation_lock,cancel,progress),acquire(self.catalog.scan_locks.setdefault(archive,threading.Lock()),cancel,progress),self.catalog.store.db() as db:
+            self.catalog.require_unlocked(item['row']['id'] for item in plan['files'])
             moved=reference_assets(db,archive,{item['row']['id']:item['target'] for item in plan['files']})
             for item in plan['files']:db.execute('UPDATE files SET relative=? WHERE id=?',('.astroarchive-staged/'+item['row']['id'],item['row']['id']))
             for ident in moved:db.execute('UPDATE assets SET relative=? WHERE id=?',('.astroarchive-staged/'+ident,ident))
@@ -360,6 +377,8 @@ class ArchiveEditor:
         root,target_root=self.catalog.root(archive),self.catalog.root(target_archive)
         batch=within(root,'.astroarchive-edits/'+token,existing=False)
         with acquire(self.catalog.operation_lock,cancel,progress),contextlib.ExitStack() as locks:
+            if not plan.get('copy'):
+                self.catalog.require_unlocked(item['row']['id'] for item in plan['files'])
             for ident in sorted({archive,target_archive}):
                 locks.enter_context(acquire(self.catalog.scan_locks.setdefault(ident,threading.Lock()),cancel,progress))
                 if str(self.catalog.root(ident))!=plan['roots'][ident] or schema(self.catalog.settings,ident)!=plan['structures'][ident]:
@@ -387,44 +406,51 @@ class ArchiveEditor:
             needed=sum(i['row']['size'] for i in plan['files'])*1.05
             if shutil.disk_usage(root).free<needed or root.stat().st_dev!=target_root.stat().st_dev and shutil.disk_usage(target_root).free<needed:
                 raise OSError('Недостатъчно място за безопасни временни копия.')
-            batch.mkdir(parents=True);atomic_json(batch/'journal.json',dict(state='staging',plan=plan));applied=[];removed=[]
+            batch.mkdir(parents=True)
+            locks.enter_context(edit_batch_lock(batch))
+            journal = batch/'journal.json'
+            stages = [item['row']['id']+Path(item['row']['relative']).suffix for item in plan['files']]
+            checkpoint = dict(state='staging',copy=bool(plan.get('copy')),files=[],stages=stages)
+            atomic_json(journal,checkpoint)
+            with self.catalog.store.db() as db:
+                # Check the other processes' committed checkpoints under the same write lock.
+                db.execute('BEGIN IMMEDIATE')
+                if db.execute("""SELECT 1 FROM archive_edit_recovery WHERE
+                    source IN (?,?) OR target IN (?,?)""",(archive,target_archive,archive,target_archive)).fetchone():
+                    raise ValueError('Първо възстанови прекъснатата архивна операция.')
+                db.execute('INSERT INTO archive_edit_recovery VALUES(?,?,?,?)',
+                           (token,archive,target_archive,json.dumps(plan['roots'])))
+            removed=[]
             try:
-                for index,item in enumerate(plan['files'],1):
+                for index,(item,filename) in enumerate(zip(plan['files'],stages),1):
                     if cancel.is_set():raise InterruptedError()
-                    row=item['row'];source=within(root,row['relative']);stage=batch/(row['id']+Path(row['relative']).suffix)
+                    row=item['row'];source=within(root,row['relative']);stage=batch/filename
                     item['stage']=str(stage)
                     shutil.copy2(source,stage)
                     values={k:item['meta'][k] for k in HEADER_KEYS if k in item['meta']}
                     updates=item.get('updates',plan['updates'])
                     changed=set(updates)|({'totalExposure'} if {'frames','exposure'}&set(updates) else set())|({'night'} if 'observed' in updates else set())
                     if changed and source.suffix.lower() in FITS:
-                        from astropy.io import fits
-                        with fits.open(stage,mode='update',memmap=False,do_not_scale_image_data=True) as hdus:
-                            header=image_hdu(hdus).header
-                            unicode_values={}
-                            def fits_value(key,value):
-                                value=';'.join(value) if isinstance(value,list) else value
-                                if isinstance(value,str) and not value.isascii():
-                                    unicode_values[HEADER_KEYS[key]]=value;return value.encode('ascii','backslashreplace').decode('ascii')
-                                return value
-                            for key in changed:
-                                value=values.get(key)
-                                if value is not None:header[HEADER_KEYS[key]]=fits_value(key,value)
-                            # Keep primary metadata consistent when the image is in an extension.
-                            for key in changed:
-                                value=values.get(key)
-                                if value is not None:hdus[0].header[HEADER_KEYS[key]]=fits_value(key,value)
-                            previous=item['row']['meta'].get('headers',{}).get('PSUTF8')
-                            if previous:
-                                try:
-                                    old=json.loads(base64.urlsafe_b64decode(previous));old={k:v for k,v in old.items() if k not in {HEADER_KEYS[x] for x in changed}};old.update(unicode_values);unicode_values=old
-                                except (ValueError,TypeError):pass
-                            if unicode_values:
-                                header['PSUTF8']=base64.urlsafe_b64encode(json.dumps(unicode_values,ensure_ascii=False).encode()).decode();hdus[0].header['PSUTF8']=header['PSUTF8']
-                            else:
-                                header.remove('PSUTF8',ignore_missing=True);hdus[0].header.remove('PSUTF8',ignore_missing=True)
-                            for hdu in hdus:
-                                if 'CHECKSUM' in hdu.header:hdu.add_checksum()
+                        unicode_values={}
+                        def fits_value(key,value):
+                            value=';'.join(value) if isinstance(value,list) else value
+                            if isinstance(value,str) and not value.isascii():
+                                unicode_values[HEADER_KEYS[key]]=value;return value.encode('ascii','backslashreplace').decode('ascii')
+                            return value
+                        # The image header, then the primary one so both agree when the image is an extension.
+                        operations=[dict(op='set',hdu=hdu,key=HEADER_KEYS[key],value=fits_value(key,values[key]))
+                                    for hdu in ('image','primary') for key in changed if values.get(key) is not None]
+                        previous=item['row']['meta'].get('headers',{}).get('PSUTF8')
+                        if previous:
+                            try:
+                                old=json.loads(base64.urlsafe_b64decode(previous));old={k:v for k,v in old.items() if k not in {HEADER_KEYS[x] for x in changed}};old.update(unicode_values);unicode_values=old
+                            except (ValueError,TypeError):pass
+                        if unicode_values:
+                            text=base64.urlsafe_b64encode(json.dumps(unicode_values,ensure_ascii=False).encode()).decode()
+                            operations+=[dict(op='set',hdu='image',key='PSUTF8',value=text),dict(op='set',hdu='primary',key='PSUTF8',value=text)]
+                        else:
+                            operations+=[dict(op='remove',hdu='image',key='PSUTF8'),dict(op='remove',hdu='primary',key='PSUTF8')]
+                        edit_header(stage,operations+[dict(op='checksums')])
                     companion=read_json(companion_path(source),{})
                     companion=companion if isinstance(companion,dict) else {}
                     companion.update({k:item['meta'][k] for k in (*HEADER_KEYS,*PORTABLE_FIELDS) if k in item['meta']})
@@ -432,42 +458,60 @@ class ArchiveEditor:
                     if isinstance(companion.get('provenanceOverride'),dict):
                         companion['provenanceOverride'].update({k:values[k] for k in changed & {'frames','totalExposure'} if k in values})
                     atomic_json(companion_path(stage),companion)
+                    with stage.open('r+b') as staged:
+                        os.fsync(staged.fileno())
                     item['parsed']=metadata(stage);progress(index,len(plan['files'])*2,'Подготовка и проверка на копията')
                 if cancel.is_set():raise InterruptedError()
-                atomic_json(batch/'journal.json',dict(state='applying',plan=plan))
+                checkpoint.update(state='evacuating',files=[
+                    dict(before=item['row']['relative'],after=item['target'],stage=Path(item['stage']).name,
+                         hash=digest(Path(item['stage'])),side=digest(companion_path(Path(item['stage']))))
+                    for item in plan['files']])
+                atomic_json(journal,checkpoint)
                 # Evacuate originals first so renaming A->B and B->A is safe. A copy keeps them.
                 for item in [] if plan.get('copy') else plan['files']:
                     source=within(root,item['row']['relative']);backup=batch/'originals'/item['row']['relative'];backup.parent.mkdir(parents=True,exist_ok=True)
                     os.replace(source,backup);removed.append((source,backup))
                     side=companion_path(source)
                     if side.exists():saved=companion_path(backup);os.replace(side,saved);removed.append((side,saved))
+                for item in plan['files']:
+                    target=within(target_root,item['target'],existing=False)
+                    if target.exists() or companion_path(target).exists():
+                        raise FileExistsError('Целевият файл или метаданни вече съществуват.')
+                checkpoint['state']='installing'
+                atomic_json(journal,checkpoint)
                 for index,item in enumerate(plan['files'],1):
                     target=within(target_root,item['target'],existing=False);target.parent.mkdir(parents=True,exist_ok=True)
                     def install(stage,target):
-                        try:os.link(stage,target);applied.append(target)
+                        try:os.link(stage,target)
                         except FileExistsError:raise
                         except OSError:
-                            with target.open('xb') as output:
-                                applied.append(target)
-                                with stage.open('rb') as source:shutil.copyfileobj(source,output,4*1024*1024)
-                            if digest(target)!=digest(stage):raise OSError('Копието не съвпада.')
+                            with tempfile.TemporaryDirectory(prefix='.astroarchive-edit-',dir=target.parent) as temp:
+                                partial=Path(temp)/'copy'
+                                with stage.open('rb') as source,partial.open('xb') as output:
+                                    shutil.copyfileobj(source,output,4*1024*1024)
+                                    output.flush()
+                                    os.fsync(output.fileno())
+                                if digest(partial)!=digest(stage):raise OSError('Копието не съвпада.')
+                                if os.name=='nt':partial.rename(target)
+                                else:os.link(partial,target)
                     stage=Path(item['stage']);install(stage,target)
                     side=companion_path(target);install(companion_path(stage),side)
                     item['parsed'].update(size=target.stat().st_size,mtime=target.stat().st_mtime_ns,companionMtime=side.stat().st_mtime_ns)
                     progress(len(plan['files'])+index,len(plan['files'])*2,'Записване и подреждане')
                 # New copies are indexed by the scan that follows the commit.
-                if not plan.get('copy'):
-                  with self.catalog.store.db() as db:
-                    for item in plan['files']:db.execute('UPDATE files SET relative=? WHERE id=?',('.astroarchive-staged/'+item['row']['id'],item['row']['id']))
-                    for item in plan['files']:db.execute('UPDATE files SET archive=?,relative=?,size=?,mtime=?,meta=?,fingerprint=NULL WHERE id=?',(target_archive,item['target'],item['parsed']['size'],item['parsed']['mtime'],json.dumps(item['parsed'],ensure_ascii=False),item['row']['id']))
+                with self.catalog.store.db() as db:
+                    if not plan.get('copy'):
+                        for item in plan['files']:db.execute('UPDATE files SET relative=? WHERE id=?',('.astroarchive-staged/'+item['row']['id'],item['row']['id']))
+                        for item in plan['files']:db.execute('UPDATE files SET archive=?,relative=?,size=?,mtime=?,meta=?,fingerprint=NULL WHERE id=?',(target_archive,item['target'],item['parsed']['size'],item['parsed']['mtime'],json.dumps(item['parsed'],ensure_ascii=False),item['row']['id']))
+                    db.execute('DELETE FROM archive_edit_recovery WHERE token=?',(token,))
                 # A journal write failure after the committed DB transaction must
                 # never roll the files back while leaving the new index in place.
-                try:atomic_json(batch/'journal.json',dict(state='completed',plan=plan))
+                try:atomic_json(journal,dict(state='completed'))
                 except OSError:pass
             except BaseException:
-                for path in reversed(applied):path.unlink(missing_ok=True)
-                for source,backup in reversed(removed):source.parent.mkdir(parents=True,exist_ok=True);os.replace(backup,source)
-                atomic_json(batch/'journal.json',dict(state='rolled-back',plan=plan));raise
+                if token in self.pending_edits(archive):
+                    self._rollback_edit(token,root,target_root,batch)
+                raise
             finally:
                 for item in plan['files']:
                     if item.get('stage'):
@@ -483,3 +527,70 @@ class ArchiveEditor:
         self.catalog.events.emit('archive.changed')
         for ident in {archive,target_archive}:self.catalog.events.emit('archive.summary.changed',archiveId=ident)
         return dict(updated=len(plan['files']),backup=None if plan.get('copy') else str(batch/'originals'))
+
+    def pending_edits(self,archive):
+        with self.catalog.store.db() as db:
+            return [r[0] for r in db.execute('SELECT token FROM archive_edit_recovery WHERE source=? OR target=?',
+                                             (archive,archive))]
+
+    def recover_edits(self,archive,cancel,progress):
+        recovered=0
+        with acquire(self.catalog.operation_lock,cancel,progress):
+            for token in self.pending_edits(archive):
+                with self.catalog.store.db() as db:
+                    row=db.execute('SELECT source,target,roots FROM archive_edit_recovery WHERE token=?',(token,)).fetchone()
+                if not row:
+                    continue
+                source,dest,roots=row
+                expected=json.loads(roots)
+                root,target_root=self.catalog.root(source),self.catalog.root(dest)
+                if str(root)!=expected[source] or str(target_root)!=expected[dest]:
+                    raise ValueError('Върни местоположението на архивите от прекъснатата операция.')
+                batch=within(root,'.astroarchive-edits/'+token)
+                with contextlib.ExitStack() as locks:
+                    locks.enter_context(edit_batch_lock(batch))
+                    if token not in self.pending_edits(archive):
+                        continue
+                    for key in sorted({source,dest}):
+                        locks.enter_context(acquire(self.catalog.scan_locks.setdefault(key,threading.Lock()),cancel,progress))
+                    self._rollback_edit(token,root,target_root,batch)
+                for key in (source,dest):
+                    self.catalog.browse.cache.pop(key,None)
+                recovered+=1
+                self.catalog.events.emit('archive.changed')
+        return dict(recovered=recovered)
+
+    def _rollback_edit(self,token,root,target_root,batch):
+        journal=batch/'journal.json'
+        checkpoint=read_json(journal,None)
+        if not checkpoint or checkpoint['state'] not in ('staging','evacuating','installing','returning','rolled-back'):
+            raise ValueError('Контролната точка липсва или е повредена.')
+        if checkpoint['state']=='installing':
+            for item in checkpoint['files']:
+                target=within(target_root,item['after'],existing=False)
+                for path,key in ((target,'hash'),(companion_path(target),'side')):
+                    if path.exists():
+                        if path.is_symlink() or path.is_junction() or digest(path)!=item[key]:
+                            raise ValueError('Целевият файл е променен. Резервните копия са запазени.')
+                        path.unlink()
+        if checkpoint['state']!='staging' and not checkpoint['copy']:
+            checkpoint['state']='returning'
+            atomic_json(journal,checkpoint)
+            for item in checkpoint['files']:
+                source=within(root,item['before'],existing=False)
+                backup=within(batch/'originals',item['before'],existing=False)
+                for path,saved in ((source,backup),(companion_path(source),companion_path(backup))):
+                    if saved.exists():
+                        path.parent.mkdir(parents=True,exist_ok=True)
+                        if os.name=='nt':saved.rename(path)
+                        else:
+                            if not path.exists():os.link(saved,path)
+                            elif not saved.samefile(path):raise FileExistsError(str(path))
+                            saved.unlink()
+        for filename in checkpoint.get('stages',[]):
+            stage=within(batch,filename,existing=False)
+            stage.unlink(missing_ok=True)
+            companion_path(stage).unlink(missing_ok=True)
+        atomic_json(journal,dict(state='rolled-back',copy=True,files=[]))
+        with self.catalog.store.db() as db:
+            db.execute('DELETE FROM archive_edit_recovery WHERE token=?',(token,))

@@ -112,7 +112,8 @@ class Watcher:
         if accept:
             self.busy.add(ident)
             self.jobs.submit('archive', 'Внасяне: ' + Path(watch['path']).name,
-                             lambda cancel, progress: self._import(paths, watch, cancel, progress), 'normal')
+                             lambda cancel, progress: self._import(paths, watch, cancel, progress), 'normal',
+                             on_skip=lambda: self.busy.discard(ident))
         else:
             from Backend.Archive.sources import importer
             source = importer.register(self.catalog, dict(kind=watch['kind'], root=watch['path'], label=watch['path']))
@@ -181,7 +182,8 @@ class Watcher:
             result = importer.run(self.catalog, plan, options, cancel, progress)
             self.events.emit('source.imported', path=item['path'], imported=result['imported'], duplicates=result['duplicates'], errors=len(result['errors']))
             return result
-        self.jobs.submit('archive', 'Автоматично внасяне: ' + item['label'], work, 'normal')
+        self.jobs.submit('archive', 'Автоматично внасяне: ' + item['label'], work, 'normal',
+                         on_skip=lambda: item.update(dismissed=False))
         return True
 
     @staticmethod
@@ -191,10 +193,25 @@ class Watcher:
         except Exception:
             return False
 
+    def _watch_active(self, watch):
+        ident = watch['id']
+        if not ident.startswith('plan-'):
+            return True
+        from Backend.Plans.plans import Plans
+        current=next((item for item in self.settings.value.get('watchFolders',[]) if item['id']==ident),None)
+        if not current or not current.get('enabled') or current['path']!=watch['path'] or current['kind']!=watch['kind']:
+            return False
+        plan=ident[5:]
+        with self.catalog.store.db() as db:
+            row=db.execute("SELECT json_extract(document,'$.enabled') FROM plan_automation WHERE plan=?",(plan,)).fetchone()
+        return bool(row and row[0] and Plans(self.catalog).accepting(plan))
+
     def check_watched(self):
         seen = {}
         for watch in self.settings.value.get('watchFolders', []):
             if not watch.get('enabled') or watch['id'] in self.busy or watch['id'] in self.waiting:
+                continue
+            if not self._watch_active(watch):
                 continue
             folder = Path(watch['path'])
             if not folder.is_dir():
@@ -221,7 +238,8 @@ class Watcher:
             elif ready:
                 self.busy.add(watch['id'])
                 self.jobs.submit('archive', 'Автоматично внасяне: ' + folder.name,
-                                 lambda cancel, progress, ready=ready, watch=watch: self._import(ready, watch, cancel, progress), 'ambient')
+                                 lambda cancel, progress, ready=ready, watch=watch: self._import(ready, watch, cancel, progress), 'ambient',
+                                 on_skip=lambda ident=watch['id']: self.busy.discard(ident))
         # Only files still present are remembered (bounded memory).
         self.pending = seen
 
@@ -231,6 +249,8 @@ class Watcher:
 
     def _import(self, paths, watch, cancel, progress):
         try:
+            if not self._watch_active(watch):
+                raise InterruptedError('Приемането на файлове е спряно.')
             return self._import_ready(paths, watch, cancel, progress)
         finally:
             self.busy.discard(watch['id'])

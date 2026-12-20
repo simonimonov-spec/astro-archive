@@ -1,6 +1,6 @@
 """Quality metrics and conservative artifact indications; no photometry workflow."""
 from __future__ import annotations
-import json, math, re, threading, time, uuid
+import json, re, threading, time, uuid
 from pathlib import Path
 from Backend.Foundation.runtime import parallel, atomic_json, read_json
 from Backend.Fits.images import pixels, gray,metadata
@@ -8,38 +8,21 @@ from Backend.Analysis.grading import VERSION as STANDARD_VERSION, standard_revie
 
 VERSION='quality-5-gaussian-green-1'
 
-def noise_grid(image):
-    import numpy as np
-    height,width=image.shape;tile=max(32,math.ceil(max(height,width)/20));rows=[];background=[]
-    for y in range(0,height,tile):
-        line=[];base=[]
-        for x in range(0,width,tile):
-            cut=image[y:y+tile,x:x+tile];valid=cut[np.isfinite(cut)]
-            if valid.size<32:line.append(None);base.append(None);continue
-            center=float(np.median(valid));sigma=float(1.4826*np.median(np.abs(valid-center)))
-            trimmed=valid[np.abs(valid-center)<3*max(sigma,1e-12)]
-            line.append(float(np.std(trimmed)) if trimmed.size>16 else sigma);base.append(center)
-        rows.append(line);background.append(base)
-    values=image[np.isfinite(image)];limit=max(1,image.size//500000);sample=values[::limit]
-    center=float(np.median(sample));sigma=float(1.4826*np.median(np.abs(sample-center)))
-    dx=image[:,1:]-image[:,:-1];dy=image[1:]-image[:-1]
-    diff=np.concatenate([dx.ravel()[::max(1,dx.size//200000)],dy.ravel()[::max(1,dy.size//200000)]])
-    diff=diff[np.isfinite(diff)];difference_noise=float(1.4826*np.median(np.abs(diff-np.median(diff)))/math.sqrt(2)) if diff.size else None
-    return dict(noise=rows,background=background,tile=tile,width=width,height=height,backgroundMedian=center,robustSigma=sigma,differenceNoise=difference_noise,
-        note='Оценки от наличния стак. Мъглявини, градиенти, разтягане и шумопотискане влияят на резултата; броят входни кадри не се възстановява от пикселите.')
+NOISE_NOTE='Оценки от наличния стак. Мъглявини, градиенти, разтягане и шумопотискане влияят на резултата; броят входни кадри не се възстановява от пикселите.'
 
 def measure(argument):
     ident,path,kind,*extra=argument
     detector=extra[0] if extra else None
     import numpy as np
-    from scipy.ndimage import label, find_objects, gaussian_filter
+    from Core.imaging_native import frame_statistics,frame_spatial
     from Backend.Analysis.psf import analysis_plane,background_statistics,detect_stars,detection_settings,angular_scale,saturation_level
-    data,header,shape=pixels(path);image,channel=analysis_plane(data,header);valid=np.isfinite(image)
-    if valid.sum()<100:raise ValueError('Недостатъчно валидни пиксели.')
+    data,header,shape=pixels(path);image,channel=analysis_plane(data,header)
+    # Pixel statistics, the noise map, background variation and the trail search run in
+    # Imaging.dll (Rust/Imaging/src/quality.rs) with the numbers numpy and SciPy gave.
+    pixel=frame_statistics(image,grid=kind=='stacks')
+    if pixel['validPixels']<100:raise ValueError('Недостатъчно валидни пиксели.')
     background,noise=background_statistics(image)
     settings=detection_settings(detector);stars,candidates=detect_stars(image,background,noise,settings,saturation=saturation_level(header))
-    clean=np.where(valid,image,background)-background
-    values=image[valid]
     unsaturated=[star for star in stars if not star.get('saturated')]
     metric=lambda key:float(np.mean([star[key] for star in unsaturated])) if unsaturated else None
     fwhm,fwhmy=metric('fwhm'),metric('fwhmY')
@@ -53,31 +36,19 @@ def measure(argument):
         eccentricity=metric('eccentricity'),weightedFwhm=None,peakSnr=metric('peakSnr'),
         background=metric('background') if unsaturated else background,skyMedian=background,noise=noise,
         brightStarSignal=bright_signal,
-        mean=float(np.mean(values)),stdDev=float(np.std(values)),minimum=float(values.min()),maximum=float(values.max()),
-        validPixels=int(valid.sum()),invalidPixels=int(image.size-valid.sum()),measurementChannel=channel,
+        mean=pixel['mean'],stdDev=pixel['stdDev'],minimum=pixel['minimum'],maximum=pixel['maximum'],
+        validPixels=pixel['validPixels'],invalidPixels=pixel['invalidPixels'],measurementChannel=channel,
         measurementModel='Gaussian',detectionSettings=settings,pixelScale=angular_scale(header),
         warnings=[],transform=None,registrationRms=None,matchedStars=0,shiftX=None,shiftY=None,rotation=None,scale=None)
     if not unsaturated:result['warnings'].append(dict(type='no-psf',severity='high',confidence='measured',message='Няма надеждно измерени ненаситени звезди. FWHM не се заменя с нула. Провери кадъра.'))
-    # Spatial diagnostics operate on a reduced image and only propose review.
-    small=clean[::max(1,image.shape[0]//512),::max(1,image.shape[1]//512)]
-    blurred=gaussian_filter(small,3);spread=float(np.percentile(blurred,95)-np.percentile(blurred,5))
-    result['backgroundVariation']=spread;result['darkFraction']=float(np.mean(small < -4*noise))
-    # Subtract the local background so bright stars and broad sky structure do
-    # not set the cutoff for a narrow trail. Measure elongation in its own axes.
-    residual = small - gaussian_filter(small, 8)
-    labels, _ = label(residual > 15 * noise, structure=np.ones((3, 3)))
-    for ident, region in enumerate(find_objects(labels), 1):
-        if region is None or max(part.stop - part.start for part in region) < .14 * max(small.shape):
-            continue
-        coordinates = np.column_stack(np.nonzero(labels[region] == ident))
-        eigenvalues, axes = np.linalg.eigh(np.cov(coordinates, rowvar=False))
-        if eigenvalues[1] <= 100 * max(eigenvalues[0], 1) or np.ptp(coordinates @ axes[:, 1]) < .2 * max(small.shape):
-            continue
-        result['warnings'].append(dict(type='bright-track', severity='high', confidence='candidate',
+    # Spatial diagnostics operate on a reduced image and only propose review: the local
+    # background is subtracted so bright stars and broad sky do not set a narrow trail's cutoff.
+    spatial=frame_spatial(image,background,noise)
+    result['backgroundVariation']=spatial['backgroundVariation'];result['darkFraction']=spatial['darkFraction']
+    if spatial['track']:result['warnings'].append(dict(type='bright-track', severity='high', confidence='candidate',
                                        message='Възможна ярка линейна следа. Провери кадъра.'))
-        break
     if result['darkFraction']>.15:result['warnings'].append(dict(type='obstruction',severity='high',confidence='candidate',message='Голяма тъмна област: възможно препятствие или реална структура.'))
-    if kind=='stacks':result['noiseMap']=noise_grid(image)
+    if kind=='stacks':result['noiseMap']=dict(pixel['noiseMap'],note=NOISE_NOTE)
     return result
 
 def measure_safe(argument):
@@ -89,12 +60,17 @@ from Backend.Analysis.alignment import similarity,register,displayed_transform
 def wcs_alignment(source,target):
     """Use existing celestial WCS; reject fields that need a nonlinear warp."""
     if not all(m.get('headers',{}).get('CTYPE1') and m.get('headers',{}).get('CTYPE2') for m in (source,target)):return None
+    from Core.imaging_native import wcs_align
+    w,h=source.get('width',1),source.get('height',1)
+    try:found=wcs_align(source.get('headers',{}),target.get('headers',{}),w,h)
+    except (TypeError,ValueError):found={'fallback':'value'}  # NaN or other value JSON cannot carry
+    # Imaging.dll handles TAN/TAN-SIP (every WCS in the archives); astropy the rest
+    if not isinstance(found,dict):return None if found is None else (*found,0)
     import numpy as np
     from astropy.wcs import WCS
     from astropy.io import fits
     a=WCS(fits.Header(source.get('headers',{}))).celestial;b=WCS(fits.Header(target.get('headers',{}))).celestial
     if not a.has_celestial or not b.has_celestial:return None
-    w,h=source.get('width',1),source.get('height',1)
     positions=np.array([[x,y] for y in (0,h/2,h-1) for x in (0,w/2,w-1)],float)
     mapped=b.all_world2pix(a.all_pix2world(positions,0),0)
     if not np.all(np.isfinite(mapped)):return None
@@ -202,7 +178,12 @@ class Quality:
         detector=detection_settings(detector);detector_key=json.dumps(detector,sort_keys=True,separators=(',',':'))
         records=sorted([self.catalog.record(i) for i in dict.fromkeys(ids)],key=lambda row:(row['meta'].get('observed',''),row['relative'],row['id']))
         needed=[];results={};signatures={}
+        max_pixels = 0
         for row in records:
+            if hasattr(cancel, 'checkpoint'):
+                cancel.checkpoint()
+            if cancel.is_set():
+                raise InterruptedError()
             try:
                 path=self.catalog.path(row['id']);stat=path.stat()
                 if not row.get('shared') and (stat.st_size,stat.st_mtime_ns)!=(row['size'],row['mtime']):
@@ -212,10 +193,16 @@ class Quality:
             signature=f"{VERSION}:{kind}:{detector_key}:{row['size']}:{row['mtime']}";signatures[row['id']]=signature
             with self.store.db() as db:saved=db.execute('SELECT result FROM measurements WHERE file=? AND signature=?',(row['id'],signature)).fetchone()
             if saved and not force:results[row['id']]=json.loads(saved[0])
-            else:needed.append((row['id'],str(path),kind,{k:v for k,v in detector.items() if k!='profile'}))
-        maximum=max((r['meta'].get('width',1)*r['meta'].get('height',1)*32 for r in records),default=1)
-        workers=max(1,min(self.catalog.settings.value['workers'],self.catalog.settings.value['memoryMb']*1024**2//max(1,maximum)))
-        for argument,result in parallel(measure_safe,needed,workers,cancel,processes=True):
+            else:
+                needed.append((row['id'],str(path),kind,{k:v for k,v in detector.items() if k!='profile'}))
+                max_pixels = max(max_pixels, int(row['meta'].get('width') or 1) * int(row['meta'].get('height') or 1))
+        settings = self.catalog.settings
+        memory = getattr(cancel, 'memory_mb', settings.value['memoryMb'])
+        limit = getattr(cancel, 'workers', settings.value['workers'])
+        workers = settings.core.astro_core_analysis_workers(limit, memory, min(max_pixels, 2**64 - 1))
+        if not workers:
+            raise ValueError(f'Най-големият кадър надхвърля бюджета от {memory} MiB. Освободи памет или увеличи лимита в настройките.')
+        for argument,result in parallel(measure_safe,needed,workers,cancel,processes=True,source=lambda item:item[1]):
             ident=argument[0];results[ident]=result
             with self.store.db() as db:db.execute('INSERT OR REPLACE INTO measurements VALUES(?,?,?)',(ident,signatures[ident],json.dumps(result,ensure_ascii=False,allow_nan=False)))
             progress(len(results),2*len(records),'Измерване на кадри с отделни процеси')
@@ -248,6 +235,8 @@ class Quality:
         token=uuid.uuid4().hex;result=dict(id=token,kind=kind,frames=ordered,created=time.time(),algorithm=VERSION,detector=detector,
             limitations=['Облаци, следи, препятствия и отражения са евристични предложения, а не сигурна физична класификация.','Независим Gaussian PSF: съпоставяй еднакви входни пиксели, канал, прагове и единици. Отделни фитове и открити звезди могат да се различават.'])
         self._standard_review(result)
+        if hasattr(cancel,'before_report_write'):
+            cancel.before_report_write()
         self.results[token]=result;atomic_json(self.store.folder/'Reports'/(token+'.json'),result);self.autosave(result)
         return result
     def coverage(self,result_id,cancel,progress,ids=None):

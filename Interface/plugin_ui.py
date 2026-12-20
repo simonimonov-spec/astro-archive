@@ -1,0 +1,902 @@
+"""Plugin interfaces, drawn with the program's own controls (in the chosen theme).
+
+A plugin never draws: it describes its fields (text, metric, input, textarea, number, checkbox,
+select, button, group, table, list, chart, console, image) and the program shows them. A command
+runs the plugin in the background with the current values; its answer can ask for a message, a
+copy, opening an archive folder, the settings, another of its fields, or a refresh.
+
+- `PluginForm` draws a list of fields into one column.
+- `PluginTool` is a plugin's tool in the work area (chosen variant 1): the fields to set on the
+  left, the tables, lists, charts, consoles and pictures on the right; its "unfinished work"
+  (tool-activity) is a section of the same window.
+- `PluginEvents` brings the plugins' updates (new fields, messages) to the Qt thread.
+"""
+from __future__ import annotations
+import math
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLayout,
+                               QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from Interface.frame import NoWheel, ToolHeader
+from Interface.worker import background
+
+TONES = {'primary': '#3584e4', 'success': '#5fd39a', 'warning': '#e0b050', 'error': '#e07070'}
+HEAVY = {'table', 'list', 'chart', 'console', 'image'}  # shown on the right of a plugin tool
+
+
+def heavy(element):
+    return element['type'] in HEAVY or element['type'] == 'group' and any(heavy(c) for c in element.get('children', []))
+
+
+class PluginEvents(QObject):
+    """The engine's events, read on the Qt thread a few times a second."""
+    event = Signal(dict)
+    activity = Signal()
+    notices = Signal()
+    archive_changed = Signal()
+
+    def __init__(self, app, parent=None):
+        super().__init__(parent)
+        self.app = app
+        with app.events.lock:
+            self.seen = app.events.sequence
+            self.notice_revision = app.events.revision
+        self.timer = QTimer(self, interval=250, timeout=self.poll)
+        self.timer.start()
+
+    def poll(self):
+        changed = False
+        archive_changed = False
+        for item in self.app.events.since(self.seen):
+            self.seen = item['sequence']
+            if item.get('name') == 'activity.changed':
+                changed = True
+            if item.get('name') in ('archive.changed','source.imported'):
+                archive_changed = True
+            if item.get('name', '').startswith(('plugin', 'plugins')):
+                self.event.emit(item)
+        if changed:
+            self.activity.emit()
+        if archive_changed:
+            self.archive_changed.emit()
+        if self.notice_revision != self.app.events.revision:
+            self.notice_revision = self.app.events.revision
+            self.notices.emit()
+
+
+def events(app):
+    """One event pump per program."""
+    if getattr(app, 'qt_plugin_events', None) is None:
+        app.qt_plugin_events = PluginEvents(app, QGuiApplication.instance())
+    return app.qt_plugin_events
+
+
+def exposure(seconds):
+    if not isinstance(seconds, (int, float)):
+        return str(seconds or '')
+    return f'{seconds / 3600:.1f} ч'.replace('.', ',') if seconds >= 3600 else f'{seconds / 60:.0f} мин' if seconds >= 60 else f'{seconds:g} с'
+
+
+class Chart(QWidget):
+    """A plugin chart: lines, points or bars of up to 12 series."""
+    def __init__(self, element):
+        super().__init__()
+        self.e = element
+        self.setMinimumHeight(170)
+
+    def plot_rect(self):
+        return QRectF(44, 22, self.width() - 56, self.height() - 56)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor('#191919'))
+        series = [s for s in self.e.get('series', []) if s.get('points')]
+        points = [q for s in series for q in s['points'] if isinstance(q.get('x'), (int, float)) and isinstance(q.get('y'), (int, float))]
+        plot = self.plot_rect()
+        p.setPen(QColor('#9a9a9a'))
+        if self.e.get('label'):
+            p.drawText(QRectF(plot.left(), 2, plot.width(), 18), Qt.AlignLeft | Qt.AlignVCenter, self.e['label'])
+        if not points:
+            p.drawText(self.rect(), Qt.AlignCenter, 'Няма данни')
+            p.end()
+            return
+        xs, ys = [q['x'] for q in points], [q['y'] for q in points]
+        x0, x1 = min(xs), max(xs)
+        y0, y1 = min(0, min(ys)) if self.e.get('chartType') == 'bar' else min(ys), max(ys)
+        x1, y1 = (x1 if x1 > x0 else x0 + 1), (y1 if y1 > y0 else y0 + 1)
+        px = lambda x: plot.left() + plot.width() * (x - x0) / (x1 - x0)
+        py = lambda y: plot.bottom() - plot.height() * (y - y0) / (y1 - y0)
+        p.setPen(QPen(QColor('#333333'), 1))
+        for i in range(5):
+            y = plot.top() + plot.height() * i / 4
+            p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
+        p.setPen(QColor('#9a9a9a'))
+        for i in range(5):
+            v = y1 - (y1 - y0) * i / 4
+            p.drawText(QRectF(0, plot.top() + plot.height() * i / 4 - 8, 40, 16), Qt.AlignRight | Qt.AlignVCenter, f'{v:.3g}'.replace('.', ','))
+        p.drawText(QRectF(plot.left(), plot.bottom() + 16, plot.width(), 16), Qt.AlignCenter, self.e.get('xLabel', ''))
+        kind = self.e.get('chartType', 'line')
+        if kind == 'bar':  # bars stand in even slots, one per x value, side by side per series
+            slots = sorted({q['x'] for q in points})
+            slot = plot.width() / len(slots)
+            px = lambda x: plot.left() + slot * (slots.index(x) + .5)
+            width = min(60, slot * .7)
+            p.setPen(QColor('#9a9a9a'))
+            for x in slots:
+                label = next((q.get('label') for q in points if q['x'] == x and q.get('label')), None) or f'{x:g}'
+                p.drawText(QRectF(px(x) - slot / 2, plot.bottom() + 2, slot, 14), Qt.AlignCenter, str(label))
+        for index, s in enumerate(series):
+            colour = QColor(s.get('color') or ['#70bfff', '#f0b35a', '#5fd39a', '#c77dff', '#ff7a7a'][index % 5])
+            ordered = sorted((q for q in s['points'] if isinstance(q.get('x'), (int, float)) and isinstance(q.get('y'), (int, float))), key=lambda q: q['x'])
+            if kind == 'bar':
+                share = width / len(series)
+                for q in ordered:
+                    p.fillRect(QRectF(px(q['x']) - width / 2 + index * share, py(q['y']), share, py(y0) - py(q['y'])), colour)
+                continue
+            if kind == 'line' and len(ordered) > 1:
+                path = QPainterPath()
+                for i, q in enumerate(ordered):
+                    path.moveTo(px(q['x']), py(q['y'])) if i == 0 else path.lineTo(px(q['x']), py(q['y']))
+                p.setPen(QPen(colour, 1.4))
+                p.drawPath(path)
+            p.setPen(Qt.NoPen)
+            p.setBrush(colour)
+            for q in ordered:
+                p.drawEllipse(QPointF(px(q['x']), py(q['y'])), 3, 3)
+        p.end()
+
+
+def theme_css(theme):
+    """A plugin's own colours (tokens only, never style text from the plugin), for its fields alone."""
+    t = (theme or {}).get('tokens') or {}
+    if not t or (theme or {}).get('scope') != 'plugin':
+        return ''
+    rules = []
+    if t.get('background'):
+        rules.append(f"QWidget#pluginform{{background:{t['background']}}}")
+    if t.get('text'):
+        rules.append(f"QWidget#pluginform QLabel, QWidget#pluginform QCheckBox{{color:{t['text']}}}")
+    if t.get('muted'):
+        rules.append(f"QWidget#pluginform QLabel#muted{{color:{t['muted']}}}")
+    surface, border = t.get('surface-raised') or t.get('surface'), t.get('border')
+    if surface:
+        rules.append(f"QWidget#pluginform QPushButton, QWidget#pluginform QLineEdit, QWidget#pluginform QComboBox, QWidget#pluginform QDoubleSpinBox, "
+                     f"QWidget#pluginform QPlainTextEdit{{background:{surface}{(';border:1px solid ' + border) if border else ''}}}")
+    if t.get('surface-hover'):
+        rules.append(f"QWidget#pluginform QPushButton:hover{{background:{t['surface-hover']}}}")
+    if t.get('accent'):
+        rules.append(f"QWidget#pluginform QPushButton#accent, QWidget#pluginform QPushButton:checked{{background:{t['accent']};color:{t.get('on-accent', '#ffffff')}}}"
+                     f" QWidget#pluginform QCheckBox::indicator:checked{{background:{t['accent']};border-color:{t['accent']}}}")
+    if 'radius' in t:
+        rules.append(f"QWidget#pluginform QPushButton, QWidget#pluginform QLineEdit{{border-radius:{t['radius']}px}}")
+    return ' '.join(rules)
+
+
+class PluginForm(QWidget):
+    """Draws plugin fields in one column and sends their commands."""
+    def __init__(self, app, plugin_id, contribution_id, context=None, on_response=None, parent=None):
+        super().__init__(parent)
+        self.app, self.plugin_id, self.contribution_id = app, plugin_id, contribution_id
+        self.context = context or (lambda: {})
+        self.on_response = on_response
+        self.fields, self.elements, self.busy, self.narrow = {}, [], False, False
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(0, 0, 0, 0)
+        self.lay.setSpacing(5)
+        self.lay.setSizeConstraint(QLayout.SetMinimumSize)  # in a scroll area: scroll, never squeeze the fields
+        self._no_wheel = NoWheel(self)
+        self.setObjectName('pluginform')
+        self.setAttribute(Qt.WA_StyledBackground)
+        try:  # the plugin's own colours, if it set any
+            self.setStyleSheet(theme_css(next((p.get('theme') for p in app.plugins.list() if p['id'] == plugin_id), None)))
+        except Exception:
+            pass
+        events(app).event.connect(self._theme)
+
+    def _theme(self, item):
+        try:
+            if item.get('name') == 'plugin.theme.changed' and item.get('plugin') == self.plugin_id:
+                self.setStyleSheet(theme_css(item.get('theme')))
+        except RuntimeError:
+            pass
+
+    def render(self, elements):
+        self.elements = elements
+        self.fields = {}
+        while self.lay.count():
+            item = self.lay.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        for e in elements:
+            widget = self._element(e)
+            if widget is not None:
+                self.lay.addWidget(widget)
+        if not elements:
+            self.lay.addWidget(self._muted('Плъгинът още не е показал полета.'))
+
+    # Elements ------------------------------------------------------------------------------
+    @staticmethod
+    def _muted(text):
+        label = QLabel(text)
+        label.setObjectName('muted')
+        label.setWordWrap(True)
+        return label
+
+    def _labelled(self, e, control, beside=False):
+        box = QWidget()
+        lay = (QHBoxLayout if beside else QVBoxLayout)(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(3 if not beside else 6)
+        if e.get('label'):
+            label = QLabel(e['label'])
+            label.setWordWrap(not beside)
+            lay.addWidget(label)
+        lay.addWidget(control, 1)
+        if e.get('help'):
+            box.setToolTip(e['help'])
+            control.setToolTip(e['help'])
+        return box
+
+    def _element(self, e):
+        if e.get('visible') is False:
+            return None
+        kind = e['type']
+        widget = getattr(self, '_' + kind)(e)
+        widget.setEnabled(not e.get('disabled'))
+        if self.narrow:  # in the tool's column (also its unfinished-work lists): long texts wrap or are cut, never widen it
+            for w in [widget] + widget.findChildren(QWidget):
+                if isinstance(w, QPushButton):
+                    w.setMinimumWidth(1)  # a long name is cut, the button keeps its look
+                    if not w.toolTip():
+                        w.setToolTip(w.text())
+                elif isinstance(w, (QLabel, QCheckBox, QLineEdit, QComboBox)):
+                    w.setMinimumWidth(1)  # (0 would fall back to the text's own width)
+                    policy = w.sizePolicy()
+                    policy.setHorizontalPolicy(QSizePolicy.Ignored)
+                    w.setSizePolicy(policy)
+                    if isinstance(w, (QCheckBox, QPushButton)) and not w.toolTip():
+                        w.setToolTip(w.text())
+        if e.get('help') and not widget.toolTip():
+            widget.setToolTip(e['help'])
+        return widget
+
+    def _text(self, e):
+        label = QLabel(('' if e.get('label') is None else e['label'] + ': ') + str('' if e.get('value') is None else e.get('value')))
+        if not e.get('label'):
+            label.setText(str('' if e.get('value') is None else e.get('value')))
+        label.setWordWrap(True)
+        label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        if e.get('tone') in TONES:
+            label.setStyleSheet(f"color:{TONES[e['tone']]}")
+        return label
+
+    def _metric(self, e):
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        if e.get('label'):
+            lay.addWidget(self._muted(e['label']))
+        value = QLabel(f"{'' if e.get('value') is None else e['value']}{(' ' + e['unit']) if e.get('unit') else ''}")
+        value.setStyleSheet('font-size:13pt;font-weight:600' + (f";color:{TONES[e['tone']]}" if e.get('tone') in TONES else ''))
+        lay.addWidget(value)
+        return box
+
+    def _input(self, e):
+        field = QLineEdit(e.get('value', ''))
+        field.setPlaceholderText(e.get('placeholder', ''))
+        field.setMaxLength(e.get('maxLength', 4000))
+        self.fields[e['id']] = lambda: field.text()
+        if e.get('command'):
+            field.editingFinished.connect(lambda e=e: self.send(e))
+        return self._labelled(e, field)
+
+    def _textarea(self, e):
+        field = QPlainTextEdit(e.get('value', ''))
+        field.setPlaceholderText(e.get('placeholder', ''))
+        field.setMinimumHeight(70)
+        self.fields[e['id']] = lambda: field.toPlainText()[:e.get('maxLength', 4000)]
+        return self._labelled(e, field)
+
+    def _number(self, e):
+        field = QDoubleSpinBox()
+        step = e.get('step', 1)
+        decimals = 0 if float(step).is_integer() and float(e.get('value', 0)).is_integer() else max(1, min(6, -int(math.floor(math.log10(step))) if step < 1 else 2))
+        field.setDecimals(decimals)
+        field.setRange(e.get('min', -1e9), e.get('max', 1e9))
+        field.setSingleStep(step)
+        field.setValue(e.get('value', 0))
+        field.setButtonSymbols(QDoubleSpinBox.NoButtons)
+        field.setFocusPolicy(Qt.StrongFocus)
+        field.installEventFilter(self._no_wheel)
+        whole = decimals == 0
+        self.fields[e['id']] = lambda: int(field.value()) if whole else field.value()
+        if e.get('command'):
+            field.editingFinished.connect(lambda e=e: self.send(e))
+        return self._labelled(e, field, beside=len(e.get('label', '')) <= 22)  # a long name goes above, never cut
+
+    def _checkbox(self, e):
+        box = QCheckBox(e.get('label', ''))
+        box.setChecked(bool(e.get('value')))
+        self.fields[e['id']] = lambda: box.isChecked()
+        if e.get('command'):
+            box.toggled.connect(lambda *_, e=e: self.send(e))
+        return box
+
+    def _select(self, e):
+        options = e.get('options', [])
+        if e.get('presentation') == 'segments':
+            bar = QWidget()
+            row = QHBoxLayout(bar)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(3)
+            group = QButtonGroup(bar)
+            for o in options:
+                b = QPushButton(o['label'])
+                b.setCheckable(True)
+                b.setChecked(o['value'] == e.get('value'))
+                b.setProperty('value', o['value'])
+                group.addButton(b)
+                row.addWidget(b)
+            row.addStretch(1)
+            self.fields[e['id']] = lambda: group.checkedButton().property('value') if group.checkedButton() else e.get('value', options[0]['value'] if options else '')
+            if e.get('command'):
+                group.buttonToggled.connect(lambda b, on, e=e: on and self.send(e))
+            return self._labelled(e, bar)
+        combo = QComboBox()
+        for o in options:
+            combo.addItem(o['label'], o['value'])
+        combo.setCurrentIndex(max(0, combo.findData(e.get('value'))))
+        combo.setFocusPolicy(Qt.StrongFocus)
+        combo.installEventFilter(self._no_wheel)
+        self.fields[e['id']] = lambda: combo.currentData()
+        if e.get('command'):
+            combo.currentIndexChanged.connect(lambda *_, e=e: self.send(e))
+        return self._labelled(e, combo)
+
+    def _button(self, e):
+        b = QPushButton(e.get('label') or 'Изпълни')
+        if e.get('tone') == 'primary':
+            b.setObjectName('accent')
+        elif e.get('tone') in TONES:
+            b.setStyleSheet(f"color:{TONES[e['tone']]}")
+        if e.get('command'):
+            b.clicked.connect(lambda *_, e=e: self.send(e))
+        return b
+
+    def _group(self, e):
+        box = QFrame()
+        box.setObjectName('plugingroup')
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 4, 0, 4)
+        lay.setSpacing(5)
+        lay.setSizeConstraint(QLayout.SetMinimumSize)
+        if e.get('label'):
+            head = QLabel(e['label'])
+            head.setStyleSheet('font-weight:600;color:#cccccc')
+            lay.addWidget(head)
+        row = None
+        buttons = [c for c in e.get('children', []) if c.get('type') == 'button' and c.get('visible') is not False]
+        side_by_side = len(buttons) > 1 and sum(len(c.get('label') or '') for c in buttons) <= 26  # short ones only: long names would be cut
+        for child in e.get('children', []):
+            widget = self._element(child)
+            if widget is None:
+                continue
+            if child.get('type') == 'button' and side_by_side:  # buttons of a group stand side by side
+                if row is None:
+                    row = QHBoxLayout()
+                    row.setSpacing(4)
+                    lay.addLayout(row)
+                row.addWidget(widget)
+            else:
+                row = None
+                lay.addWidget(widget)
+        return box
+
+    def _table(self, e):
+        columns = e.get('columns', [])
+        table = QTableWidget(len(e.get('rows', [])), len(columns))
+        table.setHorizontalHeaderLabels([c['label'] for c in columns])
+        table.verticalHeader().hide()
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SingleSelection)
+        table.verticalHeader().setDefaultSectionSize(20)
+        for r, row in enumerate(e.get('rows', [])):
+            for c, column in enumerate(columns):
+                value = row.get(column['key'], '')
+                text = exposure(value) if column.get('format') == 'exposure' else (f'{value:g}'.replace('.', ',') if isinstance(value, float) else str('' if value is None else value))
+                item = QTableWidgetItem(text)
+                if column.get('format') in ('number', 'exposure'):
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                table.setItem(r, c, item)
+        table.resizeColumnsToContents()
+        table.horizontalHeader().setStretchLastSection(True)
+        table.setMinimumHeight(min(320, 26 + 20 * max(3, len(e.get('rows', [])))))
+        if e.get('command'):
+            table.cellClicked.connect(lambda r, _c, e=e: self.send(e, row=r))
+        return self._labelled(e, table)
+
+    def _list(self, e):
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+        if e.get('label'):
+            lay.addWidget(QLabel(e['label']))
+        for item in e.get('items', []):
+            line = QFrame()
+            line.setObjectName('pluginrow')
+            row = QHBoxLayout(line)
+            row.setContentsMargins(6, 3, 4, 3)
+            text = QLabel(item.get('label', '') + (f"\n{item['description']}" if item.get('description') else ''))
+            text.setWordWrap(True)
+            if item.get('tone') in TONES:
+                text.setStyleSheet(f"color:{TONES[item['tone']]}")
+            row.addWidget(text, 1)
+            if item.get('status'):
+                status = self._muted(item['status'])
+                status.setWordWrap(False)
+                row.addWidget(status)
+            if e.get('command'):
+                action = QPushButton(e.get('actionLabel') or 'Избери')
+                action.setEnabled(not item.get('disabled'))
+                action.clicked.connect(lambda *_, e=e, i=item['id']: self.send(e, item_id=i))
+                row.addWidget(action)
+            lay.addWidget(line)
+        if not e.get('items'):
+            lay.addWidget(self._muted('Няма редове.'))
+        return box
+
+    def _chart(self, e):
+        return Chart(e)
+
+    def _console(self, e):
+        view = QPlainTextEdit(e.get('value', ''))
+        view.setReadOnly(True)
+        view.setObjectName('pluginconsole')
+        view.setStyleSheet('QPlainTextEdit#pluginconsole{background:#141414;color:#b9d8b6;font-family:Consolas;font-size:8.5pt;border:1px solid #333}')
+        view.setMinimumHeight(110)
+        view.verticalScrollBar().setValue(view.verticalScrollBar().maximum())
+        return self._labelled(e, view)
+
+    def _image(self, e):
+        label = QLabel('Преглед…')
+        label.setAlignment(Qt.AlignCenter)
+        label.setMinimumHeight(120)
+        def work():
+            return self.app.plugins.image_asset(self.plugin_id, e['assetId']) if e.get('assetId') else None
+        def done(data):
+            try:
+                image = QImage.fromData(data) if data else QImage()
+                label.setPixmap(QPixmap.fromImage(image).scaled(420, 320, Qt.KeepAspectRatio, Qt.SmoothTransformation) if not image.isNull() else QPixmap())
+                label.setText('' if not image.isNull() else 'Прегледът не е наличен.')
+            except RuntimeError:
+                pass
+        background(work, done, lambda error: label.setText(str(error)))
+        return self._labelled(e, label)
+
+    # Commands ------------------------------------------------------------------------------
+    def values(self):
+        out = {}
+        for key, read in self.fields.items():
+            try:
+                out[key] = read()
+            except RuntimeError:  # a field drawn again meanwhile
+                pass
+        return out
+
+    def send(self, e, row=None, item_id=None):
+        if self.busy:
+            return
+        self.busy = True
+        values, context = self.values(), self.context()
+        def work():
+            return self.app.plugins.input(self.plugin_id, self.contribution_id, e['id'], values, row, context, item_id)
+        def done(response):
+            self.busy = False
+            respond(self, self.app, self.plugin_id, response)
+            if self.on_response:
+                self.on_response(response)
+        def failed(error):
+            self.busy = False
+            QMessageBox.warning(self, 'Плъгин', str(error))
+        background(work, done, failed)
+
+
+def respond(widget, app, plugin_id, response, quiet=False):
+    """What a plugin's answer asks the program to do. `quiet`: a message goes to the status bar
+    (the answer to opening a tool), not into a window."""
+    if not isinstance(response, dict):
+        return
+    window = widget.window()
+    status = getattr(window, 'status', None)
+    def tell(text):  # a short notice at the bottom, as in Beta 1.4 (no window to close)
+        if hasattr(status, 'showMessage'):
+            status.showMessage(text, 10000)
+        elif not quiet:
+            QMessageBox.information(widget, 'Плъгин', text)
+    if isinstance(response.get('message'), str):
+        tell(response['message'])
+    for action in response.get('uiActions') or []:
+        kind = action.get('type')
+        if kind == 'message':
+            tell(action['text'])
+        elif kind == 'copy':
+            QGuiApplication.clipboard().setText(action['text'])
+            if hasattr(status, 'showMessage'):
+                status.showMessage('Копирано.', 4000)
+        elif kind == 'open-archive' and hasattr(window, 'archive'):
+            window.side.show_tab('archive') if hasattr(window, 'side') else None
+            window.archive.go(action['archiveId'], action.get('relativePath', ''))
+        elif kind == 'open-settings' and hasattr(window, 'settings'):
+            window.settings({'appearance': 'look', 'customization': 'view', 'plugins': 'plugins', 'language': 'language', 'diagnostics': 'about'}.get(action.get('tab'), 'plugins'))
+        elif kind == 'open-contribution' and hasattr(window, 'open_plugin_tool'):
+            window.open_plugin_tool(plugin_id, action['contributionId'])
+        elif kind == 'refresh' and action.get('target') == 'archive' and hasattr(window, 'archive'):
+            window.archive.refresh()
+        elif kind == 'navigate' and hasattr(window, 'side'):
+            window.side.show_tab({'plans': 'groups'}.get(action.get('route'), 'archive'))
+
+
+def contribution(app, plugin_id, contribution_id):
+    """(plugin, contribution) as the engine lists them, with the published fields."""
+    for p in app.plugins.list():
+        if p['id'] == plugin_id:
+            for c in p['contributions']:
+                if c['id'] == contribution_id:
+                    return p, c
+    raise ValueError('Полето на плъгина вече не е налично. Включи плъгина отново от Настройки › Плъгини.')
+
+
+class PluginTool(QWidget):
+    """A plugin's tool in the work area (variant 1): settings left, results right."""
+    status = Signal(str)
+
+    def __init__(self, app, plugin_id, contribution_id, parent=None):
+        super().__init__(parent)
+        from Interface.quality_tool import section
+        self.setObjectName('qualitytool')
+        self.setAttribute(Qt.WA_StyledBackground)
+        self.app, self.plugin_id, self.contribution_id, self.ids = app, plugin_id, contribution_id, []
+        plugin, entry = contribution(app, plugin_id, contribution_id)
+        self.title = entry.get('title') or plugin['name']
+        self.setStyleSheet('QWidget#qleft{background:#252525} QFrame#qsection{border-bottom:1px solid #3a3a3a} QLabel#qhead{font-weight:600;color:#cccccc}'
+                           ' QWidget#qualitytool{background:#1e1e1e} QFrame#pluginrow{background:#2a2a2a;border-radius:4px}'
+                           ' QComboBox,QDoubleSpinBox{background:#2a2a2a;border:1px solid #3a3a3a;border-radius:4px;padding:1px 4px}')
+        self.header = ToolHeader('Плъгин', '', ())  # the puzzle icon marks a plugin's tool
+        tag = QLabel()
+        tag.setObjectName('muted')
+        tag.setText(tag.fontMetrics().elidedText(self.title, Qt.ElideRight, 150))
+        tag.setToolTip(self.title + '\n' + f"Плъгин · {plugin['name']} {plugin['version']}")
+        tag.setStyleSheet('border:1px solid #444;border-radius:8px;padding:0 6px;font-size:8pt')
+        self.header.layout().insertWidget(1, tag)
+        context = lambda: dict(ids=list(self.ids)) if self.ids else {}
+        self.left = PluginForm(app, plugin_id, contribution_id, context)
+        self.left.narrow = True
+        self.right = PluginForm(app, plugin_id, contribution_id, context)
+        self.right.fields = self.left.fields  # one set of values: a command on the right sends the settings on the left
+        self.activity = None
+        activity_entry = next((c for c in plugin['contributions'] if c['slot'] == 'tool-activity'), None)
+
+        column = QWidget()
+        column.setObjectName('qleft')
+        col = QVBoxLayout(column)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(0)
+        col.addWidget(self.header)
+        body = QWidget()
+        body.setObjectName('qleft')
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(8, 6, 8, 8)
+        lay.setSizeConstraint(QLayout.SetMinimumSize)
+        description = QLabel(entry.get('description', ''))
+        description.setObjectName('muted')
+        description.setWordWrap(True)
+        description.setVisible(bool(entry.get('description')))
+        self.files = QLabel()
+        self.files.setObjectName('muted')
+        lay.addWidget(description)
+        lay.addWidget(self.files)
+        lay.addWidget(self.left)
+        if activity_entry is not None:
+            box, box_lay = section(activity_entry.get('title') or 'Незавършена работа')
+            box.setContentsMargins(-8, 0, -8, 0)
+            self.activity = PluginForm(app, plugin_id, activity_entry['id'], context)
+            self.activity.narrow = True
+            self.activity_id = activity_entry['id']
+            box_lay.addWidget(self.activity)
+            lay.addWidget(box)
+        lay.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidget(body)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.viewport().setObjectName('pluginviewport')
+        scroll.setStyleSheet('QScrollArea{background:#252525;border:none} QWidget#pluginviewport{background:#252525}')  # a bare rule would paint every button
+        col.addWidget(scroll, 1)
+        column.setFixedWidth(250)  # as the other tools: the window opens to the right from this width
+        body.setMaximumWidth(250 - 10)
+
+        self.right_part = QWidget()
+        right = QHBoxLayout(self.right_part)
+        right.setContentsMargins(0, 0, 0, 0)
+        line = QFrame()
+        line.setObjectName('divider')
+        line.setFixedWidth(1)
+        right.addWidget(line)
+        right_scroll = QScrollArea()
+        holder = QWidget()
+        holder.setObjectName('pluginright')
+        holder.setAttribute(Qt.WA_StyledBackground)
+        holder.setStyleSheet('QWidget#pluginright{background:#1e1e1e}')
+        holder_lay = QVBoxLayout(holder)
+        holder_lay.setContentsMargins(8, 8, 8, 8)
+        holder_lay.addWidget(self.right)
+        holder_lay.addStretch(1)
+        right_scroll.setWidget(holder)
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.NoFrame)
+        right.addWidget(right_scroll, 1)
+        self.right_part.hide()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(column)
+        row.addWidget(self.right_part, 1)
+        self.wide = 900
+        events(app).event.connect(self._event)
+        self.draw(entry.get('elements', []))
+        if activity_entry is not None:
+            self.activity.render(activity_entry.get('elements', []))
+
+    from Interface.quality_tool import QualityTool as _Q
+    _holder, _open_chart, _fit_in_area = _Q._holder, _Q._open_chart, _Q._fit_in_area
+    del _Q
+
+    def draw(self, elements):
+        light = [e for e in elements if not heavy(e)]
+        heavy_ones = [e for e in elements if heavy(e)]
+        self.left.render(light)
+        self.right.render(heavy_ones)
+        self.right.fields = self.left.fields = {**self.left.fields, **self.right.fields}
+        self._open_chart(bool(heavy_ones))
+
+    def _event(self, item):
+        try:
+            if item.get('plugin') != self.plugin_id:
+                return
+            if item.get('name') == 'plugin.ui.changed':
+                if item.get('contribution') == self.contribution_id:
+                    self.draw(item.get('elements') or [])
+                elif self.activity is not None and item.get('contribution') == self.activity_id:
+                    self.activity.render(item.get('elements') or [])
+            elif item.get('name') == 'plugin.message':
+                self.status.emit(item.get('message', ''))
+        except RuntimeError:  # the window was closed
+            pass
+
+    def set_files(self, ids):
+        """The archive choice goes to the plugin (as when it was opened from the tools)."""
+        self.ids = list(ids)
+        self.files.setText(f'{len(self.ids)} файла от архива' if self.ids else '')
+        self.files.setVisible(bool(self.ids))
+        if not hasattr(self, 'later'):
+            self.later = QTimer(self, singleShot=True, interval=400, timeout=self.activate)
+        self.later.start()
+
+    def activate(self):
+        context = dict(ids=list(self.ids)) if self.ids else {}
+        def work():
+            return self.app.plugins.activate(self.plugin_id, self.contribution_id, context)
+        def done(response):
+            try:
+                respond(self, self.app, self.plugin_id, response, quiet=True)
+            except RuntimeError:
+                pass
+        background(work, done, lambda error: self.status.emit(f'{self.title}: {error}'))
+
+
+# Stage 2: the other places where plugins show their fields ------------------------------------
+def approved(app, slot):
+    """(plugin, contribution) of the enabled plugins allowed to show an interface, for one place."""
+    try:
+        plugins = app.plugins.list()
+    except Exception:
+        return []
+    return [(p, c) for p in plugins if p.get('enabled') and p.get('uiAllowed') for c in p.get('contributions', []) if c.get('slot') == slot]
+
+
+def context_for(plugin, archive_id=None, ids=()):
+    """What a plugin is told about the choice; the files only when it may read the archive."""
+    value = {}
+    if archive_id:
+        value['archiveId'] = archive_id
+    if ids and any(r.get('id') == 'archive.read' for r in plugin.get('permissions', [])):
+        value['ids'] = list(ids)[:50000]
+    return value
+
+
+class PluginPanel(QScrollArea):
+    """One plugin field set in a scrolling page (an archive tab, a picture's side panel, a settings box)."""
+    def __init__(self, app, plugin, entry, context=None, parent=None):
+        super().__init__(parent)
+        self.app, self.plugin, self.entry = app, plugin, entry
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        body = QWidget()
+        body.setObjectName('pluginpanel')
+        body.setAttribute(Qt.WA_StyledBackground)
+        body.setStyleSheet('QWidget#pluginpanel{background:#252525} QFrame#pluginrow{background:#2a2a2a;border-radius:4px}')
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(10, 8, 10, 10)
+        lay.setSizeConstraint(QLayout.SetMinimumSize)
+        head = QLabel(entry.get('title') or plugin['name'])
+        head.setStyleSheet('font-weight:600;color:#cccccc')
+        head.setToolTip(f"Плъгин · {plugin['name']} {plugin['version']}")
+        lay.addWidget(head)
+        if entry.get('description'):
+            text = QLabel(entry['description'])
+            text.setObjectName('muted')
+            text.setWordWrap(True)
+            lay.addWidget(text)
+        self.form = PluginForm(app, plugin['id'], entry['id'], context or (lambda: {}))
+        self.form.render(entry.get('elements', []))
+        lay.addWidget(self.form)
+        lay.addStretch(1)
+        self.setWidget(body)
+        events(app).event.connect(self._event)
+
+    def _event(self, item):
+        try:
+            if item.get('name') == 'plugin.ui.changed' and item.get('plugin') == self.plugin['id'] and item.get('contribution') == self.entry['id']:
+                self.form.render(item.get('elements') or [])
+        except RuntimeError:
+            pass
+
+    def activate(self, context):
+        plugin, entry = self.plugin['id'], self.entry['id']
+        def work():
+            return self.app.plugins.activate(plugin, entry, context)
+        def done(response):
+            try:
+                respond(self, self.app, plugin, response, quiet=True)
+            except RuntimeError:
+                pass
+        background(work, done, lambda error: None)
+
+
+class HeaderChip(QPushButton):
+    """A plugin's short state in the top bar (its text and metric fields); a click opens its settings."""
+    def __init__(self, app, plugin, entry, open_settings):
+        super().__init__()
+        self.app, self.plugin, self.entry = app, plugin, entry
+        self.setObjectName('pluginchip')
+        self.setCursor(Qt.PointingHandCursor)
+        self.setStyleSheet('QPushButton#pluginchip{background:transparent;border:1px solid #3a3a3a;border-radius:9px;padding:1px 8px;font-size:8pt;color:#cfcfcf}'
+                           'QPushButton#pluginchip:hover{border-color:#555}')
+        self.clicked.connect(lambda: open_settings(plugin['id']))
+        self.draw(entry.get('elements', []))
+        events(app).event.connect(self._event)
+
+    def draw(self, elements):
+        parts, tips, tone = [], [], None
+        def visit(items):
+            nonlocal tone
+            for e in items:
+                if e.get('visible') is False:
+                    continue
+                if e['type'] == 'group':
+                    visit(e.get('children', []))
+                elif e['type'] in ('text', 'metric') and e.get('value') not in (None, ''):
+                    parts.append(f"{e['value']}{(' ' + e['unit']) if e.get('unit') else ''}")
+                    tips.append(f"{e.get('label') or ''} {e['value']}".strip())
+                    tone = e.get('tone') if e.get('tone') in TONES else tone
+        visit(elements)
+        name = self.entry.get('title') or self.plugin['name']
+        parts = [x for x in parts if x != name]  # the name is said once
+        text = name + ((' · ' + ' · '.join(parts)) if parts else '')
+        self.setText(self.fontMetrics().elidedText(text, Qt.ElideRight, 220))
+        self.setToolTip(name + ('\n' + '\n'.join(tips) if tips else '') + '\nКлик: настройките на плъгина')
+        if tone:
+            self.setStyleSheet(self.styleSheet() + f'QPushButton#pluginchip{{color:{TONES[tone]}}}')
+
+    def _event(self, item):
+        try:
+            if item.get('name') == 'plugin.ui.changed' and item.get('plugin') == self.plugin['id'] and item.get('contribution') == self.entry['id']:
+                self.draw(item.get('elements') or [])
+        except RuntimeError:
+            pass
+
+
+class PluginPlaces(QObject):
+    """Keeps the plugins' places in the main window in step with the enabled plugins:
+    archive tabs in the right panel, chips in the top bar, the strip under the archive address,
+    the quality tool's plugin section and the buttons beside pictures."""
+    def __init__(self, window):
+        super().__init__(window)
+        self.window, self.app = window, window.app
+        self.tabs, self.chips, self.anchors = {}, [], []
+        events(self.app).event.connect(self._event)
+        self.later = QTimer(self, singleShot=True, interval=500, timeout=self._activate_archive)
+        window.archive.selectionChanged.connect(lambda *_: self.later.start())
+        self.sync()
+
+    def _event(self, item):
+        if item.get('name') in ('plugins.changed', 'plugin.ui.removed'):
+            QTimer.singleShot(0, self.sync)
+
+    def _archive_context(self, plugin):
+        archive = self.window.archive
+        return context_for(plugin, getattr(archive, 'archive', None), archive.chosen_ids())
+
+    def sync(self):
+        w = self.window
+        # Archive tabs
+        wanted = {f"plugin:{p['id']}:{c['id']}": (p, c) for p, c in approved(self.app, 'archive')}
+        for key in [k for k in self.tabs if k not in wanted]:
+            w.side.remove_panel(key)
+            self.tabs.pop(key)
+        for key, (p, c) in wanted.items():
+            if key not in self.tabs:
+                panel = PluginPanel(self.app, p, c, lambda p=p: self._archive_context(p))
+                self.tabs[key] = panel
+                w.side.add_panel(key, c.get('title') or p['name'], panel)
+        # Chips in the top bar
+        for chip in self.chips:
+            chip.deleteLater()
+        self.chips = []
+        for p, c in approved(self.app, 'header'):
+            chip = HeaderChip(self.app, p, c, self.open_settings)
+            w.top.plugin_row.addWidget(chip)
+            self.chips.append(chip)
+        # The strip under the archive address
+        for strip in self.anchors:
+            strip.deleteLater()
+        self.anchors = []
+        for p, c in approved(self.app, 'anchor'):
+            if c.get('anchor') == 'archive.location':
+                form = PluginForm(self.app, p['id'], c['id'], lambda p=p: self._archive_context(p))
+                form.render(c.get('elements', []))
+                strip = QFrame()
+                strip.setObjectName('pluginstrip')
+                strip.setStyleSheet('QFrame#pluginstrip{border-bottom:1px solid #3a3a3a}')
+                lay = QVBoxLayout(strip)
+                lay.setContentsMargins(8, 4, 8, 4)
+                lay.addWidget(form)
+                events(self.app).event.connect(lambda item, form=form, p=p, c=c: self._redraw(form, item, p, c))
+                w.archive.anchor_host.addWidget(strip)
+                self.anchors.append(strip)
+        if getattr(w, 'quality', None) is not None:
+            w.quality._plugins()
+        self._activate_archive()
+
+    @staticmethod
+    def _redraw(form, item, plugin, entry):
+        try:
+            if item.get('name') == 'plugin.ui.changed' and item.get('plugin') == plugin['id'] and item.get('contribution') == entry['id']:
+                form.render(item.get('elements') or [])
+        except RuntimeError:
+            pass
+
+    def _activate_archive(self):
+        for panel in self.tabs.values():
+            try:
+                panel.activate(self._archive_context(panel.plugin))
+            except RuntimeError:
+                pass
+
+    def open_settings(self, plugin_id):
+        self.window.settings('plugins')
+        page = next((c for p, c in approved(self.app, 'settings') if p['id'] == plugin_id), None)
+        if page is not None:
+            self.window.settings_window.open_plugin_page(plugin_id, page['id'])
+
+    def decorate(self, image_window, ids=()):
+        """The picture-tools of plugins (viewer-tools) as buttons in the picture's side strip."""
+        for p, c in approved(self.app, 'viewer-tools'):
+            image_window.add_plugin(p, c, lambda p=p: context_for(p, None, ids))

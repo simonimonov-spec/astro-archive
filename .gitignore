@@ -83,3 +83,10 @@ viewer-preferences.json
 # The old local overview contains workstation-specific launch instructions.
 /Прочети ме.txt
 /Archives/
+# Beta 2: own data, plugins and release identity stay on the computer
+/Data/
+/Plugins/
+/data-location.json
+/release.json
+/tests/
+/Rust/*/target/

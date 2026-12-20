@@ -86,7 +86,7 @@ class Viewer:
 
     @staticmethod
     def _size(frame):
-        return frame['data'].nbytes + (frame['cfaCache'][1].nbytes if frame.get('cfaCache') else 0) + len(frame.get('png', b''))
+        return frame['data'].nbytes + len(frame.get('png', b''))
 
     def _memory_used(self):
         return sum(map(self._size, self.frames.values())) + sum(map(self._size, self.buffer.values()))
@@ -141,10 +141,12 @@ class Viewer:
         import base64
         import numpy as np
         from PIL import Image
+        from Core.imaging_native import to_bytes
         data,header,_=pixels(path);info=bayer_info(header,data.shape) if data.ndim==2 else None
-        if info:data=demosaic(data,info)
-        step=max(1,math.ceil(max(data.shape[:2])/edge));display,_=stretch(data[::step,::step],dict(separateRgb=data.ndim==3))
-        stream=io.BytesIO();Image.fromarray((display*255).astype(np.uint8)).save(stream,format='PNG')
+        step=max(1,math.ceil(max(data.shape[:2])/edge))
+        data=demosaic(data,info,step) if info else data[::step,::step]  # only the pixels shown are interpolated
+        display,_=stretch(data,dict(separateRgb=data.ndim==3))
+        stream=io.BytesIO();Image.fromarray(to_bytes(display)).save(stream,format='PNG')
         return dict(image='data:image/png;base64,'+base64.b64encode(stream.getvalue()).decode())
     def trim(self):
         with self.lock:
@@ -178,35 +180,34 @@ class Viewer:
     def _render_frame(self,f,options,edge,debayer,pattern):
         import numpy as np
         from PIL import Image
+        from Core.imaging_native import histogram, palette_bytes, to_bytes
         data=f['data'];header=f['header'];width,height=f['shape'][1],f['shape'][0]
         info=bayer_info(header,data.shape,pattern if pattern in ('RGGB','BGGR','GRBG','GBRG') else None) if data.ndim==2 else None
         debayer=bool(info) if debayer is None else bool(debayer and info)
-        if debayer:
-            cache=f.get('cfaCache')
-            if not cache or cache[0]!=info['effective']:
-                cache=(info['effective'],demosaic(data,info));f['cfaCache']=cache
-            data=cache[1]
-        options=dict(options);options.setdefault('separateRgb',data.ndim==3)
+        colour=debayer or data.ndim==3
+        options=dict(options);options.setdefault('separateRgb',colour)
         step=max(1,math.ceil(max(height,width)/(edge or max(height,width))))
         if not edge and data.shape[0]*data.shape[1]>16_000_000:step=max(step,math.ceil(math.sqrt(data.shape[0]*data.shape[1]/16_000_000)))
-        display=data[::step,::step].copy()
+        # Imaging.dll interpolates only the pixels shown, so no full colour copy is kept.
+        display=demosaic(data,info,step) if debayer else data[::step,::step].copy()
         mode=int(options.get('mode',0));channel=int(options.get('channel',0));palette=int(options.get('palette',0))
         if channel and display.ndim==3:display=gray(display) if channel==1 else display[...,min(channel-2,display.shape[-1]-1)]
         rendered,stretch_parameters=stretch(display,options)
-        if rendered.ndim==2 and palette:
-            x=rendered
-            rendered=np.stack([np.clip(3*x-1,0,1),np.clip(3*x,0,1),np.clip(2-3*x,0,1)],axis=-1) if palette==1 else np.stack([x,x,np.sqrt(x)],axis=-1)
-        image=Image.fromarray((rendered*255).astype(np.uint8));stream=io.BytesIO();image.save(stream,format='PNG')
+        # False colour goes straight to 8-bit RGB in Imaging.dll (palette 1, any other non-zero one is 2, as before).
+        image=Image.fromarray(palette_bytes(rendered,1 if palette==1 else 2) if rendered.ndim==2 and palette else to_bytes(rendered));stream=io.BytesIO();image.save(stream,format='PNG')
         f['png']=stream.getvalue();f['previewShape']=(image.height,image.width)
-        linear=data[::max(1,data.shape[0]//400),::max(1,data.shape[1]//400)];channels=[linear[...,i] for i in range(min(3,linear.shape[-1]))] if linear.ndim==3 else [linear]
-        values=linear[np.isfinite(linear)];lo=float(values.min()) if values.size else 0;hi=float(values.max()) if values.size else 1
-        hist=[np.histogram(c[np.isfinite(c)],bins=256,range=(lo,hi if hi>lo else lo+1))[0].tolist() for c in channels]
+        sample=(max(1,data.shape[0]//400),max(1,data.shape[1]//400))
+        linear=demosaic(data,info,sample) if debayer else data[::sample[0],::sample[1]]
+        counts,found=histogram(linear,256,linear.shape[-1] if linear.ndim==3 else 1,'finite',statistics=True)
+        hist=[c.tolist() for c in counts[:3]]
+        lo,hi=(found['minimum'],found['maximum']) if found['finite'] else (0,1)
+        mean,median=found.get('mean',0),found.get('median',0)
         f['preview'] = dict(width=width,height=height,previewWidth=image.width,previewHeight=image.height,
             fits=f['path'].suffix.lower() in FITS,
-            color=data.ndim==3,canDebayer=bool(info),
+            color=colour,canDebayer=bool(info),
             bayerPattern=info['pattern'] if info else '',effectiveBayer=info['effective'] if info else '',stretchParameters=stretch_parameters,
-            histogram=dict(channels=hist,minimum=lo,maximum=hi,low=lo,high=hi,mean=float(np.mean(values)) if values.size else 0,median=float(np.median(values)) if values.size else 0),
-            statistics=dict(mean=float(np.mean(values)) if values.size else 0,median=float(np.median(values)) if values.size else 0),
+            histogram=dict(channels=hist,minimum=lo,maximum=hi,low=lo,high=hi,mean=mean,median=median),
+            statistics=dict(mean=mean,median=median),
             options=options,edge=edge,debayer=debayer,pattern=pattern or 'auto',separateRgb=options.get('separateRgb',False),bitpix=header.get('BITPIX',8),objectName=header.get('OBJECT',''),date=header.get('DATE-OBS',''))
     def pixel(self,ident,x,y):
         import numpy as np
@@ -214,6 +215,19 @@ class Viewer:
         if not 0<=x<data.shape[1] or not 0<=y<data.shape[0]:return dict(values=None)
         return dict(values=[float(v) if np.isfinite(v) else None for v in np.atleast_1d(data[y,x])])
     def header(self,ident):return dict(cards=[f'{k} = {v}' for k,v in self.get(ident)['header'].items()])
+    def shutdown(self):
+        with self.lock:
+            self.nearby = ()
+            self.prefetch_queue.clear()
+            worker = self.worker
+        if worker and worker.is_alive():
+            worker.join()
+        with self.lock:
+            self.frames.clear()
+            self.assets.clear()
+            self.buffer.clear()
+            self.current = self.loading = None
+
     def close(self,ident,comparison=False):
         with self.lock:
             frame=self.frames.get(ident)

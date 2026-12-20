@@ -1,71 +1,123 @@
-"""Portable entry point. Importing this module never launches the application."""
+"""Astro Archive Beta 2. Starts the Qt window directly: no server, no browser."""
 from pathlib import Path
-import json, os, sys, traceback
+import sys
 
 ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 
-def data_folder(root=ROOT):
-    """The database folder named by Backend/Cache/data-location.json, or the default."""
-    default = root / 'Backend' / 'Cache' / 'data'
-    try:
-        with (root / 'Backend' / 'Cache' / 'data-location.json').open(encoding='utf-8-sig') as stream:
-            folder = json.load(stream).get('folder')
-        if isinstance(folder, str) and folder.strip() and Path(folder).is_dir():
-            return Path(folder)
-    except (OSError, ValueError, AttributeError, TypeError):
-        pass
-    return default
+APP_ID = 'AstroArchive.Beta2'  # Windows groups the taskbar button by this, so it shows our logo, not Python's
 
-
-def startup_language(root=ROOT):
-    try:
-        with (data_folder(root) / 'profile.json').open(encoding='utf-8-sig') as stream:
-            return json.load(stream)['preferences']['languageId']
-    except (OSError, ValueError, KeyError, TypeError):
-        return 'en'
-
-
-def startup_text(key, fallback, *arguments):
-    language = startup_language()
-    try:
-        path = ROOT / 'Bridge' / 'Desktop' / 'startup-locales.json'
-        with path.open(encoding='utf-8') as stream:
-            catalogs = json.load(stream)
-        selected = next((messages for code, messages in catalogs.items()
-                         if isinstance(language, str) and code.casefold() == language.casefold()), {})
-        message = selected.get(key) or catalogs['en'][key]
-    except (OSError, ValueError, KeyError, TypeError):
-        message = fallback
-    return message.format(*arguments)
-
-
-class StartupDependencyError(RuntimeError):
-    pass
 
 def main():
-    required=['numpy','scipy','astropy','photutils','PIL']
-    import importlib.util
-    missing=[name for name in required if importlib.util.find_spec(name) is None]
-    if missing:
-        raise StartupDependencyError(startup_text('pythonMissing',
-            'Missing Python dependencies: {0}. Open AstroArchive.exe to check and download them.',
-            ', '.join(missing)))
-    os.environ.setdefault('OMP_NUM_THREADS','1');os.environ.setdefault('OPENBLAS_NUM_THREADS','1');os.environ.setdefault('MKL_NUM_THREADS','1')
-    sys.path.insert(0,str(ROOT))
-    from Bridge.Desktop.host import run
-    run()
+    if sys.platform == 'win32':
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    from Core.native import CoreError, claim_catalog, core_session, load_core
+    from Backend.Foundation import datalocation
+    from Backend.Foundation.runtime import Store
+    import sqlite3
+    from PySide6.QtCore import QProcess, QThreadPool
+    qt = QApplication(sys.argv)
+    qt.setApplicationName('Astro Archive Beta 2')
+    qt.setWindowIcon(QIcon(str(ROOT / 'Interface' / 'assets' / 'logo.ico')))
+    try:
+        core = load_core()
+        with core_session(core) as session_id:
+            try:
+                folder = datalocation.startup_folder()
+                state = claim_catalog(core, session_id, folder)
+                if state < 0:
+                    from Core.desktop.single_instance import activate
+                    if not activate('Astro Archive · Beta 2', pid=-state):
+                        QMessageBox.information(None, qt.applicationName(),
+                            'Каталогът вече се използва. Изчакай отварянето или затварянето на другия прозорец.')
+                    return 0
+                staged = datalocation.check_recovery(folder, state)
+                actions = dict(interface='qt')
+                if staged is not None:
+                    message = 'Проверката на каталога премина успешно.'
+                    if state == 1:
+                        message = 'Предишната сесия е прекъсната. ' + message
+                    if staged:
+                        message += f'\nНезавършени операции в кошчето: {staged}. Провери ги ръчно.'
+                    message += ('\nДа включа ли автоматизациите и наблюдението на папките?'
+                                '\nПри „Не“ те ще останат спрени за тази сесия.')
+                    actions['recoveryPause'] = QMessageBox.question(
+                        None, qt.applicationName(), message, QMessageBox.Yes | QMessageBox.No,
+                        QMessageBox.No) != QMessageBox.Yes
+                from Core.app import App
+                def confirm_restore(reason):
+                    return QMessageBox.question(
+                        None, qt.applicationName(),
+                        f'{reason}\nДа възстановя ли настройките от последното валидно копие?\n'
+                        'Повреденият файл ще бъде запазен. Плъгините ще изискват ново разрешение. '
+                        'Автоматизациите и наблюдението ще останат спрени за тази сесия.',
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+                app = App(store=Store(folder), plugin_folder=ROOT / 'Plugins', desktop_actions=actions,
+                          confirm_restore=confirm_restore)
+            except (OSError, sqlite3.Error, ValueError) as error:
+                raise CoreError(f'Неуспешно отваряне на данните.\n{error}') from error
+            try:
+                result = run_window(qt, app, core, session_id)
+            finally:
+                QThreadPool.globalInstance().waitForDone()
+                app.close()
+            restart = core.astro_core_restart_requested(session_id)
+            if result == 0 and not core.astro_core_mark_clean(session_id):
+                raise CoreError('Неуспешен запис на състоянието при изход.')
+    except CoreError as error:
+        QMessageBox.critical(None, qt.applicationName(), str(error))
+        return 1
+    # Новият процес може да отвори каталога едва след освобождаване на старата сесия.
+    if restart and result == 0:
+        while True:
+            started, _ = QProcess.startDetached(sys.executable, [str(ROOT / 'start.pyw')], str(ROOT))
+            if started:
+                break
+            answer = QMessageBox.critical(None, qt.applicationName(),
+                'Програмата беше затворена, но новият процес не стартира. Да опитам ли отново?',
+                QMessageBox.Retry | QMessageBox.Cancel)
+            if answer != QMessageBox.Retry:
+                return 1
+    return result
 
-if __name__=='__main__':
-    import multiprocessing
-    multiprocessing.freeze_support()
-    try:main()
-    except Exception as error:
-        folder=ROOT/'Backend'/'Cache'/'data';folder.mkdir(parents=True,exist_ok=True)
-        (folder/'startup-error.log').write_text(traceback.format_exc(),encoding='utf-8')
-        if os.name=='nt':
-            import ctypes
-            message = str(error) if isinstance(error, StartupDependencyError) else startup_text(
-                'pythonStartupFailed', 'Astro Archive could not start. See startup-error.log for details.')
-            ctypes.windll.user32.MessageBoxW(0, message, startup_text('windowTitle', 'Astro Archive — Startup'), 16)
-        raise
+
+def run_window(qt, app, core, session_id):
+    from Core.history import History
+    from Interface.worker import busy
+
+    def prepare_exit(restart):
+        if busy():
+            raise ValueError('Има незавършена операция в прозореца. Изчакай я и опитай отново.')
+        suspend = False
+        if app.jobs.can_suspend():
+            from PySide6.QtWidgets import QMessageBox
+            suspend = QMessageBox.question(window,'Прекъсване на задачите',
+                'Да спра ли задачите и да ги запазя за продължаване от меню „Задачи“ при следващото отваряне?',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+            if not suspend:
+                return False
+        app.jobs.begin_restart(suspend=suspend)
+        if not core.astro_core_begin_exit(session_id, restart):
+            app.jobs.abort_restart()
+            raise ValueError('Ядрото не прие заявката за затваряне.')
+
+    from Interface import translate
+    translate.install(translate.chosen(app.settings.value.get('preferences')))  # before any window is built
+    from Interface.main_window import MainWindow
+    from Interface import theme
+    qt.setStyleSheet(theme.STYLE)  # every window and dialog gets the same look, not only the main window
+    from Interface import themer
+    themer.apply(app.settings.value.get('preferences'))  # the saved theme, on every window
+    window = MainWindow(app, History())
+    window.prepare_exit = prepare_exit
+    window.show()
+    return qt.exec()
+
+
+if __name__ == '__main__':
+    sys.exit(main())

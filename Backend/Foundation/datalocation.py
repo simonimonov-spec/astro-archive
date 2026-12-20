@@ -8,14 +8,14 @@ import json, os, shutil, sqlite3
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[2]
-CACHE=ROOT/'Backend'/'Cache'/'data'
-POINTER=ROOT/'Backend'/'Cache'/'data-location.json'
+CACHE=ROOT/'Data'  # Beta 2: its own data
+POINTER=ROOT/'data-location.json'
 DATABASE='catalog.sqlite3'
 # Exact database file names; never match by prefix (catalog.sqlite3.bak must stay put).
 DATABASE_FILES=(DATABASE,DATABASE+'-wal',DATABASE+'-shm',DATABASE+'-journal')
 # Program-owned entries that travel with the database. Everything else
 # (browser, window placement, desktop session, launcher files, Updates, user files) stays put.
-OWNED_FILES=('profile.json','archive-check.json','viewer-preferences.json','plugin-catalog.json')
+OWNED_FILES=('profile.json','profile.backup.json','profile.history.json','archive-check.json','viewer-preferences.json','plugin-catalog.json')
 OWNED_DIRS=('Reports','Coverage','Recovery','Trash','TrashPreview','Exports','PluginWork','Plugins','RemovedPlugins')
 
 def _write(pointer:Path,value):
@@ -46,6 +46,56 @@ def current_folder(pointer:Path=None,default:Path=None)->Path:
     if folder and not _same(current,default) and not current.is_dir():
         raise ValueError(f'Папката с базата данни не е намерена: {current}. Свържи диска или върни мястото по подразбиране.')
     return current
+
+def startup_folder():
+    """При старт не замествай нечетим указател с празен каталог."""
+    try:
+        data = json.loads(POINTER.read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        data = {'folder': None}
+    if not isinstance(data, dict) or 'folder' not in data:
+        raise ValueError(f'Невалидно местоположение в {POINTER}')
+    folder = data.get('folder')
+    if folder is not None and (not _text(folder) or not Path(folder).is_absolute()):
+        raise ValueError(f'Невалидна папка в {POINTER}')
+    if folder is None:
+        CACHE.mkdir(parents=True, exist_ok=True)
+    return Path(folder or CACHE).resolve(strict=True)
+
+
+def check_recovery(folder, state):
+    """SQLite възстановява журнала при отваряне. Не изтривай WAL или временни файлове."""
+    path = folder / DATABASE
+    if not path.is_file():
+        if (state != 2 or folder != CACHE.resolve() or (folder / 'profile.backup.json').exists()
+                or (folder / 'profile.history.json').exists()
+                or ((folder / 'profile.json').exists() and not _language_only(folder))
+                or any((folder / name).exists() for name in DATABASE_FILES[1:])):
+            raise ValueError(f'Липсва каталогът {path}. Няма да се създаде празна база.')
+        return None
+    if path.stat().st_size == 0:
+        raise ValueError(f'Каталогът е празен: {path}')
+    db = sqlite3.connect(path.as_uri() + '?mode=rw', uri=True)
+    try:
+        db.execute('PRAGMA query_only=ON')
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if 'files' not in tables:
+            raise ValueError(f'Липсва таблицата на кадрите в {path}')
+        staged = db.execute("SELECT count(*) FROM trash WHERE state='staged'").fetchone()[0] if 'trash' in tables else 0
+        if (state != 0 or staged) and db.execute('PRAGMA quick_check(1)').fetchone() != ('ok',):
+            raise ValueError(f'Каталогът не премина проверката: {path}')
+    finally:
+        db.close()
+    return staged if state == 1 or staged else None
+
+
+def _language_only(folder):
+    """Първоначалният избор на език може да предхожда създаването на базата."""
+    data = json.loads((folder / 'profile.json').read_text(encoding='utf-8-sig'))
+    return (isinstance(data, dict) and set(data) == {'preferences'}
+            and isinstance(data['preferences'], dict) and set(data['preferences']) == {'languageId'}
+            and isinstance(data['preferences']['languageId'], str))
+
 
 def pending(pointer:Path=None)->str|None:
     """Read-only: the folder waiting to become the database folder at next start."""

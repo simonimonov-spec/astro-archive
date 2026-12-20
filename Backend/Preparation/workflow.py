@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json, os, shutil
 from pathlib import Path
-from Backend.Foundation.runtime import ROOT, digest
+from Backend.Foundation.runtime import ROOT, digest, stream_digest
 from Backend.Fits.images import component
 from Backend.Preparation.artifacts import Artifacts
 
@@ -21,9 +21,8 @@ class Workflow:
         return folder
     def export(self,ids,folder,cancel,progress,format='original'):
         import numpy as np
-        from astropy.io import fits
         from PIL import Image
-        from Backend.Fits.images import pixels
+        from Backend.Fits.images import pixels,write_fits
         folder=self.validate_folder(folder);copied=[]
         for n,ident in enumerate(dict.fromkeys(ids),1):
             if cancel.is_set():raise InterruptedError()
@@ -33,16 +32,16 @@ class Workflow:
             target=folder/(stem+extension)
             if target.exists():target=folder/(stem+'-'+ident[:8]+extension)
             if target.exists():raise FileExistsError('Изходният файл вече съществува.')
-            owned=False
+            owned=False;copied_sha=None
             try:
                 descriptor=os.open(target,os.O_CREAT|os.O_EXCL|os.O_WRONLY|getattr(os,'O_BINARY',0));owned=True
                 with os.fdopen(descriptor,'wb') as output:
                     if format=='original':
-                        with source.open('rb') as src:shutil.copyfileobj(src,output,4*1024*1024)
+                        with source.open('rb') as src:copied_sha=stream_digest(src,cancel,output)  # one read of the source
                     elif format=='fits':
                         data,header,_=pixels(source,dtype=None)
                         if data.ndim==3:data=np.moveaxis(data,-1,0)
-                        fits.PrimaryHDU(data,header=fits.Header(header)).writeto(output)
+                        write_fits(output,[(data,header,None)])
                     elif format in ('tiff','png'):
                         data,_,_=pixels(source,dtype=None)
                         integral=bool(np.all(np.isfinite(data)) and data.min()>=0 and np.all(data==np.floor(data)))
@@ -60,7 +59,7 @@ class Workflow:
                     elif format=='npz':
                         data,header,_=pixels(source,dtype=None);np.savez_compressed(output,image=data,header=json.dumps(header,default=str))
                     else:raise ValueError('Неподдържан формат за изображения.')
-                if format=='original' and digest(target)!=digest(source):raise OSError('Копието не съвпада.')
+                if format=='original' and digest(target)!=copied_sha:raise OSError('Копието не съвпада.')
                 copied.append(str(target))
             except BaseException:
                 # Only this export's newly created target can be removed.

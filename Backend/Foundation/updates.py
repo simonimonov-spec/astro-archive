@@ -3,10 +3,26 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
+import subprocess
 import threading
-from Bridge.Plugins.downloads import fetch, REPOSITORY
+import uuid
+from pathlib import Path
+from Core.plugins.downloads import fetch, REPOSITORY
 from Backend.Foundation.runtime import CACHE
 from Backend.Foundation.update_download import package_for, download
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def release_identity():
+    """The release ZIP carries release.json (tag and publish time); a source copy has none and claims no version."""
+    try:
+        known = json.loads((ROOT / 'release.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        known = {}
+    return (os.environ.get('ASTRO_ARCHIVE_RELEASE_TAG') or known.get('tag'),
+            os.environ.get('ASTRO_ARCHIVE_RELEASE_CUTOFF') or known.get('published'))
 
 
 def beta_version(tag):
@@ -42,7 +58,10 @@ class Updates:
         self.lock = threading.RLock()
         self.folder=folder or CACHE/'Updates';self.release=None;self.task_id=None
         self.transfer=dict(phase='idle',received=0,total=0,percent=0)
-        self.value = dict(current=os.environ.get('ASTRO_ARCHIVE_RELEASE_TAG') or 'Изходно копие', checked=False, available=False)
+        self.value = dict(current=release_identity()[0] or 'Изходно копие', checked=False, available=False)
+        # stages of finished updates (a copy of Python and the updater) are no longer needed
+        for stage in Path(self.folder).glob('stage-*') if Path(self.folder).is_dir() else ():
+            if (stage / 'done').is_file():shutil.rmtree(stage, ignore_errors=True)
 
     def check(self):
         with self.lock:
@@ -50,7 +69,7 @@ class Updates:
                 releases = json.loads(fetch(f'https://api.github.com/repos/{REPOSITORY}/releases?per_page=100', 2_000_000))
                 published = sorted((r for r in releases if not r.get('draft') and r.get('published_at')), key=lambda r:r['published_at'], reverse=True)
                 latest = published[0] if published else None
-                cutoff = os.environ.get('ASTRO_ARCHIVE_RELEASE_CUTOFF')
+                cutoff = release_identity()[1]
                 current = self.value['current']
                 self.release = select_update(published, current, cutoff) if cutoff else latest
                 self.value = dict(current=current, checked=True, available=bool(cutoff and self.release),
@@ -83,7 +102,11 @@ class Updates:
                 except Exception as error:
                     with self.lock:self.transfer.update(phase='error',problem=str(error))
                     raise
-            try:self.task_id=submit('archive','Изтегляне на нова версия',work,'important')['taskId']
+            # Преди старт само опашката променя тази заявка. Не вземаме
+            # Updates.lock в обратен ред под Jobs.lock.
+            transfer = self.transfer
+            try:self.task_id=submit('archive','Изтегляне на нова версия',work,'important',
+                                    on_skip=lambda: transfer.update(phase='cancelled'))['taskId']
             except Exception:
                 self.transfer.update(phase='error',problem='Изтеглянето не може да започне. Опитай отново.');raise
             return self.status()
@@ -93,3 +116,20 @@ class Updates:
             if self.transfer['phase']!='complete' or not Path(self.transfer['path']).is_file():raise ValueError('Няма завършено изтегляне.')
             os.startfile(str(Path(self.transfer['path']).parent))
             return dict(opened=True)
+    def install(self):
+        """Start the updater on the downloaded package; the program must then close (it restarts by itself).
+        The updater runs from a copy of the bundled Python so that .runtime can be replaced as well."""
+        with self.lock:
+            package=package_for(self.release)
+            if self.transfer['phase']!='complete' or not package or not Path(self.transfer['path']).is_file():
+                raise ValueError('Няма завършено изтегляне на новата версия.')
+            stage=Path(self.folder)/('stage-'+uuid.uuid4().hex[:12])
+            python=stage/'python';python.mkdir(parents=True)
+            for item in (ROOT/'.runtime'/'python').iterdir():
+                if item.is_file():shutil.copy2(item,python/item.name)
+            shutil.copy2(ROOT/'Tools'/'apply_update.py',stage/'apply_update.py')
+            subprocess.Popen([str(python/'pythonw.exe'),str(stage/'apply_update.py'),str(os.getpid()),str(ROOT),
+                              str(Path(self.transfer['path'])),package['sha256']],cwd=stage,
+                             creationflags=0x00000008|0x00000200)  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            self.transfer.update(phase='installing')
+            return dict(started=True)

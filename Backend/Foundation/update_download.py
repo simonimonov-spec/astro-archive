@@ -17,7 +17,7 @@ def package_for(release):
     packages=[]
     for asset in release.get('assets',[]):
         name=asset.get('name','');digest=asset.get('digest','');size=asset.get('size')
-        if not isinstance(name,str) or not re.fullmatch(r'AstroArchive_[A-Za-z0-9_.-]+_Windows_x64\.zip',name):continue
+        if not isinstance(name,str) or not re.fullmatch(r'AstroArchive2?_[A-Za-z0-9_.-]+_Windows_x64\.zip',name):continue
         url=f'https://github.com/{REPOSITORY}/releases/download/{tag}/{name}'
         if asset.get('browser_download_url')!=url or type(size) is not int or not 0<size<=MAX_BYTES:continue
         if not isinstance(digest,str) or not re.fullmatch(r'sha256:[a-fA-F0-9]{64}',digest):continue

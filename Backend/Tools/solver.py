@@ -3,20 +3,20 @@
 
 A picture needs a hint: coordinates in the header, or an object name that Sesame (CDS)
 knows. There is no blind solving. The stars come online from Gaia DR3 (ESA TAP, no
-account); the requests carry only sky coordinates or the object name. The stars of the
+account, or its VizieR mirror at CfA when ESA is down); the requests carry only sky coordinates or the object name. The stars of the
 picture are matched by the shape of their triangles, then a TAN projection is fitted.
 Constellations, named stars and objects come from Backend/Tools/data/sky.json
 (d3-celestial, BSD-3-Clause). The archive file changes only when "write to header" is on.
 """
 from __future__ import annotations
-import csv, functools, io, itertools, json, math, os, shutil, time, urllib.parse, urllib.request
+import csv, functools, io, json, math, os, shutil, time, urllib.parse, urllib.request
 from pathlib import Path
 
 GAIA = 'https://gea.esac.esa.int/tap-server/tap/sync'
 # The CfA mirror of Sesame first: some Windows systems lack the root certificate of cds.unistra.fr.
 SESAMES = ('https://vizier.cfa.harvard.edu/viz-bin/nph-sesame/-oI/A?', 'https://cds.unistra.fr/cgi-bin/nph-sesame/-oI/A?')
 SKY = Path(__file__).with_name('data') / 'sky.json'
-IMAGE_STARS, SKY_STARS, MINIMUM = 20, 40, 8   # triangles from the brightest; matches needed
+MINIMUM = 8   # matches needed (the same in Rust/Imaging/src/sky.rs)
 
 
 def fetch(url, data=None):
@@ -50,16 +50,43 @@ def sesame(name, get=fetch):
         return None
 
 
+# Gaia DR3 at ESA first; when ESA is down (it answers with an HTML page), the same catalogue from
+# the VizieR mirror at CfA. Both get only the sky circle.
+VIZIER = 'https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?'
+
+
 @functools.lru_cache(maxsize=64)
 def gaia(ra, dec, radius, count=300, get=fetch):
     """The brightest Gaia DR3 stars in a circle: [(ra, dec)], brightest first."""
     limit = 16 if radius < .5 else 14.5 if radius < 1 else 13 if radius < 2 else 11 if radius < 3 else 9
     query = (f"SELECT TOP {int(count)} ra, dec FROM gaiadr3.gaia_source WHERE 1=CONTAINS(POINT('ICRS',ra,dec),"
              f"CIRCLE('ICRS',{ra:.6f},{dec:.6f},{radius:.4f})) AND phot_g_mean_mag<{limit} ORDER BY phot_g_mean_mag")
-    rows = list(csv.reader(io.StringIO(get(GAIA, dict(REQUEST='doQuery', LANG='ADQL', FORMAT='csv', QUERY=query)))))
-    if not rows or rows[0][:2] != ['ra', 'dec']:
-        raise ValueError('Каталогът Gaia не отговори както се очаква.')
-    return tuple((float(a), float(b)) for a, b, *_ in rows[1:] if a and b)
+    try:
+        rows = list(csv.reader(io.StringIO(get(GAIA, dict(REQUEST='doQuery', LANG='ADQL', FORMAT='csv', QUERY=query)))))
+        if rows and rows[0][:2] == ['ra', 'dec']:
+            return tuple((float(a), float(b)) for a, b, *_ in rows[1:] if a and b)
+    except (ValueError, csv.Error):
+        pass
+    try:
+        return _vizier(ra, dec, radius, limit, count, get)
+    except ValueError:
+        raise ValueError('Каталогът Gaia не отговаря сега (нито ESA, нито огледалото му в VizieR). Опитай по-късно.') from None
+
+
+def _vizier(ra, dec, radius, limit, count, get):
+    text = get(VIZIER + urllib.parse.urlencode({'-source': 'I/355/gaiadr3', '-c': f'{ra:.6f} {dec:+.6f}', '-c.rd': f'{radius:.4f}',
+                                                '-out': 'RA_ICRS,DE_ICRS', '-sort': 'Gmag', '-out.max': str(int(count)),
+                                                'Gmag': f'<{limit}', '-out.form': '|'}), None)
+    lines = text.splitlines()
+    if 'RA_ICRS|DE_ICRS' not in lines:
+        raise ValueError('VizieR')
+    stars = []
+    for line in lines[lines.index('RA_ICRS|DE_ICRS') + 3:]:
+        parts = line.split('|')
+        if len(parts) < 2 or not parts[0].strip():
+            break
+        stars.append((float(parts[0]), float(parts[1])))
+    return tuple(stars)
 
 
 def hints(header, use_header=True):
@@ -101,78 +128,20 @@ def unproject(xi, eta, ra0, dec0):
     return np.degrees(ra) % 360, np.degrees(dec)
 
 
-def _triangles(points, count):
-    """Shape of every triangle of the brightest points: (b/c, a/c) and its corners in a fixed order."""
-    import numpy as np
-    shapes, corners = [], []
-    for trio in itertools.combinations(range(min(count, len(points))), 3):
-        sides = sorted((math.dist(points[trio[(k + 1) % 3]], points[trio[(k + 2) % 3]]), trio[k]) for k in range(3))
-        if sides[2][0] <= 0 or sides[0][0] < .05 * sides[2][0]:
-            continue
-        shapes.append((sides[0][0] / sides[2][0], sides[1][0] / sides[2][0]))
-        corners.append([corner for _, corner in sides])  # opposite the short, middle, long side
-    return np.array(shapes).reshape(-1, 2), np.array(corners, int).reshape(-1, 3)
-
-
-def _affine(source, target):
-    import numpy as np
-    matrix, *_ = np.linalg.lstsq(np.c_[source, np.ones(len(source))], target, rcond=None)
-    return matrix  # 3x2: [x, y, 1] @ matrix = (xi, eta)
-
-
 def match(image, sky, expected=None):
     """Affine map image pixels -> tangent plane, and the matched pairs; None when no match.
 
     ``expected`` is the scale from the header in degrees per pixel; a match must keep it within 15 %.
+    The triangle search and the fit run in Imaging.dll (Rust/Imaging/src/sky.rs).
     """
-    import numpy as np
-    from scipy.spatial import cKDTree
-    if len(image) < 6 or len(sky) < 6:
-        return None
-    image_shapes, image_corners = _triangles(image, IMAGE_STARS)
-    sky_shapes, sky_corners = _triangles(sky, SKY_STARS)
-    if not len(image_shapes) or not len(sky_shapes):
-        return None
-    near = cKDTree(sky_shapes).query_ball_point(image_shapes, .006)
-    stars, test = cKDTree(sky), image[:60]
-    best = (0, None)
-    for index, found in enumerate(near):
-        for other in found[:8]:
-            matrix = _affine(image[image_corners[index]], sky[sky_corners[other]])
-            values = np.linalg.svd(matrix[:2], compute_uv=False)
-            if values[1] <= 0 or values[0] / values[1] > 1.08:   # a picture is a rotation and a scale
-                continue
-            if expected and abs(values[0] / expected - 1) > .15:
-                continue
-            distance, _ = stars.query(np.c_[test, np.ones(len(test))] @ matrix)
-            count = int((distance < 3 * values[0]).sum())
-            if count > best[0]:
-                best = (count, matrix)
-    if best[0] < MINIMUM:
-        return None
-    return refine(image, sky, best[1])
+    from Core.imaging_native import sky_match
+    return sky_match(image, sky, expected)
 
 
 def refine(image, sky, matrix):
     """Fit again on every star that lands on a catalogue star; None when the fit is loose."""
-    import numpy as np
-    from scipy.spatial import cKDTree
-    stars = cKDTree(sky)
-    for _ in range(3):
-        scale = math.sqrt(abs(np.linalg.det(matrix[:2])))
-        distance, nearest = stars.query(np.c_[image, np.ones(len(image))] @ matrix)
-        kept = distance < 2.5 * scale
-        if kept.sum() < MINIMUM:
-            return None
-        matrix = _affine(image[kept], sky[nearest[kept]])
-    # A chance match is the best of thousands of tries and lands loosely; a real one lands tight.
-    scale = math.sqrt(abs(np.linalg.det(matrix[:2])))
-    distance, nearest = stars.query(np.c_[image, np.ones(len(image))] @ matrix)
-    kept = distance < 2.5 * scale
-    tight = int((distance < 1.2 * scale).sum())
-    if tight < MINIMUM or tight < .6 * kept.sum():
-        return None
-    return matrix, kept, nearest
+    from Core.imaging_native import sky_refine
+    return sky_refine(image, sky, matrix)
 
 
 # Solving -----------------------------------------------------------------------------
@@ -334,27 +303,19 @@ def constellation(ra, dec):
 
 def write_header(path, wcs):
     """Write the WCS into the FITS header through a copy that replaces the file at the end."""
-    from astropy.io import fits
-    from Backend.Fits.images import FITS, image_hdu
+    from Backend.Fits.images import FITS, edit_header
     path = Path(path)
     if path.suffix.lower() not in FITS:
         raise ValueError('Координатите се записват само във FITS файлове.')
     stage = path.with_name(path.name + '.wcs-tmp')
     shutil.copy2(path, stage)
     try:
-        with fits.open(stage, mode='update', memmap=False, do_not_scale_image_data=True) as hdus:
-            header = image_hdu(hdus).header
-            for key in ('CDELT1', 'CDELT2', 'CROTA1', 'CROTA2', 'PC1_1', 'PC1_2', 'PC2_1', 'PC2_2'):
-                header.remove(key, ignore_missing=True)
-            cards = dict(CTYPE1='RA---TAN', CTYPE2='DEC--TAN', CUNIT1='deg', CUNIT2='deg', EQUINOX=2000.0, RADESYS='ICRS',
-                         CRVAL1=wcs['ra'], CRVAL2=wcs['dec'], CRPIX1=wcs['crpix'][0], CRPIX2=wcs['crpix'][1],
-                         CD1_1=wcs['cd'][0][0], CD1_2=wcs['cd'][0][1], CD2_1=wcs['cd'][1][0], CD2_2=wcs['cd'][1][1])
-            for key, value in cards.items():
-                header[key] = value
-            header['HISTORY'] = 'WCS from Astro Archive plate solver (Gaia DR3)'
-            for hdu in hdus:
-                if 'CHECKSUM' in hdu.header:
-                    hdu.add_checksum()
+        cards = dict(CTYPE1='RA---TAN', CTYPE2='DEC--TAN', CUNIT1='deg', CUNIT2='deg', EQUINOX=2000.0, RADESYS='ICRS',
+                     CRVAL1=wcs['ra'], CRVAL2=wcs['dec'], CRPIX1=wcs['crpix'][0], CRPIX2=wcs['crpix'][1],
+                     CD1_1=wcs['cd'][0][0], CD1_2=wcs['cd'][0][1], CD2_1=wcs['cd'][1][0], CD2_2=wcs['cd'][1][1])
+        edit_header(stage, [dict(op='remove', hdu='image', key=key) for key in ('CDELT1', 'CDELT2', 'CROTA1', 'CROTA2', 'PC1_1', 'PC1_2', 'PC2_1', 'PC2_2')]
+                    + [dict(op='set', hdu='image', key=key, value=value) for key, value in cards.items()]
+                    + [dict(op='history', hdu='image', text='WCS from Astro Archive plate solver (Gaia DR3)'), dict(op='checksums')])
         os.replace(stage, path)
     finally:
         stage.unlink(missing_ok=True)

@@ -52,6 +52,9 @@ TEMPLATES: dict[str, dict] = {
                        dict(style='type', levels=[], fileFormula='{filename}', fileColumns=['kind', 'size'])),
     'documents': _template('Документи', 'photos', ('documents', 'jpgpng', 'photometry'),
                            dict(style='flat', levels=[], fileFormula='{filename}', fileColumns=['kind', 'size'])),
+    # Saved analyses, kind → object → format: quality (.json, .csv, .png, links to the frames) and coverage (.fits map, .png, .json).
+    'analyses': _template('Анализи', 'photos', ('fits', 'projects', 'photometry', 'jpgpng', 'documents'),
+                          dict(style='flat', levels=[], fileFormula='{filename}', fileColumns=['kind', 'size'])),
 }
 
 

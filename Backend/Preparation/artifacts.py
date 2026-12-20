@@ -1,6 +1,6 @@
 """Data reports and chart files, with provenance, for the preparation basket."""
 from __future__ import annotations
-import base64, csv, io, json, shutil, time, uuid
+import base64, csv, io, json, os, shutil, time, uuid
 from pathlib import Path
 from Backend.Foundation.runtime import digest, within
 from Backend.Fits.images import component
@@ -47,6 +47,12 @@ class Artifacts:
             if format=='csv':
                 writer=csv.DictWriter(stream,fieldnames=keys);writer.writeheader();writer.writerows(values);content=stream.getvalue().encode('utf-8-sig')
             else:
+                # Archive.dll writes it (Rust/Archive/src/ecsv.rs); astropy only for plain ASCII limitations and odd values
+                from Core.archive_native import ecsv
+                try:found=ecsv(keys,[[r[key] for r in values] for key in keys],list(report.get('limitations',[])),os.linesep)
+                except (TypeError,ValueError):found={'fallback':'value'}  # NaN or other value JSON cannot carry
+                if 'text' in found:content=found['text'].encode('utf-8')
+            if format=='ecsv' and 'text' not in found:
                 from astropy.table import Table,MaskedColumn
                 table=Table()
                 for key in keys:

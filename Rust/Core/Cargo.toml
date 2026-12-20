@@ -1,0 +1,12 @@
+[package]
+name = "astro-archive-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "Core"
+crate-type = ["cdylib"]
+
+[dependencies]
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }

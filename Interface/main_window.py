@@ -1,0 +1,593 @@
+"""The main window of Astro Archive Beta 2: top bar, work area, right-hand panel, status."""
+from __future__ import annotations
+from pathlib import Path
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QPainter
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QMessageBox, QStatusBar, QToolButton, QVBoxLayout, QWidget
+from Interface import theme
+from Interface.archive_panel import ArchivePanel
+from Interface.automation import AutomationManager, AutomationMenu
+from Interface.groups_panel import GroupsPanel
+from Interface.image_window import DeleteBar, FrameBar, ImageSync, ImageWindow
+from Interface.quality_tool import QualityTool, SavedAnalysis
+from Interface.side_dock import SideDock
+from Interface.tool_window import Tools
+from Interface.top_bar import TopBar
+from Interface.workspace import Workspace
+
+ASSETS = Path(__file__).with_name('assets')
+GRIP = 8  # px along each edge where the mouse resizes the frameless window (wide enough to catch easily)
+
+
+class DragLine(QWidget):
+    """The 1 px line between the work area and the right-hand panel. Dragging it sets how wide
+    the panel is; it is 5 px wide so the mouse can catch it, but only the middle line shows."""
+    def __init__(self, side):
+        super().__init__()
+        self.side, self.start = side, None
+        self.setFixedWidth(5)
+        self.setCursor(Qt.SplitHCursor)
+        self.setToolTip('Влачи, за да смениш ширината на панела')
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.fillRect(0, 0, 2, self.height(), QColor(*theme.WORK))
+        p.fillRect(3, 0, 2, self.height(), QColor(theme.PANEL))
+        p.fillRect(2, 0, 1, self.height(), QColor(theme.DIVIDER))
+
+    def mousePressEvent(self, event):
+        if self.side.open_key:
+            self.start = (event.globalPosition().x(), self.side.width())
+
+    def mouseMoveEvent(self, event):
+        if self.start:
+            x, width = self.start
+            self.side.set_width(width + x - event.globalPosition().x(), self.window().width() - 320)
+
+    def mouseReleaseEvent(self, event):
+        self.start = None
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, app, history):
+        super().__init__()
+        self.app, self.history = app, history
+        self.setWindowTitle('Astro Archive · Beta 2')
+        self.setWindowIcon(QIcon(str(ASSETS / 'logo.svg')))
+        self.setStyleSheet(theme.STYLE)
+        self.resize(1400, 860)
+        # No system frame: the top bar is the title bar (as in Siril), and the work area can be
+        # 90 % opaque so the desktop behind it shows faintly (Windows needs a frameless window for that).
+        self.setWindowFlag(Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setContentsMargins(GRIP, GRIP, GRIP, GRIP)  # a thin border that is almost invisible but takes the mouse
+        self.setMouseTracking(True)
+        self.sync = ImageSync()
+        self.archive = ArchivePanel(app, history)
+        self.groups = GroupsPanel(app, history)
+        self.side = SideDock(self.archive, self.groups)
+        self.workspace = Workspace()
+        self.automation_menu = AutomationMenu(app, self)
+        self.top = TopBar(app, self.automation_menu)
+        self.tools = Tools(self.side, self)
+        self.manager = None
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(self.workspace, 1)
+        body.addWidget(DragLine(self.side))
+        body.addWidget(self.side)
+        root = QWidget()
+        root.setObjectName('root')
+        lay = QVBoxLayout(root)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.top)
+        lay.addLayout(body, 1)
+        self.setCentralWidget(root)
+        self.status = QStatusBar()
+        self.setStatusBar(self.status)
+        self.tasks = QToolButton()
+        self.tasks.setObjectName('flat')
+        self.tasks.clicked.connect(self._task_menu)
+        for inner in (root, self.status):  # the resize cursor is inherited, so it is cleared on the way in
+            inner.installEventFilter(self)
+        self.status.addPermanentWidget(self.tasks)
+        from Interface.notifications import Notifications
+        self.notifications = Notifications(self,app.events)
+        self.status.addPermanentWidget(self.notifications.button)
+        from Interface.plugin_ui import events
+        events(app).activity.connect(self._task_status)
+        events(app).notices.connect(self.notifications.refresh)
+        self._task_status()
+
+        self.top.back.connect(lambda: self._history_step(-1))
+        self.top.forward.connect(lambda: self._history_step(1))
+        self.top.navigate.connect(self.archive.navigate)
+        self.top.action_step.connect(lambda d: self._step(self.history.undo if d<0 else self.history.redo))
+        from PySide6.QtGui import QShortcut, QKeySequence
+        QShortcut(QKeySequence('Alt+Left'), self, activated=lambda: self.archive.navigate(-1))
+        QShortcut(QKeySequence('Alt+Right'), self, activated=lambda: self.archive.navigate(1))
+        self.top.refresh.connect(self.refresh_archive)
+        self.top.panel.connect(self.side.toggle)
+        self.top.minimize.connect(self.showMinimized)
+        self.top.maximize.connect(lambda: self.showNormal() if self.isMaximized() else self.showMaximized())
+        self.top.close_window.connect(self.close)
+        self.top.tool.connect(self.open_tool)
+        self.top.plugin_tool.connect(self.open_plugin_tool)
+        self.plugin_tools = {}  # (plugin, contribution) → its tool window, one each
+        self.top.settings.connect(self.settings)
+        self.side.shown.connect(self.top.set_panel)
+        self.history.listeners.append(self.top.set_history)
+        self.top.set_history(self.history.state())
+        self.archive.openImage.connect(self.open_image)
+        self.archive.selectionChanged.connect(self.tools.files)
+        self.archive.selectionChanged.connect(self._quality_files)
+        self.archive.openAnalysis.connect(self.open_analysis)
+        self.archive.openLink.connect(self.open_link)
+        self.archive.toolRequested.connect(self.open_tool)
+        self.quality = None  # the quality tool's window in the work area, one at most
+        self.coverage = None  # the coverage tool's window, one at most
+        self.solver = None  # the plate solver's window, one at most
+        self.gif = None  # the GIF tool's window, one at most
+        self.program = None  # the "run a program" window, one at most
+        self.selected_ids = []
+        self.archive.selectionChanged.connect(lambda ids: self.status.showMessage(f'Избрани: {len(ids)}'))
+        self.groups.openFiles.connect(self.open_files)
+        self.automation_menu.openManager.connect(self.open_manager)
+        self.side.show_tab('archive')  # the archive is always shown at start
+        from Interface import updater
+        QTimer.singleShot(5000, lambda: updater.check(self, app))  # a new version is offered after start
+        from Interface.plugin_ui import PluginPlaces
+        self.places = PluginPlaces(self)  # the plugins' tabs, chips, strips and picture buttons
+        self.top.path.setText(self._archive_path())
+
+    def _task_status(self):
+        state = self.app.jobs.snapshot()
+        pending = len(self.app.jobs.pending)
+        if state['state'] == 'idle':
+            self.tasks.setText(f'Прекъснати задачи: {pending}' if pending else 'Задачи: няма')
+            self.tasks.setToolTip('Натисни за преглед и възстановяване' if pending else '')
+            return
+        text = f"Активни: {state['active']} · Чакащи: {state['waiting']}"
+        if pending:
+            text += f' · Прекъснати: {pending}'
+        if state['paused']:
+            text += f" · На пауза: {state['paused']}"
+        self.tasks.setText(text)
+        self.tasks.setToolTip(f"Натисни за управление на задачите\nРазпределени нишки: {state['workers']}\nБюджет за памет: {state['memoryMb']} MiB")
+
+    def _recover_task(self, ident, discard=False):
+        import sqlite3
+        try:
+            if discard:
+                if QMessageBox.question(self,'Премахване от списъка',
+                        'Да премахна ли само записа за задачата? Файловете ще останат непроменени.',
+                        QMessageBox.Yes | QMessageBox.No,QMessageBox.No) == QMessageBox.Yes:
+                    self.app.jobs.forget(ident)
+            else:
+                self.app.recover_task(ident)
+        except (ValueError,RuntimeError,OSError,sqlite3.Error) as error:
+            QMessageBox.warning(self,'Възстановяване',str(error))
+        self._task_status()
+
+    def _task_menu(self):
+        from PySide6.QtWidgets import QMenu
+        jobs = self.app.jobs
+        with jobs.lock:
+            tasks = [t.copy() for t in jobs.tasks.values() if t['state'] == 'running']
+            pending = list(jobs.pending.items())
+        if not tasks and not pending:
+            return
+        menu = QMenu(self)
+        for ident,(title,kind,data) in pending:
+            detail = 'Ръчна проверка'
+            if kind in (1,2):
+                detail = ('Пълна проверка' if kind==2 else 'Индекс') + ' · ' + data['archive']
+            elif kind==3:
+                detail = f"Кадри: {len(data['ids'])}"
+            menu.addSection(f'Прекъсната · {title} · {detail}'.replace('&','&&'))
+            if kind:
+                action = menu.addAction('Продължи със запазените резултати')
+                action.triggered.connect(lambda _,i=ident:self._recover_task(i))
+            action = menu.addAction('Премахни от списъка')
+            action.triggered.connect(lambda _,i=ident:self._recover_task(i,True))
+        for task in tasks:
+            ident = task['id']
+            requested = task['pauseRequested']
+            state = 'На пауза' if task['paused'] else 'Изчаква пауза' if requested else task['phase']
+            label = f"{task['title']} · {state}"
+            if 'disk' in task:
+                depth = task.get('diskQueue')
+                label += f" · {task['disk']} · опашка {depth if depth is not None else 'недостъпна'}"
+            menu.addSection(label.replace('&', '&&'))
+            action = menu.addAction('Продължи' if requested else 'Пауза')
+            action.triggered.connect(lambda _, i=ident, pause=not requested: jobs.pause(i, pause))
+        menu.exec(self.tasks.mapToGlobal(self.tasks.rect().topLeft()))
+        menu.deleteLater()
+
+    # Resizing from the edges, since the window has no system frame.
+    def _edges(self, pos):
+        if self.isMaximized():
+            return Qt.Edge(0)
+        r, edges = self.rect(), Qt.Edge(0)
+        if pos.x() < GRIP:
+            edges |= Qt.LeftEdge
+        elif pos.x() >= r.width() - GRIP:
+            edges |= Qt.RightEdge
+        if pos.y() < GRIP:
+            edges |= Qt.TopEdge
+        elif pos.y() >= r.height() - GRIP:
+            edges |= Qt.BottomEdge
+        return edges
+
+    def mouseMoveEvent(self, event):
+        e = self._edges(event.position().toPoint())
+        side, end = bool(e & (Qt.LeftEdge | Qt.RightEdge)), bool(e & (Qt.TopEdge | Qt.BottomEdge))
+        if side and end:
+            main = bool(e & Qt.LeftEdge) == bool(e & Qt.TopEdge)
+            self.setCursor(Qt.SizeFDiagCursor if main else Qt.SizeBDiagCursor)
+        elif side or end:
+            self.setCursor(Qt.SizeHorCursor if side else Qt.SizeVerCursor)
+        else:
+            self.unsetCursor()
+
+    def mousePressEvent(self, event):
+        e = self._edges(event.position().toPoint())
+        if event.button() == Qt.LeftButton and e and self.windowHandle():
+            self.windowHandle().startSystemResize(e)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Enter:
+            self.unsetCursor()
+        return super().eventFilter(watched, event)
+
+    def paintEvent(self, event):
+        # Windows lets clicks through fully clear pixels, so the border gets the faintest fill.
+        QPainter(self).fillRect(self.rect(), QColor(0, 0, 0, 1))
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.WindowStateChange:
+            m = 0 if self.isMaximized() else GRIP
+            self.setContentsMargins(m, m, m, m)
+        super().changeEvent(event)
+
+    def _archive_path(self):
+        archive = next((a for a in self.app.settings.value.get('archives', []) if a['id'] == self.archive.archive), None)
+        return archive.get('path', '') if archive else ''
+
+    def _history_step(self, delta):
+        if self.top.folder_mode:
+            self.archive.navigate(delta)
+        else:
+            self._step(self.history.undo if delta < 0 else self.history.redo)
+
+    def _step(self, action):
+        try:
+            name = action()
+        except Exception as error:
+            QMessageBox.warning(self, 'История', str(error))
+            return
+        if name:
+            self.status.showMessage(name, 4000)
+
+    def refresh_archive(self):
+        self.status.showMessage('Обновяване на архива…')
+        try:
+            if self.archive.archive:
+                self.app.call('archive.summary.refresh', dict(archiveId=self.archive.archive))
+        except Exception:
+            pass
+        self.archive.load()
+        self.groups.refresh()
+        self.status.showMessage('Архивът е обновен.', 3000)
+
+    def open_image(self, path, title, bar='delete', lines=()):
+        """An image in the work area. From the archive it gets a delete button; `bar=None` gets none."""
+        try:
+            content = ImageWindow(path, title, self.sync)
+        except Exception as error:
+            QMessageBox.warning(self, title, f'Файлът не се отвори: {error}')
+            return None
+        if lines:
+            content.set_lines(lines)
+        if bar == 'delete':
+            content.allow_delete()  # the trash at the bottom of the side strip
+            content.deleteRequested.connect(lambda: self.delete_image(content))
+        content.plugin_app = self.app
+        try:  # the archive frame shown, when it was opened from the archive (the plugin is told which one)
+            ids = [i for i in self.archive.chosen_ids() if str(self.app.catalog.path(i)) == str(path)][:1]
+        except Exception:
+            ids = []
+        self.places.decorate(content, ids)  # the plugins' picture tools in its side strip
+        window = self._add(content, title, (520, 380))
+        from Interface import icons
+        from Interface.frame import frameless
+        frameless(window, content.header, icons.tool_icon('Снимка', 16, '#eeeeee'))  # its own slim top row, not the system title bar
+        self.workspace.setActiveSubWindow(window)  # changing the frame drops the focus; the new image is the active one
+        window.destroyed.connect(lambda *_: self.sync.forget(content))
+        return content
+
+    def _add(self, content, title, size):
+        window = self.workspace.addSubWindow(content)
+        window.setWindowTitle(title)
+        window.setAttribute(Qt.WA_DeleteOnClose)
+        window.resize(*size)
+        window.show()
+        self.workspace.viewport().update()
+        return window
+
+    def delete_image(self, content):
+        """The image's file goes to the archive's trash; "Назад" brings it back."""
+        archive = self.archive.archive
+        try:
+            relative = content.path.resolve().relative_to(self.app.catalog.root(archive).resolve()).as_posix()
+        except Exception:
+            QMessageBox.warning(self, 'Изтрий', 'Файлът не е в отворения архив; изтрий го от неговия архив.')
+            return
+        if QMessageBox.question(self, 'Изтрий', f'Да се премести ли „{content.path.name}“ в кошчето? Може да се върне с „Назад“.') != QMessageBox.Yes:
+            return
+        def trash():
+            return self.app.wait_task(self.app.call('archive.entries.delete', dict(archiveId=archive, relativePath=relative, confirmed=True)))
+        try:
+            entries = trash().get('trashed', [])
+        except Exception as error:
+            QMessageBox.warning(self, 'Изтрий', str(error))
+            return
+        def identity():
+            path = self.app.catalog.root(archive) / relative
+            stat = path.stat()
+            return (stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns)
+        state = dict(entries=entries)
+        def undo():
+            while state['entries']:
+                self.app.catalog.restore(state['entries'][-1])
+                state['entries'].pop()
+            state['restored'] = identity()
+            self.archive.load()
+        def redo():
+            if identity() != state['restored']:
+                raise ValueError('Възстановеният файл е сменен или редактиран. Провери го преди изтриване.')
+            state['entries'] = trash().get('trashed', [])
+            self.archive.load()
+        if entries:
+            self.history.record(f'в кошчето: {content.path.name}', undo, redo)
+        content.parentWidget().close()
+        self.archive.load()
+        self.status.showMessage(f'„{content.path.name}“ е в кошчето.', 4000)
+
+    # The quality tool and its frames
+    def open_tool(self, name):
+        if name in self.SINGLE_TOOLS:
+            self.open_single(name)
+            return
+        if name != 'Качество на кадрите':
+            self.tools.open(name)
+            return
+        if self.quality is None:
+            tool = QualityTool(self.app, self.history)
+            tool.set_files(self.selected_ids)
+            tool.openFrames.connect(lambda ids, current, label: self.open_frames(tool, ids, current, label))
+            tool.status.connect(lambda text: self.status.showMessage(text, 6000))
+            window = self._add(tool, name, (262, 600))  # opens narrow; the chart side opens when data arrive
+            from Interface.quality_tool import frameless
+            from Interface import icons
+            frameless(window, tool.header, icons.tool_icon(name, 16))  # no title bar: the left column's top row is the window's handle
+            window.destroyed.connect(lambda *_: setattr(self, 'quality', None))
+            self.quality = tool
+        self.quality.parentWidget().showNormal()
+        self.workspace.setActiveSubWindow(self.quality.parentWidget())
+
+    # The tools that live in the work area, one window each: name → (attribute, module, class, start size).
+    SINGLE_TOOLS = {'Покритие': ('coverage', 'coverage_tool', 'CoverageTool', (262, 520)),
+                    'Plate solver': ('solver', 'solver_tool', 'SolverTool', (262, 560)),
+                    'Създаване на GIF': ('gif', 'gif_tool', 'GifTool', (262, 560)),
+                    'Пусни програма': ('program', 'program_tool', 'ProgramTool', (262, 420))}
+
+    def open_single(self, name):
+        """Open (or bring forward) a tool window; it opens narrow and its right part opens with results."""
+        attribute, module, cls, size = self.SINGLE_TOOLS[name]
+        if getattr(self, attribute) is None:
+            import importlib
+            from Interface.frame import frameless
+            from Interface import icons
+            tool = getattr(importlib.import_module('Interface.' + module), cls)(self.app)
+            tool.set_files(self.selected_ids)
+            tool.status.connect(lambda text: self.status.showMessage(text, 6000))
+            window = self._add(tool, name, size)
+            frameless(window, tool.header, icons.tool_icon(name, 16))
+            window.destroyed.connect(lambda *_: setattr(self, attribute, None))
+            setattr(self, attribute, tool)
+        tool = getattr(self, attribute)
+        tool.parentWidget().showNormal()
+        self.workspace.setActiveSubWindow(tool.parentWidget())
+
+    def open_plugin_tool(self, plugin_id, contribution_id):
+        """A plugin's tool as a window in the work area (variant 1), one per tool."""
+        key = (plugin_id, contribution_id)
+        if self.plugin_tools.get(key) is None:
+            from Interface.plugin_ui import PluginTool
+            from Interface.frame import frameless
+            from Interface import icons
+            try:
+                tool = PluginTool(self.app, plugin_id, contribution_id)
+            except Exception as error:
+                QMessageBox.warning(self, 'Плъгин', str(error))
+                return
+            tool.status.connect(lambda text: self.status.showMessage(text, 6000))
+            window = self._add(tool, tool.title, (262, 560))
+            frameless(window, tool.header, icons.tool_icon('Плъгин', 16))
+            window.destroyed.connect(lambda *_: self.plugin_tools.pop(key, None))
+            self.plugin_tools[key] = tool
+            tool.set_files(self.selected_ids)
+        tool = self.plugin_tools[key]
+        tool.parentWidget().showNormal()
+        self.workspace.setActiveSubWindow(tool.parentWidget())
+
+    def _quality_files(self, ids):
+        self.selected_ids = list(ids)
+        for tool in (self.quality, self.coverage, self.solver, self.gif, self.program, *self.plugin_tools.values()):
+            if tool is not None:
+                tool.set_files(ids)
+
+    def _frame_path(self, source, ident):
+        row = source.row(ident) or {}
+        try:
+            return str(self.app.catalog.path(ident)), row
+        except Exception:
+            return row.get('path') or '', row
+
+    def open_frames(self, source, ids, current, label):
+        """Frames from the quality tool (or a saved analysis) in one window that steps through them."""
+        at = ids.index(current) if current in ids else 0
+        path, row = self._frame_path(source, ids[at])
+        content = self.open_image(path, row.get('name') or Path(path).name, bar=None, lines=self._lines(row))
+        if content is None:
+            return
+        decisions = hasattr(source, 'decide')
+        bar = FrameBar(label, len(ids), decisions)
+        bar.show_at(at)
+        content.set_bar(bar)
+        def show(i):
+            p, r = self._frame_path(source, ids[i])
+            try:
+                content.show_file(p, r.get('name') or Path(p).name, self._lines(r))
+            except Exception as error:
+                QMessageBox.warning(self, 'Кадър', f'Файлът не се отвори: {error}')
+                return
+            source.mark(ids[i])
+        def decide(decision):
+            source.decide(decision, [ids[bar.at]])
+            content.set_lines(self._lines(source.row(ids[bar.at]) or {}))
+            if bar.at < len(ids) - 1:
+                bar.go(bar.at + 1)
+        bar.step.connect(show)
+        bar.decide.connect(decide)
+        source.mark(ids[at])
+        def closed(*_):
+            try:
+                source.mark(None)
+            except RuntimeError:  # the tool was closed first
+                pass
+        content.parentWidget().destroyed.connect(closed)
+
+    @staticmethod
+    def _lines(row):
+        from Interface.quality_tool import lines_for
+        return lines_for(row) if row else []
+
+    def open_analysis(self, path):
+        from Backend.Analysis import saved
+        coverage = saved.coverage_map(path)
+        if coverage is not None:  # a saved coverage opens as its map
+            if not coverage.is_file():
+                QMessageBox.warning(self, 'Запазено покритие', 'Картата на покритието липсва в папка „Карти“.')
+                return
+            self.open_image(str(coverage), coverage.stem, bar=None)
+            return
+        try:
+            view = SavedAnalysis(path)
+        except Exception as error:
+            QMessageBox.warning(self, 'Запазен анализ', str(error))
+            return
+        view.openFrames.connect(lambda ids, current, label: self.open_frames(view, ids, current, label))
+        window = self._add(view, Path(path).stem, (860, 520))
+        from Interface import icons
+        from Interface.frame import frameless
+        frameless(window, view.header, icons.tool_icon('Качество на кадрите', 16))  # its own slim top row
+        self.workspace.setActiveSubWindow(window)
+
+    def open_link(self, path):
+        """A frame inside a saved analysis: the original file, with its data from the analysis."""
+        from Backend.Analysis import saved
+        target, row, analysis = saved.for_link(path)
+        if not target or not target.exists():
+            QMessageBox.warning(self, 'Връзка', 'Оригиналният кадър не е намерен. Може да е преместен или изтрит.')
+            return
+        content = self.open_image(str(target), target.name, bar=None, lines=self._lines(row))
+        if content and analysis:
+            bar = DeleteBar()  # same bar look; its one button shows the frame in its analysis instead
+            button = bar.findChild(QToolButton)
+            button.setText('Покажи в диаграмата')
+            button.setToolTip('Отвори анализа и отбележи кадъра на диаграмата')
+            button.clicked.disconnect()
+            button.clicked.connect(lambda: self._show_in_chart(path, row))
+            content.set_bar(bar)
+
+    def _show_in_chart(self, link, row):
+        from Backend.Analysis import saved
+        document = saved.analysis_for_link(link)  # Данни/<name>.json beside Кадри/<name>/
+        if not document:
+            QMessageBox.information(self, 'Връзка', 'Анализът на тази връзка не е намерен.')
+            return
+        self.open_analysis(str(document))
+        view = self.workspace.activeSubWindow().widget() if self.workspace.activeSubWindow() else None
+        if isinstance(view, SavedAnalysis) and row:
+            view.mark(row['id'])
+
+    def open_files(self, ids):
+        for ident in ids[:8]:  # a group may hold many files; the first few open
+            row = self.app.catalog.record(ident)
+            self.open_image(str(self.app.catalog.path(ident)), Path(row['relative']).name)
+        if len(ids) > 8:
+            self.status.showMessage(f'Отворени са първите 8 от {len(ids)} файла.', 5000)
+
+    def open_manager(self, plan):
+        if self.manager is None:
+            self.manager = AutomationManager(self.app, self)
+        self.manager.reload(plan)
+        self.manager.show()
+        self.manager.raise_()
+
+    def settings(self, key):
+        """☰: the settings window (one, outside the work area) at the chosen section."""
+        if key == 'import':
+            self.archive.watch_folders()
+            return
+        from Interface.settings_window import SettingsWindow
+        if getattr(self, 'settings_window', None) is None:
+            self.settings_window = SettingsWindow(self.app, self.archive, self)
+            self.settings_window.saved.connect(self.apply_settings)
+            self.settings_window.restart_requested.connect(self.request_restart)
+            self.settings_window.finished.connect(lambda *_: setattr(self, 'settings_window', None))
+        self.settings_window.show_section(key)
+        self.settings_window.show()
+        self.settings_window.raise_()
+        self.settings_window.activateWindow()
+
+    def apply_settings(self):
+        """What the saved settings change at once in the open window (the themes come with their own step)."""
+        self.archive.apply_columns()
+        from Interface import themer
+        preferences = self.app.settings.value.get('preferences') or {}
+        themer.apply(preferences)
+        self.workspace.set_background(preferences, self.app.settings.value.get('backgroundDataUrl'))
+        self.top.path.setText(self._archive_path())
+        self.archive.refresh() if hasattr(self.archive, 'refresh') else None
+
+    prepare_exit = None
+    _restarting = False
+    _exiting = False
+
+    def request_restart(self):
+        self._restarting = True
+        try:
+            self.close()
+        finally:
+            self._restarting = False
+
+    def closeEvent(self, event):
+        if self.prepare_exit and not self._exiting:
+            try:
+                if self.prepare_exit(self._restarting) is False:
+                    event.ignore()
+                    return
+            except (ValueError, RuntimeError) as error:
+                event.ignore()
+                QMessageBox.information(self, 'Astro Archive', str(error))
+                return
+            self._exiting = True
+            from PySide6.QtWidgets import QApplication
+            QApplication.instance().exit(0)
+        super().closeEvent(event)
