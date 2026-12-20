@@ -1,6 +1,9 @@
 """English for texts the code puts together from pieces (lang_en.py holds the pieces themselves)."""
 
 TEXTS = {
+    'Премахни папката от списъка…': 'Remove folder from the list…',
+    'Премахни папката от списъка': 'Remove folder from the list',
+    'Да премахна ли цялата папка от списъка за внасяне? Файловете ще останат на диска.': 'Remove the entire folder from the import list? The files will remain on disk.',
     'Етикет за всички кадри…': 'Tag all frames…',
     'Етикет за всички кадри': 'Tag all frames',
     'Кадри в папката и подпапките: {}': 'Frames in this folder and subfolders: {}',

@@ -297,20 +297,45 @@ class ImportDialog(QDialog):
         if not frame and folder is not None:
             if self.levels:
                 menu.addSeparator()
-            delete = menu.addAction('Изтрий празната папка')
-            delete.setEnabled(folder.count == 0)
-            delete.triggered.connect(lambda: self._remove_folder(folder))
+            action = menu.addAction('Премахни папката от списъка…' if folder.count else 'Изтрий празната папка')
+            action.triggered.connect(lambda: self._remove_folder(folder))
         menu.exec(self.table.viewport().mapToGlobal(pos))
         menu.deleteLater()
 
+    def _folder_frames(self, folder):
+        for i in range(folder.childCount()):
+            child = folder.child(i)
+            if child.data(0, Qt.UserRole) is None:
+                yield from self._folder_frames(child)
+            else:
+                yield child
+
     def _remove_folder(self, folder):
-        if folder.count or self.task:
+        if self.task:
             return
         prefix = folder.path_parts
+        if folder.count:
+            prompt = (' › '.join(prefix) + '\n' +
+                      f'Кадри в папката и подпапките: {folder.count}\n\n'
+                      'Да премахна ли цялата папка от списъка за внасяне? Файловете ще останат на диска.')
+            if QMessageBox.question(self, 'Премахни папката от списъка', prompt,
+                                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+            # Detach the branch once, including collapsed folders and empty descendants.
+            for item in self._folder_frames(folder):
+                self._forget_frame(item)
+            self._adjust_counts(folder.parent(), -folder.count)
         for path in list(self.folders):
             if path[:len(prefix)] == prefix:
                 del self.folders[path]
         self._detach(folder)
+        self._count()
+
+    def _forget_frame(self, item):
+        index = item.data(0, Qt.UserRole)
+        del self.files[index]
+        self.tags.pop(index, None)
+        self.placements.pop(index, None)
 
     def _remove_frames(self, items):
         if self.task:
@@ -319,9 +344,7 @@ class ImportDialog(QDialog):
             index = item.data(0, Qt.UserRole)
             if index not in self.files:
                 continue
-            del self.files[index]
-            self.tags.pop(index, None)
-            self.placements.pop(index, None)
+            self._forget_frame(item)
             self._detach(item)
         self._count()
 
@@ -538,16 +561,8 @@ class ImportDialog(QDialog):
         if self.task or not folder.count:
             return
 
-        def frames(node):
-            for i in range(node.childCount()):
-                child = node.child(i)
-                if child.data(0, Qt.UserRole) is None:
-                    yield from frames(child)
-                else:
-                    yield child
-
         # Snapshot the subtree first. Applying a tag can change the destination folders.
-        self._edit_frames(list(frames(folder)), folder)
+        self._edit_frames(list(self._folder_frames(folder)), folder)
 
     def _place(self):
         self._edit_frames(self.table.selectedItems())
