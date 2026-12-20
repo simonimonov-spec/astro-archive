@@ -10,9 +10,10 @@ from __future__ import annotations
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QDrag
-from PySide6.QtWidgets import (QAbstractItemView, QDialogButtonBox, QFormLayout, QLineEdit, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMessageBox,
+from PySide6.QtWidgets import (QAbstractItemView, QDialogButtonBox, QFormLayout, QLineEdit, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QMessageBox,
                                QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
-from Backend.Archive.structure import FIELDS, MANUAL_LIMIT, destination, fields, missing, schema
+from Backend.Archive.structure import FIELDS, MANUAL_LIMIT, destination, fields, missing, render, schema
+from Backend.Fits.images import component
 from Interface import icons
 from Interface.archive_create import segment
 from Interface.archive_panel import line
@@ -124,7 +125,9 @@ class ImportDialog(QDialog):
         self.summary.setContentsMargins(12, 6, 12, 6)
         self.table = FrameTree(self)
         self.table.itemDoubleClicked.connect(self._double_clicked)
-        self.hint = QLabel('Плъзни кадри върху папка, за да промениш подредбата преди внасяне.')
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._folder_menu)
+        self.hint = QLabel('Плъзни кадри върху папка. С десен бутон създай или преименувай папка.')
         self.hint.setContentsMargins(12, 6, 12, 6)
         self.hint.setObjectName('muted')
         self.edit = QPushButton('Подреждане и етикети…')
@@ -251,25 +254,131 @@ class ImportDialog(QDialog):
             self.table.setUpdatesEnabled(True)
         self._count()
 
+    def _folder_menu(self, pos):
+        if not self.token or self.task or not self.levels:
+            return
+        folder = self.table.itemAt(pos)
+        if folder is not None and folder.data(0, Qt.UserRole) is not None:
+            folder = folder.parent()
+        menu = QMenu(self.table)
+        parent = folder
+        if folder is not None and len(folder.path_parts) == len(self.levels):
+            parent = folder.parent()
+        create = menu.addAction('Нова папка')
+        sibling = rename = None
+        if folder is not None:
+            if parent is folder:
+                sibling = menu.addAction('Нова папка на същото ниво')
+            menu.addSeparator()
+            rename = menu.addAction('Преименувай…')
+        action = menu.exec(self.table.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+        if action is None:
+            return
+        if action is create:
+            self._edit_folder(parent)
+        elif action is sibling:
+            self._edit_folder(folder.parent())
+        elif action is rename:
+            self._edit_folder(folder.parent(), folder)
+
+    def _edit_folder(self, parent, folder=None):
+        base = parent.path_parts if parent is not None else ()
+        depth = len(base)
+        level = self.levels[depth]
+        key = level.get('field')
+        title = 'Преименувай' if folder is not None else 'Нова папка'
+        if key not in FIELDS or key == 'tag' or level['formula'].count('{') != 1 or '{' + key + '}' not in level['formula']:
+            QMessageBox.information(self, title, 'Това ниво се определя от етикет или формула. Използвай „Подреждане и етикети“.')
+            return
+        current = folder.values[depth] if folder is not None else None
+        prompt = ' › '.join((self.archive.currentText(), *base)) + '\n' + FIELDS[key]
+        text, ok = QInputDialog.getText(self, title, prompt, text=str(current) if current is not None else '')
+        if not ok:
+            return
+        value = text.strip()
+        values = list(parent.values) if parent is not None else []
+        values.append(value)
+        name = render(level['formula'], dict(manual={key: value}), '', styled='style' in self.layout_spec)
+        stem = name.split('.')[0]
+        if not value or len(value) > MANUAL_LIMIT or component(name) != name or component(stem) != stem:
+            QMessageBox.warning(self, title, 'Избери валидно име на папка до 110 знака.')
+            return
+        path = base + (name,)
+        if folder is not None and path == folder.path_parts:
+            return
+        if any(other is not folder and parts[:-1] == base and parts[-1].casefold() == name.casefold()
+               for parts, other in self.folders.items()):
+            QMessageBox.warning(self, title, 'На това ниво вече има папка с това име.')
+            return
+        if folder is None:
+            container = parent if parent is not None else self.table.invisibleRootItem()
+            folder = self._add_folder(container, path, values)
+        elif not self._rename_folder(folder, path, values, key):
+            return
+        if parent is not None:
+            parent.setExpanded(True)
+        self.table.sortItems(0, Qt.AscendingOrder)
+        self.table.scrollToItem(folder)
+
+    def _rename_folder(self, folder, path, values, key):
+        old = folder.path_parts
+        depth = len(old)
+        branch = [(p, node) for p, node in self.folders.items() if p[:depth] == old]
+        items, updates = [], {}
+        # Check the whole subtree before changing any preview rows or import values.
+        for parts, node in branch:
+            for i in range(node.childCount()):
+                item = node.child(i)
+                index = item.data(0, Qt.UserRole)
+                if index is None:
+                    continue
+                chosen = dict(self.placements.get(index, {}))
+                chosen[key] = values[-1]
+                f = self.files[index]
+                meta = dict(f['metadata'], manual=chosen)
+                if self.tags.get(index):
+                    meta['tag'] = self.tags[index]
+                if self._path(meta, f['name']).parts[:-1] != path + parts[depth:]:
+                    QMessageBox.warning(self, 'Преименувай', 'Формулата на архива не позволява тази промяна.')
+                    return False
+                items.append(item)
+                updates[index] = chosen
+        for parts, node in branch:
+            del self.folders[parts]
+            node.path_parts = path + parts[depth:]
+            node.values = values + node.values[depth:]
+            self.folders[node.path_parts] = node
+        folder.setText(0, path[-1])
+        self.placements.update(updates)
+        self._refresh_items(items)
+        return True
+
+    def _add_folder(self, parent, prefix, values):
+        folder = QTreeWidgetItem(parent, [prefix[-1]])
+        folder.setIcon(0, icons.archive_icon('folder'))
+        folder.setFlags(Qt.ItemIsEnabled)
+        folder.path_parts = prefix
+        folder.count = 0
+        folder.setText(1, '0 кадъра')
+        if self.levels:
+            folder.values = values
+            folder.setFlags(Qt.ItemIsEnabled | Qt.ItemIsDropEnabled)
+        self.folders[prefix] = folder
+        return folder
+
     def _folder_for(self, parts, meta, name):
         parent = self.table.invisibleRootItem()
         values = None
         for depth in range(1, len(parts) + 1):
             prefix = parts[:depth]
             if prefix not in self.folders:
-                folder = QTreeWidgetItem(parent, [prefix[-1]])
-                folder.setIcon(0, icons.archive_icon('folder'))
-                folder.setFlags(Qt.ItemIsEnabled)
-                folder.path_parts = prefix
-                folder.count = 0
-                if self.levels:
-                    # Use underlying values, not rendered labels such as "Наблюдателна нощ …".
-                    if values is None:
-                        values = fields(meta, name, styled='style' in self.layout_spec,
-                                        formula=''.join(level['formula'] for level in self.levels))
-                    folder.values = [values.get(level.get('field')) for level in self.levels[:depth]]
-                    folder.setFlags(Qt.ItemIsEnabled | Qt.ItemIsDropEnabled)
-                self.folders[prefix] = folder
+                # Use underlying values, not rendered labels such as "Наблюдателна нощ …".
+                if self.levels and values is None:
+                    data = fields(meta, name, styled='style' in self.layout_spec,
+                                  formula=''.join(level['formula'] for level in self.levels))
+                    values = [data.get(level.get('field')) for level in self.levels]
+                self._add_folder(parent, prefix, values[:depth] if values else [])
             parent = self.folders[prefix]
         return parent
 
