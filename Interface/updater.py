@@ -60,6 +60,6 @@ def install(window, app):
     window.close()
     if window._exiting:  # the window really closes (no unfinished work); the updater waits for this process
         try:
-            app.call('app.updates.install', {})
+            app.updates.install()  # Shutdown has already stopped accepting bridge calls.
         except Exception as error:
             QMessageBox.critical(None, 'Нова версия', f'Обновяването не започна: {error}')

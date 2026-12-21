@@ -11,3 +11,5 @@
 *.ico binary
 *.dll binary
 *.dat binary
+# Keep Windows line endings when the standalone repair is downloaded directly.
+Tools/Repair-AstroArchive.cmd -text !eol whitespace=cr-at-eol
