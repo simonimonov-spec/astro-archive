@@ -4,6 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QMessageBox, QStatusBar, QToolButton, QVBoxLayout, QWidget
+from Backend.Foundation.branding import APP_NAME, APP_VERSION
 from Interface import theme
 from Interface.archive_panel import ArchivePanel
 from Interface.automation import AutomationManager, AutomationMenu
@@ -52,7 +53,7 @@ class MainWindow(QMainWindow):
     def __init__(self, app, history):
         super().__init__()
         self.app, self.history = app, history
-        self.setWindowTitle('Astro Archive · Beta 2')
+        self.setWindowTitle(f'{APP_NAME} · {APP_VERSION}')
         self.setWindowIcon(QIcon(str(ASSETS / 'logo.ico')))
         self.setStyleSheet(theme.STYLE)
         self.resize(1400, 860)

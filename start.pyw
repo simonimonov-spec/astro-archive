@@ -18,6 +18,7 @@ def main():
     from PySide6.QtWidgets import QApplication, QMessageBox
     from Core.native import CoreError, claim_catalog, core_session, load_core
     from Backend.Foundation import datalocation
+    from Backend.Foundation.branding import APP_NAME, APP_VERSION
     from Backend.Foundation.runtime import Store
     import sqlite3
     from PySide6.QtCore import QProcess, QThreadPool
@@ -32,7 +33,7 @@ def main():
                 state = claim_catalog(core, session_id, folder)
                 if state < 0:
                     from Core.desktop.single_instance import activate
-                    if not activate('Astro Archive · Beta 2', pid=-state):
+                    if not activate(f'{APP_NAME} · {APP_VERSION}', pid=-state):
                         QMessageBox.information(None, qt.applicationName(),
                             'Каталогът вече се използва. Изчакай отварянето или затварянето на другия прозорец.')
                     return 0

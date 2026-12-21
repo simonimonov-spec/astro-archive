@@ -5,7 +5,7 @@ from pathlib import Path
 
 # Beta 2: a new program (Qt interface). Archive side files keep their names, as they are data of the archive.
 APP_NAME = 'Astro Archive'
-_RELEASE_TAG = os.environ.get('ASTRO_ARCHIVE_RELEASE_TAG', 'beta2').strip()
+_RELEASE_TAG = os.environ.get('ASTRO_ARCHIVE_RELEASE_TAG', 'beta2.0.1').strip()
 _VERSION_MATCH = re.fullmatch(r'beta(\d+(?:\.\d+){0,2})(-preview)?', _RELEASE_TAG, re.IGNORECASE)
 APP_VERSION = (f"Beta {_VERSION_MATCH.group(1)}{' Preview' if _VERSION_MATCH.group(2) else ''}"
                if _VERSION_MATCH else _RELEASE_TAG or 'Beta 2')
