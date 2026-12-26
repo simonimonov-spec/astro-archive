@@ -54,7 +54,7 @@ def _ways(text):
     for bg, en in _suffixes:
         if text.endswith(bg) and len(text) > len(bg):
             yield tr(text[:-len(bg)]) + en
-    for joint in ('\n', ' › ', ' · '):  # pieces put together: each on its own
+    for joint in ('\n', '\t', ' › ', ' · '):  # pieces put together: each on its own
         if joint in text:
             yield joint.join(tr(part) for part in text.split(joint))
 
@@ -73,8 +73,10 @@ def tr(text):
     for candidate in _ways(text):
         if not CYRILLIC.search(candidate):
             return candidate  # fully English
-        best = best or candidate  # the first partly translated reading, if nothing better turns up
-    return best or text
+        left = len(CYRILLIC.findall(candidate))
+        if best is None or left < best[0]:
+            best = left, candidate  # the most translated reading, if nothing better turns up
+    return best[1] if best else text
 
 
 def _args(args, positions):

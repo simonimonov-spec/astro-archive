@@ -1,8 +1,10 @@
 """Кошче за локалните групи и архивни оригинали."""
 from datetime import datetime
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QShortcut
 from PySide6.QtWidgets import (QDialog,QHBoxLayout,QLabel,QLineEdit,QMessageBox,
                                QPushButton,QTreeWidget,QTreeWidgetItem,QVBoxLayout)
+from Interface.archive_panel import size_text
 from Interface.worker import background
 
 
@@ -29,6 +31,14 @@ def file_actions(menu,panel,ids):
         menu.addAction(f'Отключи кадрите ({len(locked)})…',lambda:change(False))
 
 
+class Row(QTreeWidgetItem):
+    def __lt__(self,other):  # dates and sizes by their value, names without regard to case
+        column = self.treeWidget().sortColumn()
+        if column in (2,3):
+            return (self.data(column,Qt.UserRole) or 0)<(other.data(column,Qt.UserRole) or 0)
+        return self.text(column).casefold()<other.text(column).casefold()
+
+
 class TrashDialog(QDialog):
     def __init__(self,parent):
         super().__init__(parent)
@@ -42,10 +52,11 @@ class TrashDialog(QDialog):
         self.search = search
         layout.addWidget(search)
         self.table = QTreeWidget()
-        self.table.setSelectionMode(QTreeWidget.SingleSelection)
+        self.table.setSelectionMode(QTreeWidget.ExtendedSelection)
+        self.table.setSortingEnabled(True)
         self.table.setRootIsDecorated(False)
-        self.table.setHeaderLabels(['Име','Вид','Преместено на','Местоположение'])
-        for i,width in enumerate((255,120,160)):
+        self.table.setHeaderLabels(['Име','Вид','Преместено на','Размер','Местоположение'])
+        for i,width in enumerate((235,90,125,80)):
             self.table.setColumnWidth(i,width)
         layout.addWidget(self.table)
         line = QHBoxLayout()
@@ -53,68 +64,93 @@ class TrashDialog(QDialog):
         self.restore = QPushButton('Възстанови')
         self.remove = QPushButton('Изтрий окончателно…')
         line.addWidget(self.info,1)
-        line.addWidget(self.restore)
-        line.addWidget(self.remove)
+        self.empty = QPushButton('Изпразни кошчето…')
+        for button in (self.restore,self.remove,self.empty):
+            line.addWidget(button)
         layout.addLayout(line)
         self.restore.clicked.connect(lambda:self.apply(False))
         self.remove.clicked.connect(lambda:self.apply(True))
+        self.empty.clicked.connect(lambda:self.apply(True,self.rows()))
+        QShortcut('Del',self.table,activated=self.remove.click)
         self.table.itemSelectionChanged.connect(self.buttons)
         search.textChanged.connect(self.filter)
         self.busy = False
+        self.table.sortByColumn(2,Qt.DescendingOrder)
         self.load()
 
     def reject(self):
         if not self.busy:
             super().reject()
 
+    def rows(self,chosen=False):
+        items = self.table.selectedItems() if chosen else [self.table.topLevelItem(i) for i in range(self.table.topLevelItemCount())]
+        return [item for item in items if not item.isHidden()]
+
     def buttons(self):
-        item = self.table.currentItem()
-        enabled = bool(item and item.isSelected() and not item.isHidden() and not self.busy)
-        self.restore.setEnabled(enabled)
-        self.remove.setEnabled(enabled and item.data(0,Qt.UserRole)[2]=='trashed')
+        chosen = self.rows(True)
+        self.restore.setEnabled(bool(chosen) and not self.busy)
+        self.remove.setEnabled(any(self.purgeable(item) for item in chosen) and not self.busy)
+        self.empty.setEnabled(any(self.purgeable(item) for item in self.rows()) and not self.busy)
+        if not self.busy:
+            shown = chosen or self.rows()
+            size = size_text(sum(item.data(3,Qt.UserRole) or 0 for item in shown))
+            self.info.setText(f'Избрани: {len(shown)} · {size}' if chosen else f'{len(shown)} записа · {size}')
+
+    @staticmethod
+    def purgeable(item):
+        return item.data(0,Qt.UserRole)[2] in ('trashed','purging')
 
     def filter(self):
         text = self.search.text().casefold().strip()
-        count = 0
         for i in range(self.table.topLevelItemCount()):
             item = self.table.topLevelItem(i)
-            visible = any(text in item.text(k).casefold() for k in range(4))
-            item.setHidden(not visible)
-            count += visible
-        self.info.setText(f'{count} записа')
+            item.setHidden(not any(text in item.text(k).casefold() for k in range(5)))
         self.buttons()
 
     def load(self):
         self.table.clear()
-        rows = [(r['created'],r['title'],'Подгрупа' if r['grp'] else 'Група','',
+        rows = [(r['created'],r['title'],'Подгрупа' if r['grp'] else 'Група',None,'',
                  ('plan',r['entry'],'trashed')) for r in self.app.plans.trash_list()]
         for r in self.app.catalog.trash_summary():
-            kind = 'Източник' if r.get('kind')=='source' else 'Кадър'
-            if r['state']!='trashed':
+            kind = {'source':'Източник','material':'Файл'}.get(r.get('kind'),'Кадър')
+            if r['state']=='purging':
+                kind += ' · изтрива се'
+            elif r['state']!='trashed':
                 kind += ' · непълен'
-            rows.append((r['created'],r['name'],kind,r['path'],('file',r['id'],r['state'])))
-        for created,title,kind,path,data in sorted(rows,reverse=True):
-            item = QTreeWidgetItem([title,kind,datetime.fromtimestamp(created).strftime('%d.%m.%Y %H:%M'),path])
+            rows.append((r['created'],r['name'],kind,r['size'],r['path'],('file',r['id'],r['state'])))
+        for created,title,kind,size,path,data in rows:
+            item = Row([title,kind,datetime.fromtimestamp(created).strftime('%d.%m.%Y %H:%M'),size_text(size),path])
             item.setData(0,Qt.UserRole,data)
-            item.setToolTip(3,path)
+            item.setData(2,Qt.UserRole,created)
+            item.setData(3,Qt.UserRole,size)
+            item.setToolTip(4,path)
             self.table.addTopLevelItem(item)
         self.filter()
 
-    def apply(self,purge):
-        item = self.table.currentItem()
-        if self.busy or not item or not item.isSelected() or item.isHidden():
+    def apply(self,purge,items=None):
+        """Restore or delete for good the chosen records (or `items`), one after another; one that fails stops none."""
+        items = [item for item in items or self.rows(True) if not purge or self.purgeable(item)]
+        if self.busy or not items:
             return
-        kind,entry,state = item.data(0,Qt.UserRole)
-        if purge and (state!='trashed' or not confirm(self,'Окончателно изтриване',
-                    f'Да премахна ли „{item.text(0)}“ от кошчето завинаги? Това действие е необратимо.')):
+        what = f'„{items[0].text(0)}“' if len(items)==1 else f'{len(items)} записа ({size_text(sum(item.data(3,Qt.UserRole) or 0 for item in items))})'
+        if purge and not confirm(self,'Окончателно изтриване',f'Да премахна ли {what} от кошчето завинаги? Това действие е необратимо.'):
             return
+        chosen,(plans,catalog) = [item.data(0,Qt.UserRole)[:2] for item in items],(self.app.plans,self.app.catalog)
         self.busy = True
         self.buttons()
         self.info.setText('Изтриване…' if purge else 'Възстановяване…')
         def work():
-            if kind=='plan':
-                return self.app.plans.purge(entry,True) if purge else self.app.plans.restore(entry)
-            return self.app.catalog.empty_trash(True,entry) if purge else self.app.catalog.restore(entry)
+            problems = []
+            for kind,entry in chosen:
+                try:
+                    if kind=='plan':
+                        plans.purge(entry,True) if purge else plans.restore(entry)
+                    else:
+                        catalog.empty_trash(True,entry) if purge else catalog.restore(entry)
+                except Exception as error:  # a damaged ZIP too
+                    problems.append(str(error))
+            if problems:
+                raise ValueError('\n'.join(problems[:8]))
         def finish(error=None):
             self.busy = False
             self.load()

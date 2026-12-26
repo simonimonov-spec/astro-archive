@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv, datetime as dt, re, struct
 from pathlib import Path
 from Backend.Fits.images import FITS, IMAGES
+from Backend.Foundation.branding import DATA_PREFIX, LEGACY_DATA_PREFIX
 
 # category -> (suffixes, Bulgarian label)
 CATEGORIES = {
@@ -33,11 +34,16 @@ LABELS = {k: v[1] for k, v in CATEGORIES.items()}
 TEXT_LIMIT = 256 * 1024
 
 
+def internal(name) -> bool:
+    """Files the program or Windows keeps beside the user's own; they are not listed."""
+    return name.startswith('.') or name.lower() == 'desktop.ini' or name.lower().endswith(
+        ('.coverage.fits', f'.{DATA_PREFIX}.json', f'.{LEGACY_DATA_PREFIX}.json'))
+
+
 def category(path) -> str | None:
     """Category of a supported file, or None when the archive ignores it."""
     path = Path(path)
-    name = path.name.lower()
-    if name.endswith('.coverage.fits') or name.endswith('.astroarchive.json') or name.startswith('.') or name == 'desktop.ini':
+    if internal(path.name):
         return None
     suffix = path.suffix.lower()
     if suffix in IMAGES:

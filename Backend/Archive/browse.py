@@ -46,15 +46,22 @@ class BrowseIndex:
             revision=row[0] if row else 0
             if old:old['validated']=time.monotonic()
             if old and (old['revision']==revision or self.catalog.index_status(archive)['building'] and time.monotonic()-old['time']<1):return old
-            rows=self.catalog.query(dict(archive=archive),slim=True);by_rel={};groups={'':blank()};children={}
-            for row in rows:
-                rel=row['relative'];by_rel[rel]=row;parents=['']+['/'.join(rel.split('/')[:i]) for i in range(1,len(rel.split('/'))) ]
-                for parent in parents:accumulate(groups.setdefault(parent,blank()),row)
-                for parent in parents:
-                    tail=rel[len(parent)+1:] if parent else rel;child=(parent+'/' if parent else '')+tail.split('/')[0]
-                    children.setdefault(parent,set()).add(child)
-            for group in groups.values():group['info']={k:', '.join(sorted(v)) for k,v in group['info'].items()}
+            # Storage.dll reads the rows and adds up every folder in one snapshot (Rust/Storage/src/browse.rs,
+            # the same rules as accumulate above; Tools/check_browse.py compares the two).
+            rows,groups,children=self.catalog.store.engine.browse(archive)
+            by_rel={row['relative']:row for row in rows}
             value=dict(revision=revision,time=time.monotonic(),validated=time.monotonic(),rows=rows,files=by_rel,groups=groups,children=children);self.cache[archive]=value;return value
+    def build(self,rows):
+        """groups and children of rows in Python: the reference for Tools/check_browse.py."""
+        groups={'':blank()};children={}
+        for row in rows:
+            rel=row['relative'];parents=['']+['/'.join(rel.split('/')[:i]) for i in range(1,len(rel.split('/'))) ]
+            for parent in parents:accumulate(groups.setdefault(parent,blank()),row)
+            for parent in parents:
+                tail=rel[len(parent)+1:] if parent else rel;child=(parent+'/' if parent else '')+tail.split('/')[0]
+                children.setdefault(parent,set()).add(child)
+        for group in groups.values():group['info']={k:', '.join(sorted(v)) for k,v in group['info'].items()}
+        return groups,children
     def group(self,archive,relative=''):return self.get(archive)['groups'].get(relative.replace('\\','/').strip('/'),blank())
     def details(self,archive,relative,kind='folder'):
         rel=relative.replace('\\','/').strip('/');cache=self.get(archive);row=cache['files'].get(rel);group=blank()

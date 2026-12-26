@@ -27,12 +27,26 @@ fn column(value:ValueRef)->Result<Value,String> {
     })
 }
 
+/// A read-only connection to the catalogue.
+pub(crate) fn open_read(path:&str)->Result<Connection,String> {
+    let sql_err=|e:rusqlite::Error| e.to_string();
+    let db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY|OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(sql_err)?;
+    db.busy_timeout(Duration::from_secs(30)).map_err(sql_err)?;
+    Ok(db)
+}
+
+#[allow(dead_code)]  // Storage.dll reads on its own pooled connections
 pub(crate) fn read(req:&Value,reply:Reply)->Result<(),String> {
     let path=req["path"].as_str().ok_or("Missing catalogue path")?;
+    let mut db=open_read(path)?;
+    read_with(&mut db,req,reply)
+}
+
+/// [`read`] on a read-only connection the caller already has open: every query of the bundle
+/// sees one snapshot of the catalogue.
+pub(crate) fn read_with(db:&mut Connection,req:&Value,reply:Reply)->Result<(),String> {
     let queries=req["queries"].as_array().filter(|v| !v.is_empty() && v.len()<=8).ok_or("Invalid query bundle")?;
     let sql_err=|e:rusqlite::Error| e.to_string();
-    let mut db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY|OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(sql_err)?;
-    db.busy_timeout(Duration::from_secs(30)).map_err(sql_err)?;
     let snapshot=db.transaction().map_err(sql_err)?;
     let mut previous_rows=0_u64;
     for item in queries {

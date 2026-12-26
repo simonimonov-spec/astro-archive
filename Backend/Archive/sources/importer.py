@@ -138,14 +138,15 @@ def clean_group(catalog, item, wanted, failed, report, cancel, step):
     """Clean an object's folders only when every kept file is safely archived."""
     for root in item['cleanRoots']:
         inside = [f for f in wanted if Path(f['path']).is_relative_to(root)]
-        problem = None
+        problem, fresh = None, {}
         if any(f['path'] in failed for f in inside):
             problem = 'някои файлове не бяха внесени'
         else:
             for index, f in enumerate(inside, 1):
                 step(index, len(inside), 'Проверка на копията преди почистване')
                 try:
-                    if not catalog.archived(digest(Path(f['path'])), outside=root, owned=True):
+                    path = Path(f['path'])
+                    if not catalog.source_cleanup.verified_copy(path, digest(path), fresh=fresh, outside=root):
                         problem = 'няма проверено копие на ' + f['relative']
                         break
                 except OSError as error:
@@ -155,7 +156,7 @@ def clean_group(catalog, item, wanted, failed, report, cancel, step):
             report['kept'].append(dict(path=root, reason=problem))
             continue
         try:
-            outcome = catalog.source_cleanup.clean(root, item['object'], cancel, step)
+            outcome = catalog.source_cleanup.clean(root, item['object'], cancel, step, fresh=fresh)
             report['cleaned'].append(root)
             if outcome['entry']:
                 report['trash'].append(outcome['entry'])

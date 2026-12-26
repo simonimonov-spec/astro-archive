@@ -1,11 +1,12 @@
 """The main window of Astro Archive Beta 2: top bar, work area, right-hand panel, status."""
 from __future__ import annotations
 from pathlib import Path
-from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QPainter
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QMessageBox, QStatusBar, QToolButton, QVBoxLayout, QWidget
 from Backend.Foundation.branding import APP_NAME, APP_VERSION
 from Interface import theme
+from Interface.archive_list import DropSign, files_text
 from Interface.archive_panel import ArchivePanel
 from Interface.automation import AutomationManager, AutomationMenu
 from Interface.groups_panel import GroupsPanel
@@ -56,7 +57,6 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f'{APP_NAME} · {APP_VERSION}')
         self.setWindowIcon(QIcon(str(ASSETS / 'logo.ico')))
         self.setStyleSheet(theme.STYLE)
-        self.resize(1400, 860)
         # No system frame: the top bar is the title bar (as in Siril), and the work area can be
         # 90 % opaque so the desktop behind it shows faintly (Windows needs a frameless window for that).
         self.setWindowFlag(Qt.FramelessWindowHint)
@@ -66,6 +66,7 @@ class MainWindow(QMainWindow):
         self.sync = ImageSync()
         self.archive = ArchivePanel(app, history)
         self.setAcceptDrops(True)
+        self.sign = DropSign(self)
         self.groups = GroupsPanel(app, history)
         self.side = SideDock(self.archive, self.groups)
         self.workspace = Workspace()
@@ -73,12 +74,16 @@ class MainWindow(QMainWindow):
         self.top = TopBar(app, self.automation_menu)
         self.tools = Tools(self.side, self)
         self.manager = None
+        self.compact = False  # reduced mode: only the archive, like Explorer
+        self.was_maximized = False
+        self._place()
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
         body.addWidget(self.workspace, 1)
-        body.addWidget(DragLine(self.side))
+        self.drag_line = DragLine(self.side)
+        body.addWidget(self.drag_line)
         body.addWidget(self.side)
         root = QWidget()
         root.setObjectName('root')
@@ -111,8 +116,11 @@ class MainWindow(QMainWindow):
         from PySide6.QtGui import QShortcut, QKeySequence
         QShortcut(QKeySequence('Alt+Left'), self, activated=lambda: self.archive.navigate(-1))
         QShortcut(QKeySequence('Alt+Right'), self, activated=lambda: self.archive.navigate(1))
+        for key, action in (('F5', self.refresh_archive), ('Ctrl+Z', lambda: self._step(self.history.undo)), ('Ctrl+Y', lambda: self._step(self.history.redo))):
+            self.archive.shortcut(self.archive, (key,), action)
         self.top.refresh.connect(self.refresh_archive)
-        self.top.panel.connect(self.side.toggle)
+        self.top.panel.connect(lambda: self.side.slide(False) if self.side.open_key else self.side.show_tab('archive'))
+        self.top.mode.connect(lambda: self.set_compact(not self.compact))
         self.top.minimize.connect(self.showMinimized)
         self.top.maximize.connect(lambda: self.showNormal() if self.isMaximized() else self.showMaximized())
         self.top.close_window.connect(self.close)
@@ -121,6 +129,7 @@ class MainWindow(QMainWindow):
         self.plugin_tools = {}  # (plugin, contribution) → its tool window, one each
         self.top.settings.connect(self.settings)
         self.side.shown.connect(self.top.set_panel)
+        self.side.shown.connect(lambda key: self.set_compact(False) if key not in ('archive', '') else None)  # e.g. a plugin opens Groups
         self.history.listeners.append(self.top.set_history)
         self.top.set_history(self.history.state())
         self.archive.openImage.connect(self.open_image)
@@ -144,15 +153,98 @@ class MainWindow(QMainWindow):
         from Interface.plugin_ui import PluginPlaces
         self.places = PluginPlaces(self)  # the plugins' tabs, chips, strips and picture buttons
         self.top.path.setText(self._archive_path())
+        self.set_compact(self.side.store.value('compact', False, bool))  # the mode it was closed in
 
     def dragEnterEvent(self, event):
+        """Files held over the window: accepted where they can go, with a frame round that place and words under the mouse."""
+        self.dragMoveEvent(event)
+
+    def dragMoveEvent(self, event):
         from Interface.import_dialog import accept_frame_drop
-        accept_frame_drop(event)
+        archive, pos = self.archive, event.position().toPoint()
+        work = self.workspace.isVisible() and QRect(self.workspace.mapTo(self, QPoint(0, 0)), self.workspace.size()).contains(pos)
+        if archive.dragged:  # the archive's own files: opened in the work area, never imported again
+            if work and any(e['kind'] != 'folder' for e in archive.dragged):
+                event.setDropAction(Qt.CopyAction)
+                event.accept()
+                archive.say('↗ Отвори в работното поле')
+                self.sign.over(self.workspace)
+            else:
+                archive.say('')
+                self.sign.hide()
+                event.setAccepted(event.type() == QEvent.DragEnter)
+        else:
+            if event.type() == QEvent.DragEnter:  # read once: there may be thousands
+                self.coming = accept_frame_drop(event)
+            if not self.coming:
+                return event.ignore()
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+            name = next((a['name'] for a in archive.archives() if a['id'] == archive.archive), '')
+            self.sign.over(self.workspace if work else archive.stack, f'→ Внеси {files_text(self.coming)} в „{name}“', pos)
+
+    def dragLeaveEvent(self, event):
+        self.sign.hide()
+        if self.archive.dragged:
+            self.archive.say('+ Копирай · оригиналът остава в архива')
 
     def dropEvent(self, event):
         from Interface.import_dialog import accept_frame_drop
-        if paths := accept_frame_drop(event):
+        self.sign.hide()
+        if files := [e for e in self.archive.dragged if e['kind'] != 'folder'][:12]:
+            event.accept()
+            QTimer.singleShot(0, self, lambda: [self.archive.activate(e, builtin=True) for e in files])
+        elif not self.archive.dragged and (paths := accept_frame_drop(event)):
             QTimer.singleShot(0, self, lambda: self.archive.import_files(paths))
+
+    # Full and reduced mode: the same window and archive, with the other parts shown or hidden.
+    def _place(self):
+        """Put the window where this mode was last used, with the size it had there."""
+        key, size = ('compactRect', QSize(900, 640)) if self.compact else ('fullRect', QSize(1400, 860))
+        rect = self.side.store.value(key)
+        if rect is None and not self.isVisible():  # the very first start: Windows chooses the place
+            self.resize(size.boundedTo(self.screen().availableSize()))
+            return
+        if rect is None:  # first time in this mode: the right edge stays, so the button remains under the mouse
+            rect = QRect(QPoint(self.geometry().right() + 1 - size.width(), self.y()), size)
+        if QGuiApplication.screenAt(rect.center()) is None:  # that monitor is gone, or it would not fit here
+            area = self.screen().availableGeometry()
+            rect.setSize(rect.size().boundedTo(area.size()))
+            rect.moveTo(max(area.left(), min(rect.x(), area.right() + 1 - rect.width())),
+                        max(area.top(), min(rect.y(), area.bottom() + 1 - rect.height())))
+        self.setGeometry(rect)
+
+    def _keep_mode(self):
+        if self.isVisible():
+            rect = self.normalGeometry() if self.isMaximized() or self.isMinimized() else self.geometry()
+            self.side.store.setValue('compactRect' if self.compact else 'fullRect', rect)
+            self.side.store.setValue('compact', self.compact)
+
+    def set_compact(self, on):
+        if on == self.compact:
+            return
+        self._keep_mode()
+        maximized = self.isMaximized()
+        if maximized:
+            self.showNormal()
+        if on:
+            self.was_maximized = maximized
+            self.side.show_tab('archive')
+        self.compact = self.side.fills = on
+        side, top = self.side, self.top
+        side.anim.stop()
+        side.setMinimumWidth(0 if on else side.open_width)
+        side.setMaximumWidth(16777215 if on else side.open_width)  # Qt's "no limit"
+        for part in (self.workspace, self.drag_line, side.tabs, top.b_tools, top.b_plugins, top.b_auto, top.b_archive):
+            part.setVisible(not on)
+        top.b_mode.setText('Цял режим' if on else 'Умален режим')
+        top.b_mode.setToolTip('Архивът с работното поле и инструментите' if on else 'Само архивът, като Explorer')
+        top.path.setMinimumWidth(100 if on else 0)  # a long archive path must not keep the small window wide
+        for layout in (top.layout(), side.layout(), self.centralWidget().layout(), self.layout()):
+            layout.activate()  # forget the hidden parts' width, or the window could not become smaller
+        self._place()
+        if self.isVisible() and not on and self.was_maximized:
+            self.showMaximized()
 
     def _task_status(self):
         state = self.app.jobs.snapshot()
@@ -321,6 +413,7 @@ class MainWindow(QMainWindow):
         return content
 
     def _add(self, content, title, size):
+        self.set_compact(False)  # pictures and tools need the work area
         window = self.workspace.addSubWindow(content)
         window.setWindowTitle(title)
         window.setAttribute(Qt.WA_DeleteOnClose)
@@ -356,20 +449,19 @@ class MainWindow(QMainWindow):
                 self.app.catalog.restore(state['entries'][-1])
                 state['entries'].pop()
             state['restored'] = identity()
-            self.archive.load()
         def redo():
             if identity() != state['restored']:
                 raise ValueError('Възстановеният файл е сменен или редактиран. Провери го преди изтриване.')
             state['entries'] = trash().get('trashed', [])
-            self.archive.load()
         if entries:
-            self.history.record(f'в кошчето: {content.path.name}', undo, redo)
+            self.archive.record(f'в кошчето: {content.path.name}', undo, redo)
         content.parentWidget().close()
         self.archive.load()
         self.status.showMessage(f'„{content.path.name}“ е в кошчето.', 4000)
 
     # The quality tool and its frames
     def open_tool(self, name):
+        self.set_compact(False)
         if name in self.SINGLE_TOOLS:
             self.open_single(name)
             return
@@ -416,6 +508,7 @@ class MainWindow(QMainWindow):
 
     def open_plugin_tool(self, plugin_id, contribution_id):
         """A plugin's tool as a window in the work area (variant 1), one per tool."""
+        self.set_compact(False)
         key = (plugin_id, contribution_id)
         if self.plugin_tools.get(key) is None:
             from Interface.plugin_ui import PluginTool
@@ -601,4 +694,5 @@ class MainWindow(QMainWindow):
             self._exiting = True
             from PySide6.QtWidgets import QApplication
             QApplication.instance().exit(0)
+        self._keep_mode()
         super().closeEvent(event)

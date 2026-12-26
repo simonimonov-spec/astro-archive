@@ -20,7 +20,7 @@ ADWAITA = dict(
     refresh='M8 2a6 6 0 1 0 6 6h-2a4 4 0 1 1-1.17-2.83L9 7h5V2l-1.76 1.76A6 6 0 0 0 8 2z',
     menu='M2 3h12v2H2zm0 4h12v2H2zm0 4h12v2H2z',
     archive='M2 2h12v5H2zm4 2v1h4V4zM2 8h12v6H2zm4 2v1h4v-1z',
-    groups='M2 2h5v5H2zm7 0h5v5H9zM2 9h5v5H2zm7 0h5v5H9z',
+    mode='M1 2h14v12H1zm2 4v6h10V6z',
 )
 
 # The archive's own line icons, the same shapes as the Beta 1.x archive (24 × 24, stroked).
@@ -146,7 +146,7 @@ def adwaita(name, color='#eeeeec', size=16):
 def archive_icon(role, size=18):
     """An archive icon by role (archive, telescope, object, day, folder, fits, image)."""
     from Interface.theme import ink, current
-    key = (role, current.get('themeId'), str(current.get('customColors')))
+    key = (role, size, current.get('themeId'), str(current.get('customColors')))
     if key not in _cache:
         extra = '<ellipse cx="12" cy="12" rx="11" ry="3" transform="rotate(-28 12 12)"/>' if role == 'object' else ''
         svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{ink(ARCHIVE_COLOR)}" stroke-width="1.6" '

@@ -2,8 +2,8 @@
 
 Left: back and forward (at least 10 steps), refresh the archive, Tools ▾, Plugins ▾,
 Automations ▾ (where Siril has Scripts). Middle: name, version and the archive path.
-Right: disk, memory and connection (as the Beta 1.x archive showed them), Archive and
-Groups (they open the right-hand panel), and ☰ for the settings.
+Right: disk, memory and connection (as the Beta 1.x archive showed them), Archive (shows
+or hides the right-hand panel), full / reduced mode, and ☰ for the settings.
 """
 from __future__ import annotations
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -38,7 +38,8 @@ class TopBar(QWidget):
     action_step = Signal(int)
     refresh = Signal()
     tool = Signal(str)
-    panel = Signal(str)  # 'archive' | 'groups'
+    panel = Signal()  # show or hide the right-hand panel
+    mode = Signal()   # full ↔ reduced mode
     settings = Signal(str)
     plugin_tool = Signal(str, str)  # plugin id, contribution id
     minimize = Signal()
@@ -90,7 +91,7 @@ class TopBar(QWidget):
         self.info.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.info.setStyleSheet('font-size:8pt')
         self.b_archive = button('Архив', 'Покажи или скрий архива', True, 'archive')
-        self.b_groups = button('Групи', 'Покажи или скрий групите', True, 'groups')
+        self.b_mode = button('Умален режим', 'Само архивът, като Explorer', icon='mode')
         self.b_menu = button('', 'Настройки', icon='menu')
         menu = QMenu(self)
         from Interface.settings_window import SECTIONS
@@ -103,7 +104,7 @@ class TopBar(QWidget):
         self.plugin_row = QHBoxLayout()  # the plugins' short states (their header fields)
         self.plugin_row.setSpacing(4)
         row.addLayout(self.plugin_row)
-        for w in (self.info, self.b_archive, self.b_groups, self.b_menu):
+        for w in (self.info, self.b_archive, self.b_mode, self.b_menu):
             row.addWidget(w)
         row.addSpacing(6)
         for text, tip, signal in (('─', 'Смали', self.minimize), ('☐', 'Цял екран', self.maximize), ('✕', 'Затвори', self.close_window)):
@@ -121,8 +122,8 @@ class TopBar(QWidget):
             control.setContextMenuPolicy(Qt.CustomContextMenu)
             control.customContextMenuRequested.connect(
                 lambda point, button=control: self._history_menu(button.mapToGlobal(point)))
-        self.b_archive.clicked.connect(lambda: self.panel.emit('archive'))
-        self.b_groups.clicked.connect(lambda: self.panel.emit('groups'))
+        self.b_archive.clicked.connect(lambda: self.panel.emit())
+        self.b_mode.clicked.connect(lambda: self.mode.emit())
         self._reading = False
         self.timer = QTimer(self, interval=5000, timeout=self.update_info)
         self.timer.start()
@@ -170,8 +171,7 @@ class TopBar(QWidget):
         menu.deleteLater()
 
     def set_panel(self, key):
-        self.b_archive.setChecked(key == 'archive')
-        self.b_groups.setChecked(key == 'groups')
+        self.b_archive.setChecked(bool(key))
 
     def update_info(self, archive=None):
         """Disk and memory, read off the interface thread (a sleeping disk can take seconds to answer)."""

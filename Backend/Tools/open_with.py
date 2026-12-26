@@ -127,12 +127,9 @@ def handlers(extension):
 def command_line(command, paths):
     """The command for these files: %1 / %L is one file, %* all of them; none means the file goes last."""
     quoted = ' '.join(f'"{p}"' for p in paths)
-    line = re.sub(r'"?%\*"?', lambda _: quoted, command)
-    line = re.sub(r'"?%[1lL]"?', lambda _: f'"{paths[0]}"', line)
-    line = re.sub(r'%\d', '', line)
-    if line == command:  # the command does not say where the file goes
-        line = f'{command} "{paths[0]}"'
-    return os.path.expandvars(line)
+    command = os.path.expandvars(command)
+    line = re.sub(r'"?%([*1lL])"?|%\d', lambda found: quoted if found[1] == '*' else f'"{paths[0]}"' if found[1] else '', command)  # in one pass: a file's name may have % in it
+    return line if line != command else f'{command} "{paths[0]}"'  # the command does not say where the file goes
 
 
 def launch(handler, paths):
@@ -144,6 +141,14 @@ def launch(handler, paths):
     for group in groups:
         subprocess.Popen(command_line(handler['command'], group), cwd=str(Path(handler['exe']).parent))  # noqa: S603 - a program Windows has for this file type
     return len(paths)
+
+
+def start(path):
+    """Open a file with the program Windows opens it with, or let the user pick one."""
+    try:
+        os.startfile(path)  # noqa: S606 - the user's own file and program
+    except OSError:
+        choose_other(path)
 
 
 def choose_other(path):

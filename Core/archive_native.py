@@ -50,6 +50,10 @@ def _request(payload,receive,cancel=None):
 
 
 def read(path,*queries,count_from_page=None):
+    from Core.storage_native import for_catalog
+    engine=for_catalog(path)  # the catalogue open for the session (Storage.dll)
+    if engine is not None:
+        return engine.read(*queries,count_from_page=count_from_page)
     results=[]
     def receive(packet):
         if 'columns' in packet:
@@ -118,6 +122,11 @@ def constellations(points):
 
 def put_files(path,archive,items,op='put'):
     """Write frame records ('put') or materials ('putAssets') in one transaction; returns their ids in order."""
+    from Core.storage_native import for_catalog
+    engine=for_catalog(path)  # the catalogue open for the session (Storage.dll)
+    if engine is not None:
+        try:return engine.put(archive,items,op)
+        except CoreError as error:raise ValueError(str(error)) from None
     ids=[]
     try:_request(dict(op=op,path=str(path),archive=archive,items=items),lambda packet:ids.extend(packet['ids']))
     except CoreError as error:raise ValueError(str(error)) from None

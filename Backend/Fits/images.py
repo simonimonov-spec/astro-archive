@@ -1,6 +1,5 @@
 """Single FITS/ordinary-image boundary shared by archive, preview and analysis."""
 from __future__ import annotations
-from Backend.Foundation.branding import companion as companion_path
 import datetime as dt, math, re
 from pathlib import Path
 
@@ -86,72 +85,13 @@ def _astropy_edit(path,operations):
             elif o['op']=='history':header['HISTORY']=o['text']
 
 def metadata(argument):
-    path=Path(argument);stat=path.stat();h={};width=height=0
-    if path.suffix.lower() in FITS:
-        from Core.archive_native import fits_header
-        # Archive.dll reads only the headers (same values as astropy, see Workspace/fits-header-parity.py).
-        primary,image=fits_header(path)
-        # Image extensions may keep observation metadata in the primary HDU.
-        combined=dict(primary);combined.update(image)
-        h={k:v for k,v in combined.items() if isinstance(v,(str,int,float,bool))}
-        width=int(h.get('NAXIS1',0));height=int(h.get('NAXIS2',0))
-        if isinstance(h.get('PSUTF8'),str) and len(h['PSUTF8'])<32000:
-            import base64,json
-            try:
-                unicode_values=json.loads(base64.urlsafe_b64decode(h['PSUTF8']))
-                if isinstance(unicode_values,dict):h.update({k:v for k,v in unicode_values.items() if k in ('OBJECT','TELESCOP','FILTER','DETECTOR','PSTSCOPS') and isinstance(v,str)})
-            except (ValueError,TypeError):pass
-    else:
-        from PIL import Image
-        with Image.open(path) as image:
-            width,height=image.size;exif=image.getexif();stamp=exif.get(36867) or exif.get(306)
-            if isinstance(stamp,str) and len(stamp)>=19:
-                try:h['DATE']=dt.datetime.strptime(stamp[:19],'%Y:%m:%d %H:%M:%S').isoformat()
-                except ValueError:pass
-    exposure=next((v for k in ('EXPTIME','EXPOSURE') if (v:=finite(h.get(k))) is not None and v>=0),None)
-    frame_count=next((int(v) for k in ('NCOMBINE','STACKCNT','STACKNUM','NFRAMES','NIMAGES') if (v:=finite(h.get(k))) is not None and v>=1 and v.is_integer()),None)
-    frames=frame_count or 1
-    total=next((v for k in ('TOTEXP','TOTALEXP','EXPTOT','TEXPTIME') if (v:=finite(h.get(k))) is not None and v>=0),None)
-    # Total exposure has precedence. EXPTIME convention is recorded as an assumption.
-    assumed=total is None and frames>1
-    if total is None and exposure is not None:total=exposure*frames
-    observed=str(h.get('DATE-OBS',h.get('DATE-BEG','')))
-    night=observed[:10]
-    if observed:
-        try:
-            stamp=dt.datetime.fromisoformat(observed.replace('Z','+00:00'))
-            night=(stamp-dt.timedelta(hours=12)).date().isoformat()
-        except ValueError:pass
-    kind='stack' if frames>1 or 'stack' in path.stem.lower() else 'frame' if path.suffix.lower() in FITS else 'photo'
-    calibration=str(h.get('IMAGETYP',h.get('FRAME',''))).lower()
-    for name in ('dark','flat','bias'):
-        if name in calibration:kind=name
-    frames_known=kind!='stack' or frame_count is not None
-    if not frames_known and not any(finite(h.get(k)) is not None and finite(h[k])>=0 for k in ('TOTEXP','TOTALEXP','EXPTOT','TEXPTIME')):total=None
-    telescope=str(h.get('TELESCOP',h.get('INSTRUME','Неизвестен телескоп')))
-    # The portable companion is also used by formats without a FITS header.
-    from Backend.Foundation.runtime import read_json
-    side=companion_path(path)
-    try:side_mtime=side.stat().st_mtime_ns
-    except FileNotFoundError:side_mtime=0;extra={}
-    else:extra=read_json(side,{})
-    result=dict(object=str(h.get('OBJECT','Неизвестен обект')),telescope=telescope,night=str(h.get('PSNIGHT',night)),
-        observed=observed,filter=str(h.get('FILTER','')),exposure=exposure,totalExposure=total,frames=frames,
-        kind=kind,width=width,height=height,headers=h,exposureAssumed=assumed,
-        size=stat.st_size,mtime=stat.st_mtime_ns,metadataVersion=METADATA_VERSION,framesKnown=frames_known,frameCountRecorded=frame_count is not None,
-        sensor=str(h.get('DETECTOR',h.get('CAMERA',h.get('INSTRUME','')))),resolution=f'{width} × {height}',
-        created=str(h.get('DATE',dt.datetime.fromtimestamp(getattr(stat,'st_birthtime',stat.st_mtime),dt.timezone.utc).isoformat())),
-        sourceStackCount=int(v) if (v:=finite(h.get('PSSTKCNT'))) is not None and v>=0 else None,telescopes=str(h.get('PSTSCOPS',telescope)).split(';'))
-    result['companionMtime']=side_mtime
-    for key in ('object','telescope','night','observed','created','filter','sensor','exposure','totalExposure','frames','sourceStackCount','telescopes','sourceFiles','sourceNights','kind','provenanceOverride','sourceStacks','combination','processing','tag','manual','manualSort'):
-        if key in extra:result[key]=extra[key]
-    if 'tag' in result:  # Beta 1.3 UI: ignore a malformed hand-edited data tag
-        from Backend.Archive.tags import normalize
-        try:result['tag']=normalize(result['tag'],stack=result.get('kind')=='stack')
-        except (ValueError,TypeError,AttributeError):result['tag']=None
-        if result['tag'] is None:result.pop('tag')
-    if 'frames' in extra:result['framesKnown']=True;result['frameCountRecorded']=True
-    result['missingFields']=missing_fields(result);return result
+    """Catalogue metadata of an image file: FITS headers or the size and EXIF date of a picture,
+    exposure, frames, night, kind, telescope, the companion file and missingFields.
+    Storage.dll reads it (Rust/Storage/src/meta.rs); Tools/check_metadata.py keeps the Python
+    version it replaced and compares the two. FileNotFoundError for a missing file, else
+    ValueError for a file that cannot be read."""
+    from Core.storage_native import metadata as native
+    return native(Path(argument))
 
 def _stored(path,dtype):
     """(np.array(hdu.data, dtype=dtype), headers) as astropy gives them, or None for a

@@ -71,23 +71,60 @@ fn merge(meta:&mut Map<String,Value>,previous:Option<&Previous>,reference:bool)-
 
 fn sql_err(error:rusqlite::Error)->String { error.to_string() }
 
-/// Catalogue, archive id and 1..=5000 items of a write request.
-fn batch(req:&Value)->Result<(Connection,&str,&Vec<Value>),String> {
-    let path=req["path"].as_str().ok_or("Missing catalogue path")?;
+/// DRAIN_SEARCH of Backend/Foundation/runtime.py (written there by Tools/export_schema.py).
+const DRAIN_SEARCH:&str=include_str!("../../Storage/schema/drain_search.sql");
+
+/// Brings the search index up to date with the records queued by the catalogue's triggers, in
+/// bulk, inside the caller's transaction (see DRAIN_SEARCH in runtime.py for why).
+pub(crate) fn drain_search(db:&Connection)->Result<(),String> {
+    let queued=db.query_row("SELECT 1 FROM file_search_pending LIMIT 1",[],|_|Ok(())).optional();
+    match queued {
+        Ok(Some(()))=>db.execute_batch(DRAIN_SEARCH).map_err(sql_err),
+        Ok(None)=>Ok(()),
+        // A catalogue from before the queue (schema step 14) keeps its index through its own triggers.
+        Err(rusqlite::Error::SqliteFailure(_,Some(message))) if message.contains("no such table")=>Ok(()),
+        Err(error)=>Err(sql_err(error)),
+    }
+}
+
+/// Archive id and 1..=5000 items of a write request.
+pub(crate) fn items(req:&Value)->Result<(&str,&Vec<Value>),String> {
     let archive=req["archive"].as_str().ok_or("Missing archive")?;
     let items=req["items"].as_array().filter(|v|!v.is_empty() && v.len()<=5000).ok_or("Invalid file batch")?;
+    Ok((archive,items))
+}
+
+/// A writing connection to the catalogue, with the settings every writer uses.
+#[allow(dead_code)]  // Storage.dll keeps its own long-lived connection
+pub(crate) fn open(path:&str)->Result<Connection,String> {
     let db=Connection::open(path).map_err(sql_err)?;
     db.busy_timeout(Duration::from_secs(30)).map_err(sql_err)?;
     db.pragma_update(None,"foreign_keys",true).map_err(sql_err)?;
     // WAL + NORMAL: a commit does not wait for the disk; a power cut can lose only the last
     // commits, never corrupt the catalogue, and the next scan reads those files again.
     db.pragma_update(None,"synchronous","NORMAL").map_err(sql_err)?;
-    Ok((db,archive,items))
+    // The catalogue's triggers make SQLite keep a statement journal for every insert; on disk that
+    // is a temporary file each time (measured: 3x slower writes). In memory it costs nothing.
+    db.pragma_update(None,"temp_store","MEMORY").map_err(sql_err)?;
+    Ok(db)
+}
+
+#[allow(dead_code)]
+fn batch(req:&Value)->Result<(Connection,&str,&Vec<Value>),String> {
+    let path=req["path"].as_str().ok_or("Missing catalogue path")?;
+    let (archive,items)=items(req)?;
+    Ok((open(path)?,archive,items))
 }
 
 /// Insert or update frames of one archive; every item or none is written.
+#[allow(dead_code)]
 pub(crate) fn put(req:&Value,reply:Reply)->Result<(),String> {
     let (mut db,archive,items)=batch(req)?;
+    put_with(&mut db,archive,items,reply)
+}
+
+/// [`put`] on a connection the caller already has open.
+pub(crate) fn put_with(db:&mut Connection,archive:&str,items:&[Value],reply:Reply)->Result<(),String> {
     let tx=db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_err)?;
     let mut ids=Vec::with_capacity(items.len());
     {
@@ -97,6 +134,9 @@ pub(crate) fn put(req:&Value,reply:Reply)->Result<(),String> {
              fingerprint=CASE WHEN files.size!=excluded.size OR files.mtime!=excluded.mtime THEN excluded.fingerprint ELSE COALESCE(excluded.fingerprint,files.fingerprint) END").map_err(sql_err)?;
         for item in items {
             let relative=item["relative"].as_str().ok_or("Missing relative path")?;
+            // A scan's file (its "path" given) that is gone by now, inside this transaction, is not
+            // recorded again: moved to the trash after it was read, it must stay deleted.
+            if let Some(path)=item["path"].as_str() { if std::fs::symlink_metadata(path).is_err() { continue; } }
             let mut meta=item["meta"].as_object().cloned().ok_or("Missing metadata")?;
             let previous=find.query_row(params![archive,relative],|r|Ok(Previous{
                 id:r.get(0)?,added:r.get(1)?,size:r.get(2)?,mtime:r.get(3)?,meta:r.get(4)?})).optional().map_err(sql_err)?;
@@ -108,14 +148,21 @@ pub(crate) fn put(req:&Value,reply:Reply)->Result<(),String> {
             ids.push(id);
         }
     }
+    drain_search(&tx)?;
     tx.commit().map_err(sql_err)?;
     deliver(&json!({"ids":ids}),reply)
 }
 
 /// Insert or update materials (videos, tables, documents) of one archive, like put_asset in catalog.py:
 /// a known file keeps its id and date added; its fingerprint is kept while size and time are unchanged.
+#[allow(dead_code)]
 pub(crate) fn put_assets(req:&Value,reply:Reply)->Result<(),String> {
     let (mut db,archive,items)=batch(req)?;
+    put_assets_with(&mut db,archive,items,reply)
+}
+
+/// [`put_assets`] on a connection the caller already has open.
+pub(crate) fn put_assets_with(db:&mut Connection,archive:&str,items:&[Value],reply:Reply)->Result<(),String> {
     let tx=db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_err)?;
     let mut ids=Vec::with_capacity(items.len());
     {
@@ -139,6 +186,7 @@ pub(crate) fn put_assets(req:&Value,reply:Reply)->Result<(),String> {
             ids.push(id);
         }
     }
+    drain_search(&tx)?;
     tx.commit().map_err(sql_err)?;
     deliver(&json!({"ids":ids}),reply)
 }

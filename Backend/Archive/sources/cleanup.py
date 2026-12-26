@@ -4,14 +4,25 @@ A cleaned folder becomes one entry in the program's trash. Files that already
 have an exact copy (same SHA-256) in an archive are not copied again: the entry
 remembers the hash and a restore takes the bytes from the archive copy. Every
 other file (previews, Siril intermediates, unknown files) is copied into the
-trash and verified before its original is removed.
+trash. Either copy is read back from the disk before the original is removed.
 """
 from __future__ import annotations
-import json, os, shutil, time, uuid
+import contextlib, json, os, shutil, time, uuid
 from pathlib import Path
 from Backend.Foundation.runtime import digest, within
 from Backend.Foundation.branding import companion as companion_path
 from Backend.Archive.sources.layouts import walk
+
+
+def on_disk(path, value):
+    """Whether the disk itself holds a copy with this SHA-256: what Windows still keeps in memory
+    is written first (FlushFileBuffers), then the file is read back without the cache."""
+    from Core.storage_native import verify_many
+    if os.access(path, os.W_OK):  # a read-only file cannot be opened for the flush; it is only read back
+        with open(path, 'r+b') as stream:
+            os.fsync(stream.fileno())
+    result = verify_many([dict(path=path, sha256=value)], 1)[0][0]
+    return bool(result and result.get('same'))
 
 
 class SourceCleanup:
@@ -25,8 +36,29 @@ class SourceCleanup:
         folder.mkdir(exist_ok=True)
         return folder
 
-    def clean(self, root, label=None, cancel=None, progress=None):
-        """Move every file below root into one trash entry; returns the entry id."""
+    @contextlib.contextmanager
+    def _entry(self, root, label, count):
+        """A new trash entry: (its manifest, the folder of its copies). Left empty, it is removed."""
+        entry = uuid.uuid4().hex
+        storage = self.folder / ('source-' + entry)
+        manifest = dict(id=entry, kind='source', root=str(root), zip=storage.name, created=time.time(),
+                        originalName=(label or root.name) + f' ({count})',
+                        file=dict(archive='source', relative=str(root)), items=[], hash='')
+        with self.store.db() as db:
+            db.execute('INSERT INTO trash VALUES(?,?,?)', (entry, json.dumps(manifest, ensure_ascii=False), 'staged'))
+        try:
+            yield manifest, storage
+        finally:
+            if manifest['items']:
+                self._save(manifest, 'trashed')
+            else:
+                with self.store.db() as db:
+                    db.execute('DELETE FROM trash WHERE id=?', (entry,))
+                shutil.rmtree(storage, ignore_errors=True)
+
+    def clean(self, root, label=None, cancel=None, progress=None, fresh=None):
+        """Move every file below root into one trash entry; returns the entry id.
+        ``fresh`` holds the archive copies verified_copy() has just read back."""
         root = Path(root).resolve(strict=True)
         if root.anchor == str(root) or root == self.store.folder or root.is_relative_to(self.store.folder):
             raise ValueError('Тази папка не може да се почисти.')
@@ -34,48 +66,20 @@ class SourceCleanup:
             if archive.get('path') and (root == Path(archive['path']).resolve() or root.is_relative_to(Path(archive['path']).resolve()) or Path(archive['path']).resolve().is_relative_to(root)):
                 raise ValueError('Папка от архива не може да се почиства като източник.')
         files = list(walk(root))
-        entry = uuid.uuid4().hex
-        storage = self.folder / ('source-' + entry)
-        items = []
-        manifest = dict(id=entry, kind='source', root=str(root), zip=storage.name, created=time.time(),
-                        originalName=(label or root.name) + f' ({len(files)})',
-                        file=dict(archive='source', relative=str(root)), items=items, hash='')
-        with self.store.db() as db:
-            db.execute('INSERT INTO trash VALUES(?,?,?)', (entry, json.dumps(manifest, ensure_ascii=False), 'staged'))
-        removed = 0
         try:
-            for index, path in enumerate(files, 1):
-                if cancel is not None and cancel.is_set():
-                    raise InterruptedError('Почистването е спряно.')
-                relative = path.relative_to(root).as_posix()
-                stat = path.stat()
-                value = digest(path)
-                item = dict(relative=relative, hash=value, size=stat.st_size, mtime=stat.st_mtime_ns, stored=False)
-                if not self.catalog.archived(value, outside=root, owned=True):
-                    target = within(storage, relative, existing=False)
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(path, target)
-                    if digest(target) != value:
-                        target.unlink(missing_ok=True)
-                        raise OSError('Копието в кошчето не съвпада: ' + relative)
-                    item['stored'] = True
-                if digest(path) != value:
-                    raise OSError('Файлът се промени по време на почистването: ' + relative)
-                path.unlink()
-                items.append(item)
-                removed += 1
-                self._save(manifest, 'staged')
-                if progress:
-                    progress(index, len(files), 'Почистване на източника (в кошчето)')
+            with self._entry(root, label, len(files)) as (manifest, storage):
+                for index, path in enumerate(files, 1):
+                    if cancel is not None and cancel.is_set():
+                        raise InterruptedError('Почистването е спряно.')
+                    stat, value = path.stat(), digest(path)
+                    self._remove(path, stat, root, storage, manifest, value, keep=self.verified_copy(path, value, fresh=fresh, outside=root))
+                    if progress:
+                        progress(index, len(files), 'Почистване на източника (в кошчето)')
         finally:
-            self._save(manifest, 'trashed' if items else 'staged')
-            if not items:
-                with self.store.db() as db:
-                    db.execute('DELETE FROM trash WHERE id=?', (entry,))
-                shutil.rmtree(storage, ignore_errors=True)
             self._prune(root)
         self.catalog.events.emit('archive.changed')
-        return dict(entry=entry if items else None, removed=removed, stored=sum(i['stored'] for i in items))
+        items = manifest['items']
+        return dict(entry=manifest['id'] if items else None, removed=len(items), stored=sum(i['stored'] for i in items))
 
     def protected(self, path):
         """'data' for a path inside the program's data folder, 'archive' for one inside
@@ -129,18 +133,20 @@ class SourceCleanup:
             result.setdefault(Path(path).anchor, []).append(Path(path))
         return list(result.values())
 
-    def discard(self, paths, label, expected=None, copies=None, referenced=None, progress=None):
+    def discard(self, paths, label, expected=None, copies=None, referenced=None, progress=None, fresh=None):
         """Send imported originals to the trash, one restorable entry per drive.
 
         Same safety as clean(): files inside an archive, the data folder or a
         reference archive are refused, a file with an owned archive copy of the same
-        SHA-256 is only remembered by hash, any other file is copied into the trash
-        and verified, and every original is hashed again right before it is removed.
+        SHA-256 is only remembered by hash and any other file is copied into the trash;
+        the copy is read back from the disk before the original is removed.
         ``expected`` maps a path to the hash its archive copy was verified against;
         a changed original stays in place. ``copies`` maps a path to its verified
-        archive copy; that copy is hashed again before the original is only remembered
-        by hash. ``referenced`` may hold the result of referenced() already read for
-        this import, so the reference records are read once. Problems are reported per file."""
+        archive copy; that copy is read again, and unless it is sound the original stays. ``referenced`` may hold the result of referenced() already read for
+        this import, so the reference records are read once. ``fresh`` maps an archive copy
+        just read back from the disk by the import to (size, mtime, sha256): while its size and
+        date are unchanged it is not read again. Problems are reported per file."""
+        fresh = {os.path.normcase(str(k)): v for k, v in (fresh or {}).items()}
         expected = {str(Path(k)): v for k, v in (expected or {}).items()}
         copies = {str(Path(k)): Path(v) for k, v in (copies or {}).items()}
         errors, files, wanted, targets = [], [], {}, {}
@@ -160,7 +166,7 @@ class SourceCleanup:
         offset = 0
         for group in self.groups(files):
             entry, count = self._discard_group(group, wanted, label, errors, targets,
-                                               progress=progress, offset=offset, total=len(files))
+                                               progress=progress, offset=offset, total=len(files), fresh=fresh)
             offset += len(group)
             removed += count
             if entry:
@@ -169,39 +175,57 @@ class SourceCleanup:
             self.catalog.events.emit('archive.changed')
         return dict(entry=entries[0] if entries else None, entries=entries, removed=removed, errors=errors)
 
-    def _verified_copy(self, path, value, target):
-        """Whether an archive copy other than ``path`` holds exactly these bytes."""
-        if target is not None:
-            try:
-                return target.is_file() and target.resolve() != path and digest(target) == value
-            except OSError:
-                return False
-        copy = self.catalog.archived_path(value, owned=True)
-        return copy is not None and copy.resolve() != path
+    @staticmethod
+    def _unchanged_original(path, value, target, fresh):
+        """The hash of an original whose bytes the import has just copied, read back from the
+        disk and recorded, while it keeps the size and date of that copy (which took the
+        original's date): it is not read again. None means: read it."""
+        known = fresh and target is not None and value and fresh.get(os.path.normcase(str(target)))
+        if not known or known[2] != value:
+            return None
+        try:
+            stat = path.stat()
+        except OSError:
+            return None
+        return value if (stat.st_size, stat.st_mtime_ns) == known[:2] else None
 
-    def _discard_group(self, files, wanted, label, errors, targets=None, *, progress=None, offset=0, total=None):
+    def verified_copy(self, path, value, target=None, fresh=None, outside=None):
+        """Whether an archive copy other than ``path`` (``target``, or the one recorded with this
+        SHA-256 outside the folder ``outside``) holds exactly these bytes on the disk. A copy read
+        back is remembered in ``fresh``: unchanged since, it is not read again."""
+        try:
+            target = target or self.catalog.archived_path(value, outside, owned=True)
+            if target is None or not target.is_file() or target.resolve() == path:
+                return False
+            fresh, key, stat = {} if fresh is None else fresh, os.path.normcase(str(target)), target.stat()
+            known = fresh.get(key)
+            if known and (stat.st_size, stat.st_mtime_ns) == known[:2]:
+                return known[2] == value
+            if not on_disk(target, value):
+                return False
+            fresh[key] = (stat.st_size, stat.st_mtime_ns, value)
+            return True
+        except OSError:
+            return False
+
+    def _discard_group(self, files, wanted, label, errors, targets=None, *, progress=None, offset=0, total=None, fresh=None):
         targets = targets or {}
         root = Path(os.path.commonpath([p.parent for p in files]))
-        entry = uuid.uuid4().hex
-        storage = self.folder / ('source-' + entry)
-        items = []
-        manifest = dict(id=entry, kind='source', root=str(root), zip=storage.name, created=time.time(),
-                        originalName=(label or root.name) + f' ({len(files)})',
-                        file=dict(archive='source', relative=str(root)), items=items, hash='')
-        with self.store.db() as db:
-            db.execute('INSERT INTO trash VALUES(?,?,?)', (entry, json.dumps(manifest, ensure_ascii=False), 'staged'))
         removed, emptied = 0, []
-        try:
+        with self._entry(root, label, len(files)) as (manifest, storage):
             for index, path in enumerate(files, 1):
                 # Report between files, outside the verified removal and its manifest update.
                 if progress:
                     progress(offset + index, total)
                 try:
-                    value = digest(path)
+                    stat = path.stat()
+                    value = self._unchanged_original(path, wanted.get(path), targets.get(path), fresh) or digest(path)
                     if wanted.get(path) and value != wanted[path]:
                         raise OSError('Файлът е променен след копирането; оставен е на мястото си.')
-                    keep = self._verified_copy(path, value, targets.get(path))
-                    self._remove(path, root, storage, items, manifest, value, keep=keep)
+                    keep = self.verified_copy(path, value, targets.get(path), fresh)
+                    if path in targets and not keep:
+                        raise OSError('няма проверено копие на ' + path.name)
+                    self._remove(path, stat, root, storage, manifest, value, keep=keep)
                     removed += 1
                     emptied.append(path.parent)
                 except (OSError, ValueError) as error:
@@ -210,15 +234,9 @@ class SourceCleanup:
                 side = companion_path(path)
                 if side.exists() and not side.is_symlink() and side.resolve() not in wanted:
                     try:
-                        self._remove(side.resolve(), root, storage, items, manifest, digest(side), keep=False)
+                        self._remove(side.resolve(), side.stat(), root, storage, manifest, digest(side), keep=False)
                     except (OSError, ValueError) as error:
                         errors.append(dict(path=str(side), problem=str(error)))
-        finally:
-            self._save(manifest, 'trashed' if items else 'staged')
-            if not items:
-                with self.store.db() as db:
-                    db.execute('DELETE FROM trash WHERE id=?', (entry,))
-                shutil.rmtree(storage, ignore_errors=True)
         for folder in sorted(set(emptied), key=lambda f: -len(f.parts)):
             while folder != root and folder.is_relative_to(root):
                 try:
@@ -226,26 +244,36 @@ class SourceCleanup:
                 except OSError:
                     break
                 folder = folder.parent
-        return (entry if items else None), removed
+        return (manifest['id'] if manifest['items'] else None), removed
 
-    def _remove(self, path, root, storage, items, manifest, value, keep):
-        """Store (unless an owned archive copy exists), verify, re-hash and unlink one file."""
+    def _remove(self, path, stat, root, storage, manifest, value, keep):
+        """Store one file in the trash (unless its archive copy was verified), list it, unlink it.
+        ``stat`` was taken before its SHA-256: with another size or date now it has changed."""
         relative = path.relative_to(root).as_posix()
-        stat = path.stat()
         item = dict(relative=relative, hash=value, size=stat.st_size, mtime=stat.st_mtime_ns, stored=False)
         if not keep:
             target = within(storage, relative, existing=False)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, target)
-            if digest(target) != value:
+            if not on_disk(target, value):
                 target.unlink(missing_ok=True)
                 raise OSError('Копието в кошчето не съвпада: ' + relative)
             item['stored'] = True
-        if digest(path) != value:
+        now = path.stat()
+        if (now.st_size, now.st_mtime_ns) != (stat.st_size, stat.st_mtime_ns):
             raise OSError('Файлът се промени по време на преместването: ' + relative)
-        path.unlink()
-        items.append(item)
-        self._save(manifest, 'staged')
+        # The manifest is the way back, so it is written before the file goes: at once for a file
+        # kept only here, at most every 2 s for files whose bytes are in the archive.
+        manifest['items'].append(item)
+        saved = self.__dict__.setdefault('_saved', {})  # entry id -> time of its last save
+        if not keep or time.monotonic() - saved.get(manifest['id'], 0) >= 2:
+            saved[manifest['id']] = time.monotonic()
+            self._save(manifest, 'staged')
+        try:
+            path.unlink()
+        except OSError:  # open in another program or read-only: it stays, so it is not listed
+            manifest['items'].pop()
+            raise
 
     def restore(self, manifest):
         root = Path(manifest['root'])
@@ -266,7 +294,7 @@ class SourceCleanup:
                 temporary = target.with_name('.astroarchive-' + uuid.uuid4().hex + '.partial')
                 try:
                     shutil.copy2(source, temporary)
-                    if digest(temporary) != item['hash']:
+                    if not on_disk(temporary, item['hash']):  # the copy in the trash goes next
                         raise OSError('Възстановеното копие не съвпада.')
                     os.replace(temporary, target)
                 finally:

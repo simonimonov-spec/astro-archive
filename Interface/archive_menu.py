@@ -4,12 +4,14 @@ An action that works on several files is open for several (open, open with, deci
 group, tools, copy, cut, trash); one that works on a single file or folder (information, editing
 the information, rename, the frames of a stack, finding its nights) is shown dimmed for several,
 with the reason. Links to frames (inside a saved analysis) have their own actions: open the frame,
-its data from the analysis, show the original in the archive, copy its path.
+its data from the analysis, show the original in the archive, copy its path. With nothing chosen
+(a right click on empty space) the menu is for the open folder.
 """
 from __future__ import annotations
+import subprocess
 from pathlib import Path
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QInputDialog, QLabel, QMenu, QMessageBox,
                                QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHeaderView)
 from Interface.worker import background
@@ -25,21 +27,59 @@ def single(action, several):
     return action
 
 
+def _place(panel, m, chosen):
+    """Where the chosen entries (or the open folder) are on the disk: shown in Explorer, or as text."""
+    def paths():
+        return [str(panel.file_path(e)) for e in chosen] or [str(panel.app.catalog.root(panel.archive) / panel.relative)]
+    def guarded(work):
+        try:
+            work()
+        except Exception as error:
+            QMessageBox.warning(panel, 'Път', str(error))
+    def show():
+        subprocess.Popen(f'explorer /select,"{paths()[0]}"' if chosen else f'explorer "{paths()[0]}"')  # noqa: S603,S607 - a path cannot hold quotes
+    def copy():
+        found = paths()
+        QGuiApplication.clipboard().setText('\n'.join(found))
+        panel.footer.setText(f'Копирани пътища: {len(found)}')
+    single(m.addAction('Покажи в Explorer', lambda: guarded(show)), len(chosen) > 1)
+    m.addAction('Копирай пътя', lambda: guarded(copy))
+    m.addSeparator()
+
+
 def build(panel, chosen):
-    """The menu for the chosen archive entries."""
+    """The menu for the chosen archive entries, or for the open folder when nothing is chosen."""
     m = QMenu(panel)
     m.setToolTipsVisible(True)
+    if not chosen:
+        m.addAction('Постави\tCtrl+V', panel.paste).setEnabled(panel.can_paste)
+        m.addAction('Нова папка тук…', panel.new_folder)
+        m.addSeparator()
+        _place(panel, m, chosen)
+        from Interface.trash_dialog import show_trash
+        m.addAction('Отвори кошчето…', lambda: show_trash(panel))
+        return m
     links = [e for e in chosen if e['kind'] == 'link']
     analyses = [e for e in chosen if e['kind'] == 'analysis']
     entries = [e for e in chosen if e['kind'] not in ('link', 'analysis')]
     files = [e for e in entries if e['kind'] != 'folder']
     from Interface.trash_dialog import file_actions,show_trash
+    if files and not links and not analyses:  # first, as in Explorer
+        first = m.addAction('Отвори', lambda: [panel.activate(e) for e in files[:12]])
+        first.setFont(QFont('Segoe UI', 9, QFont.DemiBold))
+        m.addMenu(panel._open_with(files, m))
+        m.addSeparator()
+    if len(chosen) == 1 and chosen[0]['kind'] == 'folder':
+        m.addAction('Отвори в нов раздел', lambda: panel.new_tab(panel.archive, chosen[0]['relativePath']))
+        m.addSeparator()
     file_actions(m,panel,[e['id'] for e in files if e.get('id')])
     m.addAction('Отвори кошчето…',lambda:show_trash(panel))
     m.addSeparator()
     several = len(chosen) > 1
     if links:
         _links(panel, m, links)
+    else:
+        _place(panel, m, chosen)
     if analyses:
         m.addAction('Отвори анализа' + (f' ({len(analyses)})' if len(analyses) > 1 else ''), lambda: [panel.activate(e) for e in analyses])
         m.addSeparator()
@@ -47,14 +87,15 @@ def build(panel, chosen):
         if not entries:
             m.addAction('В кошчето', panel.trash)
             return m
+    if panel.found:
+        parent = chosen[0]['relativePath'].rpartition('/')[0]
+        single(m.addAction('Отвори папката, в която е', lambda: panel.go(panel.archive, parent)), several)
     if files:
-        m.addAction('Отвори в работното поле', lambda: [panel.activate(e) for e in files[:12]])
-        m.addMenu(panel._open_with(files, m))
-        m.addSeparator()
-        m.addAction('Одобри', lambda: panel.decide('approved'))
-        m.addAction('Изключи', lambda: panel.decide('excluded'))
-        m.addAction('За преглед', lambda: panel.decide('review'))
-        m.addSeparator()
+        if any(e.get('id') for e in files):  # only frames are judged
+            m.addAction('Одобри', lambda: panel.decide('approved'))
+            m.addAction('Изключи', lambda: panel.decide('excluded'))
+            m.addAction('За преглед', lambda: panel.decide('review'))
+            m.addSeparator()
     if entries:
         m.addMenu(_tags(panel, m, entries))
         m.addAction('Добави към група…', panel.to_group).setEnabled(any(e.get('id') for e in entries))  # files go to a group, by id
@@ -65,7 +106,7 @@ def build(panel, chosen):
         one = entries[0]
         single(m.addAction('Информация…', lambda: information(panel, one)), several)
         single(m.addAction('Редактирай информацията…', lambda: edit(panel, one)), several)
-        single(m.addAction('Преименувай…', panel.rename), several)
+        m.addAction('Преименувай\tF2', panel.rename)
         if one['kind'] == 'folder' or several:
             single(m.addAction('Именуване по формула…', lambda: naming(panel, one)), several or one['kind'] != 'folder')
         stack = one.get('id') and ((one.get('info') or {}).get('kind') == 'stack' or panel.archive == 'stacks' or (one.get('details') or {}).get('kind') == 'stack')
@@ -73,9 +114,9 @@ def build(panel, chosen):
             single(m.addAction('Изходни кадри…', lambda: provenance(panel, one)), several or not stack)
             single(m.addAction('Намери вечерите…', lambda: nights(panel, one)), several or not stack)
         m.addSeparator()
-    m.addAction('Изрежи', lambda: panel.remember('cut'))
-    m.addAction('Копирай', lambda: panel.remember('copy'))
-    m.addAction('Постави', panel.paste).setEnabled(bool(panel.clip))
+    m.addAction('Изрежи\tCtrl+X', lambda: panel.remember('cut'))
+    m.addAction('Копирай\tCtrl+C', lambda: panel.remember('copy'))
+    m.addAction('Постави\tCtrl+V', panel.paste).setEnabled(panel.can_paste)
     m.addAction('Нова папка тук…', panel.new_folder).setEnabled(bool(panel.archive))
     m.addAction('В кошчето', panel.trash)
     return m
@@ -360,7 +401,10 @@ def plan(panel, preview, title, action):
     def work():
         return panel.app.wait_task(panel.app.call('archive.metadata.commit', dict(token=preview['token'], confirmed=True)))
     panel.footer.setText(action + '…')
-    background(work, lambda _: (panel.refresh(), panel.load(), panel.footer.setText('Готово.')), lambda error: QMessageBox.warning(panel, title, error))
+    def done(result):
+        panel.load()
+        panel.record_move(result, f"{title.split(' · ')[0].lower()}: {preview['count']}")
+    background(work, done, lambda error: QMessageBox.warning(panel, title, error))
     return True
 
 

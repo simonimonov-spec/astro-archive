@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox,
                                QRadioButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 from Backend.Foundation.branding import APP_NAME, APP_VERSION
+from Interface.archive_panel import COLUMNS
 from Interface.worker import background
 from Core.native import user_profile
 
@@ -32,7 +33,6 @@ SECTIONS = [('look', 'Облик'), ('archives', 'Архиви и папки'), 
 THEMES = [('builtin.night', 'Нощно небе'), ('builtin.violet', 'Виолетова мъглявина'), ('builtin.day', 'Дневен режим'),
           ('builtin.red', 'Червен режим за наблюдение'), ('builtin.custom', 'Свои цветове')]
 CUSTOM = [('background', 'Фон'), ('surface', 'Панели'), ('text', 'Текст'), ('muted', 'Бледен текст'), ('accent', 'Акцент'), ('border', 'Линии')]
-COLUMNS = [('night', 'Нощ'), ('exposure', 'Експ.'), ('filter', 'Филтър'), ('size', 'Размер')]
 DEFAULT_PREFERENCES = dict(themeId='builtin.night', customColors={}, redImageTint=False, backgroundMode='theme', backgroundColor='#0c111a', animations=True)
 
 
@@ -411,7 +411,7 @@ class SettingsWindow(QDialog):
         lay.addWidget(note('„Име“ се вижда винаги.'))
         self.column_boxes = {}
         hidden = set(custom.get('hiddenColumns') or [])
-        for key, label in COLUMNS:
+        for key, label in COLUMNS[1:]:  # the name is always shown
             box = QCheckBox(label)
             box.setChecked(key not in hidden)
             self.column_boxes[key] = box

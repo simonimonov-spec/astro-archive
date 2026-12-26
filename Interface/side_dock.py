@@ -46,6 +46,7 @@ class SideDock(QWidget):
         self.anim.setEasingCurve(QEasingCurve.OutCubic)
         self.setMaximumWidth(0)
         self.open_key = ''
+        self.fills = False  # reduced mode: the panel is the whole window and does not slide
         self.store = QSettings(QSettings.IniFormat, QSettings.UserScope, 'AstroArchive', 'Beta2')  # an .ini file, so tests can point it elsewhere
         self.open_width = int(self.store.value('sidePanelWidth', WIDTH))
         self.anim.finished.connect(lambda: self.open_key and self.setMinimumWidth(self.open_width))
@@ -60,13 +61,6 @@ class SideDock(QWidget):
             self.open_key = key
             self.shown.emit(key)
 
-    def toggle(self, key):
-        """The Archive / Groups buttons: open on that tab, or close if it is already shown."""
-        if self.open_key == key:
-            self.slide(False)
-            return
-        self.show_tab(key)
-
     def show_tab(self, key):
         self.open_key = key
         self.tabs.setCurrentIndex(self.keys.index(key))
@@ -74,6 +68,8 @@ class SideDock(QWidget):
         self.slide(True)
 
     def slide(self, open_):
+        if self.fills:
+            return
         if not open_:
             self.open_key = ''
             self.shown.emit('')

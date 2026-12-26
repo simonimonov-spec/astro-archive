@@ -1,0 +1,2 @@
+
+CREATE TABLE IF NOT EXISTS plan_automation(plan TEXT PRIMARY KEY, document TEXT NOT NULL, state TEXT NOT NULL DEFAULT '{}');

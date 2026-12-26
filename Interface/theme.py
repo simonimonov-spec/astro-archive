@@ -71,6 +71,8 @@ QTabBar::tab {{ background: transparent; color: {MUTED}; padding: 6px 10px; bord
 QTabBar::tab:selected {{ color: {TEXT}; border-bottom: 2px solid {ACCENT}; }}
 QLineEdit {{ background: #1b1b1b; border: 1px solid {LINE}; border-radius: 5px; padding: 4px 6px; }}
 QPlainTextEdit, QTextEdit {{ background: #1b1b1b; border: 1px solid {LINE}; border-radius: 5px; }}
+QTreeView::item:selected, QListView::item:selected, QTableView::item:selected {{ background: {SELECT}; color: {TEXT}; }}
+QTreeView::item:hover:!selected, QListView::item:hover:!selected {{ background: #2f2f2f; }}
 QTreeView, QTableView, QListView {{ background: {PANEL}; border: none; alternate-background-color: #282828; selection-background-color: {SELECT}; outline: none; }}
 QHeaderView::section {{ background: {PANEL}; color: {MUTED}; border: none; border-bottom: 1px solid #3a3a3a; border-right: 1px solid #3a3a3a; padding: 4px 6px; }}
 QFrame#divider {{ background: #3a3a3a; border: none; }}

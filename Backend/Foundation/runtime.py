@@ -63,6 +63,39 @@ CREATE TRIGGER {table}_search_update AFTER UPDATE OF meta,relative,deleted ON {t
 CREATE TRIGGER {table}_search_delete AFTER DELETE ON {table} BEGIN {forget} END;
 '''
 
+# The search index is kept in bulk. A trigger only queues the changed record; DRAIN_SEARCH brings
+# the index up to date in one statement per table at the end of every write transaction.
+# WHY: under a trigger SQLite opens a savepoint for every written row, and FTS5 flushes its pending
+# terms to disk at every savepoint: each record became a segment of its own and the merges grew with
+# the catalogue (measured: 100 000 records took 27 minutes; in bulk the same takes seconds).
+# Search rows have fixed rowids (files: rowid*2, materials: rowid*2+1), so no lookup is needed.
+SEARCH_ROWID={'files':'new.rowid*2','assets':'new.rowid*2+1'}
+
+def _queued_search_triggers(table):
+    queue=lambda row:f"INSERT OR IGNORE INTO file_search_pending VALUES('{table}',{row}.id);"
+    return f'''
+CREATE TRIGGER {table}_search_insert AFTER INSERT ON {table} BEGIN {queue('new')} END;
+CREATE TRIGGER {table}_search_update AFTER UPDATE OF meta,relative,deleted ON {table} BEGIN {queue('new')} END;
+CREATE TRIGGER {table}_search_delete AFTER DELETE ON {table} BEGIN {queue('old')} END;
+'''
+
+def _search_rows(table,pending):
+    """Search rows (and their keys) of the active records of `table`; with `pending` only the queued ones."""
+    join=f"FROM file_search_pending p JOIN {table} AS new ON new.id=p.file AND p.source='{table}'" if pending else f'FROM {table} AS new'
+    # In rising rowid order: FTS5 starts a new segment whenever a rowid is lower than the one before it.
+    return (f"INSERT INTO file_search(rowid,file,source,text) SELECT {SEARCH_ROWID[table]},new.id,'{table}',{_search_text('new')} {join} WHERE new.deleted=0 ORDER BY new.rowid;"
+            f"INSERT OR REPLACE INTO file_search_key SELECT '{table}',new.id,{SEARCH_ROWID[table]} {join} WHERE new.deleted=0;")
+
+DRAIN_SEARCH=('DELETE FROM file_search WHERE rowid IN (SELECT k.rid FROM file_search_pending p JOIN file_search_key k ON k.source=p.source AND k.file=p.file);'
+              'DELETE FROM file_search_key WHERE (source,file) IN (SELECT source,file FROM file_search_pending);'
+              +_search_rows('files',True)+_search_rows('assets',True)+'DELETE FROM file_search_pending;')
+
+def drain_search(db):
+    """Bring the search index up to date with the queued records (cheap when nothing is queued)."""
+    if db.execute('SELECT 1 FROM file_search_pending LIMIT 1').fetchone():
+        for statement in DRAIN_SEARCH.split(';'):
+            if statement.strip():db.execute(statement)
+
 # Ordered, append-only schema steps. PRAGMA user_version records the last one.
 PLAN_TABLES = ('plans','plan_groups','plan_items','plan_exclusions','plan_snapshot',
                'plan_journal','plan_reminders','plan_order','plan_automation')
@@ -226,6 +259,14 @@ CREATE TRIGGER archive_update AFTER UPDATE ON files BEGIN
 CREATE TRIGGER archive_delete AFTER DELETE ON files BEGIN
  INSERT INTO archive_revision VALUES(old.archive,1) ON CONFLICT(archive) DO UPDATE SET revision=revision+1; END;
 '''+_keyed_search_triggers('files','files'),
+# The search index in bulk (see DRAIN_SEARCH): queued triggers, then the index once more with fixed rowids.
+'''
+CREATE TABLE IF NOT EXISTS file_search_pending(source TEXT NOT NULL, file TEXT NOT NULL, PRIMARY KEY(source,file)) WITHOUT ROWID;
+DROP TRIGGER IF EXISTS files_search_insert;DROP TRIGGER IF EXISTS files_search_update;DROP TRIGGER IF EXISTS files_search_delete;
+DROP TRIGGER IF EXISTS assets_search_insert;DROP TRIGGER IF EXISTS assets_search_update;DROP TRIGGER IF EXISTS assets_search_delete;
+'''+_queued_search_triggers('files')+_queued_search_triggers('assets')+'''
+DELETE FROM file_search;DELETE FROM file_search_key;
+'''+_search_rows('files',False)+_search_rows('assets',False)+'\n',
 )
 
 def migrate(db,backup=None):
@@ -258,8 +299,9 @@ def read_json(path:Path,default=None):
     with path.open(encoding='utf-8-sig') as stream:return json.load(stream)
 
 def digest(path:Path):
-    with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+    """SHA-256 of a file, read by Storage.dll in 4 MB parts (Rust/Storage/src/work.rs)."""
+    from Core.storage_native import sha256
+    return sha256(path)
 
 def stream_digest(source,cancel,out=None):
     """SHA-256 of a stream, optionally written to ``out`` in the same pass."""
@@ -291,17 +333,27 @@ class Store:
         # current_folder raises instead of returning a missing non-default folder, so mkdir only creates the default.
         self.folder=Path(folder) if folder else datalocation.current_folder();self.folder.mkdir(parents=True,exist_ok=True)
         self.path=self.folder/'catalog.sqlite3';self.local=threading.local();self.write_lock=threading.RLock()
-        with self.db() as db:db.executescript(SCHEMA)
-        with self.write_lock,self.db() as db:
-            migrate(db,self.folder/'catalog.before-update.sqlite3')
-            # Index statistics (only when a table has none or has grown or shrunk a lot): with them SQLite
-            # searches the telescope, night and other indexes across all archives instead of reading every record.
-            db.execute('PRAGMA optimize=0x10002')
+        # Storage.dll keeps the catalogue open for the session and owns its schema: it creates the
+        # tables and applies the steps of MIGRATIONS (the same SQL, see Tools/export_schema.py).
+        from Core.storage_native import Engine
+        self.engine=Engine(self.folder)
+        try:
+            with self.write_lock:self.engine.migrate(self.folder/'catalog.before-update.sqlite3')
+        except BaseException:
+            self.close();raise
+    def close(self):
+        engine=getattr(self,'engine',None)
+        if engine is not None:engine.close()
     @contextlib.contextmanager
     def db(self):
         db=sqlite3.connect(self.path,timeout=30);db.row_factory=sqlite3.Row
         db.execute('PRAGMA journal_mode=WAL');db.execute('PRAGMA foreign_keys=ON');db.execute('PRAGMA busy_timeout=30000')
-        try:yield db;db.commit()
+        # Statement journals of the catalogue's triggers in memory, not a temporary file per write (3x faster).
+        db.execute('PRAGMA temp_store=MEMORY')
+        try:
+            yield db
+            drain_search(db)  # the search index of this transaction's records, in bulk
+            db.commit()
         except BaseException:db.rollback();raise
         finally:db.close()
     def history(self,operation,**fields):

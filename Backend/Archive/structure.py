@@ -177,6 +177,17 @@ def destination(settings,archive,meta,name,layout=None):
     return Path(*[component(render(level['formula'],meta,name,styled=styled)) for level in layout['levels']])/file
 
 
+def destinations(settings,archive,items,layout=None):
+    """destination() for many (meta, name) at once. Storage.dll computes the paths it is sure
+    to give exactly as destination() (Rust/Storage/src/structure.rs, compared by
+    Tools/check_structure.py); the others, and all of them when the DLL cannot answer, here."""
+    layout=layout or schema(settings,archive)
+    from Core.storage_native import destinations as native
+    try:found=native(layout,items)
+    except Exception:found=[None]*len(items)
+    return [Path(path) if path is not None else destination(settings,archive,meta,name,layout) for path,(meta,name) in zip(found,items)]
+
+
 # Made-up observations for the live tree: one list per sample, each value only for groups that know its field.
 _SAMPLES=(dict(object='M42',night='2026-01-12',filter='Ha',exposure=300,camera='ASI2600MM',ra=83.82,dec=-5.39),
           dict(object='NGC 7000',night='2026-02-03',filter='OIII',exposure=180,camera='ASI2600MM',ra=314.75,dec=44.33),

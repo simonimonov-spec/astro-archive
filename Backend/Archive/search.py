@@ -47,9 +47,12 @@ VIEWS = {
 }
 
 
-def fts_query(text: str) -> str | None:
-    """User text -> safe FTS5 prefix query (each word quoted, AND-ed)."""
+def fts_query(text: str, phrases=False) -> str | None:
+    """User text -> safe FTS5 prefix query (each word quoted, AND-ed). With `phrases` the parts of
+    "light_2.fit" or "2026-10-01" must stand together; otherwise each part is looked for on its own."""
     words = re.findall(r'[^\W_]+', str(text or ''), re.UNICODE)[:12]
+    if phrases:
+        words = [w for w in (' '.join(re.findall(r'[^\W_]+', part)) for part in str(text or '').split()[:12]) if w]
     return ' '.join('"' + w + '"*' for w in words) or None
 
 
@@ -184,7 +187,7 @@ def _where(filters, args):
             pass
         args.extend([str(key)[:80], str(value), number])
     raw = str(filters.get('text') or filters.get('search') or '').strip()[:200]
-    text = fts_query(raw)
+    text = fts_query(raw, filters.get('phrases'))
     if text:
         # Word prefixes through FTS, plus a plain substring of the path for partial names.
         where.append('(id IN (SELECT file FROM file_search WHERE file_search MATCH ?) OR instr(lower(relative), ?)>0)')

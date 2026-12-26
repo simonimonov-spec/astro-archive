@@ -43,13 +43,18 @@ class History:
         self.lock = threading.Lock()
         self.listeners = []
         self.busy = False
+        self.waiting = []
 
     def record(self, name, undo, redo):
+        """One that comes while a step is undone or redone is written right after it."""
         with self.lock:
-            if self.busy:
-                raise RuntimeError('Изчакай текущата промяна на историята.')
-            self.actions.append(Step(name, undo, redo))
+            self.waiting.append(Step(name, undo, redo))
+            self._write()
         self._changed()
+
+    def _write(self):
+        while self.waiting and not self.busy:
+            self.actions.append(self.waiting.pop(0))
 
     def undo(self):
         return self._step(-1)
@@ -72,6 +77,7 @@ class History:
         finally:
             with self.lock:
                 self.busy = False
+                self._write()
             self._changed()
         return step.name
 
@@ -103,6 +109,16 @@ class History:
                         forward=[s.name for s in reversed(a.items[i:])],
                         previous=[s[2] for s in f.items[:max(0,j-1)]],
                         following=[s[2] for s in reversed(f.items[j:])])
+
+    def new_folders(self):
+        """An empty list of visited folders, for a new tab."""
+        return Timeline(self.folders.core, self.folders.keep, True)
+
+    def use_folders(self, folders):
+        """Go on with the visited folders of another tab."""
+        with self.lock:
+            self.folders = folders
+        self._changed()
 
     def _changed(self):
         state = self.state()

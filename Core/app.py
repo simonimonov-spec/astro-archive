@@ -62,14 +62,20 @@ class App:
             # Beta 1.3 UI: automation blocks come from the capabilities of the switched-on plugins.
             def blocks(self):return [dict(c['block'],id=c['id'],pluginName=c['pluginName']) for c in service.plugins.capabilities() if c.get('block')]
         self.automation=Automation(self.plans,Capabilities(),self.events,self.source_watcher,editor=lambda:self.archive_editor,run_program=lambda ident,ids:self.tool_programs.run(ident,ids))
+        from Backend.Foundation.backup import Daily
+        self.backup = Daily(self.store, self.events)
         self._closed = False
         try:
             self._register_bridge()
             self.plugin_update_problems = self.downloads.apply_pending() if desktop_actions and not self.settings.restored else []
             self.plugins.scan()
+            if desktop_actions:
+                self.backup.start()
             if desktop_actions and not self.settings.restored and not self.desktop_actions.get('recoveryPause'):
                 self.automation.start()
                 self.source_watcher.start()
+                # Imports a stopped process left half done (Backend/Archive/journal.py).
+                threading.Thread(target=self._recover_imports,name='import-recovery',daemon=True).start()
         except BaseException:
             self.close()
             raise
@@ -79,6 +85,7 @@ class App:
         if self._closed:
             return
         self.jobs.stop_accepting()
+        self.backup.stop()
         self.source_watcher.stop()
         self.automation.shutdown()
         for thread in (self.source_watcher.thread, self.automation.thread):
@@ -92,6 +99,7 @@ class App:
         if self._dialogs is not None:
             self._dialogs.shutdown()
         self.viewer.shutdown()
+        self.store.close()
         self._closed = True
 
     def _register_bridge(self):
@@ -127,6 +135,7 @@ class App:
             'archive.metadata.describe':lambda p:self.archive_editor.describe(p['archiveId'],p.get('relativePath','')),
             'archive.metadata.preview':lambda p:self.archive_editor.preview(p['archiveId'],p.get('relativePath',''),p.get('values'),p.get('restructure',False)),
             'archive.metadata.commit':lambda p:self.commit_archive_edit(p),
+            'archive.edit.undo':lambda p:self.undo_archive_edit(p),
             'archive.entries.renamePreview':lambda p:self.preview_archive_entries(p,move=False),
             'archive.entries.movePreview':lambda p:self.preview_archive_entries(p,move=True),
             'archive.folder.create':lambda p:self.archive_editor.create_folder(p['archiveId'],p.get('relativePath',''),p.get('name')),
@@ -320,20 +329,32 @@ class App:
     def bootstrap(self):
         return dict(protocol=1,archives=[dict(a,structure=schema(self.settings,a['id'])) for a in self.settings.value['archives'] if not a.get('hidden') and (not a.get('ownerPlugin') or a['ownerPlugin'] in self.plugins.live)],ui=self.configuration(),activity=self.jobs.snapshot(),problem=None,
             firstArchive=archive_model.needs_first_archive(self.settings.value['archives']))
-    def preview_archive_entries(self,p,move):
+    def preview_archive_entries(self,p,move,cancel=None,progress=None):
         with self.catalog.operation_lock:
-            if move:return self.archive_editor.move_preview(p['archiveId'],p.get('relativePaths') or p['relativePath'],p['targetArchiveId'],p['targetRelativePath'],p.get('copy') is True)
+            if move:return self.archive_editor.move_preview(p['archiveId'],p.get('relativePaths') or p['relativePath'],p['targetArchiveId'],p['targetRelativePath'],p.get('copy') is True,p.get('keep') is True,p.get('choices'),cancel,progress)
             return self.archive_editor.rename_preview(p['archiveId'],p['relativePath'],p['formulas'],p['fileFormula'])
+    def read_again(self,archives):
+        """The files are already moved: neither "Спри" nor an error here may hide that, or its undo step would be lost."""
+        for ident in dict.fromkeys(archives):
+            try:self.catalog.scan(ident,threading.Event(),lambda *a:None,wait=True)
+            except Exception as error:self.events.emit('action.problem',section='archive',message=str(error))
     def commit_archive_edit(self,p):
         def work(cancel,progress):
             plan=self.archive_editor.plans.get(p['token'])
             if not plan:raise ValueError('Направи нов предварителен преглед.')
             archive,target=plan['archive'],plan['targetArchive']
             result=self.archive_editor.commit(p['token'],cancel,progress,p.get('confirmed') is True)
-            result['index']=self.catalog.scan(archive,cancel,progress,wait=True)
-            if target!=archive:result['targetIndex']=self.catalog.scan(target,cancel,progress,wait=True)
+            self.read_again((archive,target))
             return result
         return self.task('archive','Записване на информацията и подреждане на архива',work,'important')
+    def undo_archive_edit(self,p):
+        """Undo a finished move, rename or paste as copy (ArchiveEditor.undo); a move's result token redoes it."""
+        archive,token=str(p.get('archiveId') or ''),str(p.get('token') or '')
+        def work(cancel,progress):
+            result=self.archive_editor.undo(archive,token,cancel,progress)
+            self.read_again((result['archiveId'],result['targetArchiveId']))
+            return result
+        return self.task('archive','Отмяна на операция в архива',work,'important')
     def archive_state(self,ident):
         """A short index state for the Settings list: unavailable, needsReview, unproven or ok."""
         state=self.catalog.index_status(ident)
@@ -347,6 +368,9 @@ class App:
         if ident.startswith(('shared-','plugin-')) or archive.get('ownerPlugin') or archive.get('sharedSource'):raise ValueError('Управлява се от плъгина.')
         if p.get('confirmed') is not True:raise ValueError('Потвърди премахването на архива.')
         with self.catalog.operation_lock,self.catalog.scan_locks.setdefault(ident,threading.Lock()),self.store.db() as db:
+            # Its trash entries need the archive to be restored or deleted: never orphan them.
+            waiting=db.execute("SELECT COUNT(*) FROM trash WHERE json_extract(manifest,'$.file.archive')=?",(ident,)).fetchone()[0]
+            if waiting:raise ValueError(f'В кошчето има {waiting} кадъра от този архив. Възстанови ги или ги изтрий окончателно, преди да премахнеш архива.')
             ids=[r[0] for t in ('files','assets') for r in db.execute(f'SELECT id FROM {t} WHERE archive=?',(ident,))]
             for start in range(0,len(ids),500):
                 chunk=ids[start:start+500];marks=','.join('?'*len(chunk))
@@ -483,6 +507,17 @@ class App:
             history=[dict(path=str(folder),kind=str(kind or 'folder')[:20],time=time.time())]
             history+=[h for h in self.settings.value.get('importHistory',[]) if isinstance(h,dict) and str(h.get('path','')).casefold()!=str(folder).casefold()]
             self.settings.value['importHistory']=history[:6];self.settings.save()
+    def _recover_imports(self):
+        try:
+            done=self.catalog.recover_imports()
+        except Exception as error:
+            self.events.emit('action.problem',id='import-recovery',message=f'Възстановяването на прекъснат внос не успя: {error}');return
+        if done['recorded']:
+            self.events.emit('plans.notify',id='import-recovery',text=f"Прекъснатият внос е довършен: записани са {done['recorded']} вече копирани файла.",kind='notice')
+        for problem in done['problems'][:5]:
+            self.events.emit('action.problem',id='import-recovery',message=f"Прекъснат внос, {problem['path']}: {problem['problem']}")
+        self.catalog.verify_later()  # copies recorded before a stop and not yet read back from the disk
+
     def import_history(self):
         """The import history for "Внеси файлове ▾ → История"; folders that are gone are left out."""
         return [h for h in self.settings.value.get('importHistory',[]) if isinstance(h,dict) and Path(str(h.get('path',''))).is_dir()]
@@ -791,7 +826,7 @@ class App:
             if self.shared_sources.get(p['archiveId']):return self.shared_sources.listing(p['archiveId'],p)
             if not self.catalog.is_reference(p['archiveId']):self.catalog.root(p['archiveId'])
             self.ensure_index(p['archiveId'])
-            return self.catalog.listing(p['archiveId'],p.get('relativePath',''),int(p.get('offset',0)),p.get('search',''))
+            return self.catalog.listing(p['archiveId'],p.get('relativePath',''),int(p.get('offset',0)),p.get('search',''),max(1,int(p.get('limit',100))))
         if method=='archive.navigation':
             if self.shared_sources.get(p['archiveId']):
                 page=self.shared_sources.listing(p['archiveId'],dict(p, search='', offset=0))
@@ -973,6 +1008,12 @@ class App:
             if entry.get('kind')=='source':
                 stored=self.store.folder/'Trash'/entry['zip'];os.startfile(stored if stored.is_dir() else self.store.folder/'Trash');return dict(opened=True)
             from Backend.Foundation.runtime import digest
+            if entry.get('storage')=='folder':  # kept in its archive (Р1 б): shown where it lies, never copied or removed
+                if entry['state']=='purging':raise ValueError('Кадърът се изтрива окончателно.')
+                stored=self.catalog._trash_image(entry,self.catalog._trash_folder(entry))
+                if stored.is_symlink() or stored.is_junction():raise ValueError('Невалиден запис в кошчето.')
+                if digest(stored)!=entry['hash']:raise ValueError('Кадърът в кошчето е повреден.')
+                return self.viewer.open(stored,can_navigate=False,display_name=entry['originalName'])
             folder=self.store.folder/'TrashPreview';folder.mkdir(exist_ok=True);target=folder/(entry['id']+Path(entry['originalName']).suffix)
             if not target.exists():
                 with target.open('xb') as output,zipfile.ZipFile(within(self.store.folder/'Trash',entry['zip'])) as archive,archive.open(archive.namelist()[0]) as source:shutil.copyfileobj(source,output,4*1024*1024)

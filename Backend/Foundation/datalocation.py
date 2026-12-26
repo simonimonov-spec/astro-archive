@@ -16,7 +16,7 @@ DATABASE_FILES=(DATABASE,DATABASE+'-wal',DATABASE+'-shm',DATABASE+'-journal')
 # Program-owned entries that travel with the database. Everything else
 # (browser, window placement, desktop session, launcher files, Updates, user files) stays put.
 OWNED_FILES=('profile.json','profile.backup.json','profile.history.json','archive-check.json','viewer-preferences.json','plugin-catalog.json')
-OWNED_DIRS=('Reports','Coverage','Recovery','Trash','TrashPreview','Exports','PluginWork','Plugins','RemovedPlugins')
+OWNED_DIRS=('Reports','Coverage','Recovery','Backups','Trash','TrashPreview','Exports','PluginWork','Plugins','RemovedPlugins')
 
 def _write(pointer:Path,value):
     from Backend.Foundation.runtime import atomic_json

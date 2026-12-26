@@ -1,6 +1,6 @@
 """Run slow engine work off the interface thread and get the answer back on it."""
 from __future__ import annotations
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QEventLoop, QObject, QRunnable, QThreadPool, Signal
 
 
 class _Relay(QObject):
@@ -36,3 +36,14 @@ def background(work, done=None, failed=None):
     relay.done.connect(lambda r: (_alive.discard(relay), done and done(r)))
     relay.failed.connect(lambda e: (_alive.discard(relay), failed and failed(e)))
     QThreadPool.globalInstance().start(_Job(work, relay))
+
+
+def settle(work):
+    """The answer of slow work, waited for while the window keeps drawing. Clicks and keys wait too,
+    so nothing else starts in the middle of it."""
+    loop, out = QEventLoop(), {}
+    background(work, lambda result: (out.update(result=result), loop.quit()), lambda error: (out.update(error=error), loop.quit()))
+    loop.exec(QEventLoop.ExcludeUserInputEvents)
+    if 'error' in out:
+        raise ValueError(out['error'])
+    return out['result']

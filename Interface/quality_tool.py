@@ -651,7 +651,7 @@ class QualityTool(QWidget):
         ids = [i for i in ids if i]
         if not ids:
             return
-        before = {r['id']: r.get('decision') or 'approved' for r in self.frames() if r['id'] in ids}
+        before = self.app.catalog.decisions(ids)  # a frame never judged goes back to that, not to "approved"
         def apply(value):
             groups = {}
             for i in ids:
@@ -668,7 +668,7 @@ class QualityTool(QWidget):
             QMessageBox.warning(self, 'Подбор', str(error))
             return
         if record:
-            self.history.record(f'подбор: {DECISION[decision]} ({len(ids)})', lambda: apply(lambda i: before[i]), lambda: apply(lambda i: decision))
+            self.history.record(f'подбор: {DECISION[decision]} ({len(ids)})', lambda: apply(before.get), lambda: apply(lambda i: decision))
 
     def restore(self):
         excluded = [r for r in self.frames() if r.get('decision') == 'excluded']

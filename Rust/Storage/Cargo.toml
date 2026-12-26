@@ -1,0 +1,17 @@
+[package]
+name = "astro-archive-engine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "Storage"
+crate-type = ["cdylib"]
+
+[dependencies]
+# The same versions as Archive.dll: both compile Archive/src/store.rs and sql.rs.
+rusqlite = { version = "=0.32.1", features = ["bundled", "backup"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+# SHA-256 of files (Phase 2) and the random part of new record ids (as uuid4).
+sha2 = "0.10"
+getrandom = "0.2"
