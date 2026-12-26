@@ -7,7 +7,7 @@ CAPABILITY='inspector.quality.v1'
 
 def removed(scores:dict,percent:float)->list[str]:
     rated=sorted((value,ident) for ident,value in scores.items() if value is not None)
-    return [ident for _,ident in rated[:math.floor(len(rated)*percent/100)]]
+    return [ident for _,ident in rated[:max(0,min(math.floor(len(rated)*percent/100),len(scores)-2))]]  # a stack needs two
 
 def available(ctx)->bool:
     try:return bool(ctx.capability(CAPABILITY,dict(operation='available')).get('ok'))

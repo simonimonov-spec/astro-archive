@@ -24,6 +24,10 @@ class QueueTests(unittest.TestCase):
         q=Queue([day('a',3)]);j1,j2,j3=q.next_job(),q.next_job(),q.next_job()
         q.finish(j1,False);q.finish(j2,True);self.assertEqual(q.day_state('a'),'running')
         q.finish(j3,True);self.assertEqual(q.day_state('a'),'error');self.assertIsNone(q.next_job())
+    def test_group_switched_off_takes_no_part(self):
+        d=day('a',3);d['parts'][1]['off']=True;q=Queue([d]);names=[q.next_job()['name'] for _ in range(2)];self.assertEqual(names,['part_01','part_03'])
+        for name in names:q.finish(dict(day='a',kind='part',name=name),True)
+        self.assertEqual(q.next_job()['kind'],'merge');self.assertEqual(q.progress('a'),(2,2))
     def test_reset_failed_reruns_only_failed(self):
         d=day('a',3);q=Queue([d]);j1,j2,j3=q.next_job(),q.next_job(),q.next_job();q.finish(j1,False);q.finish(j2,True);q.finish(j3,True)
         q.reset_failed('a');self.assertEqual(q.next_job(),dict(day='a',kind='part',name='part_01'));self.assertIsNone(q.next_job())

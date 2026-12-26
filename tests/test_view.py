@@ -2,85 +2,61 @@ import unittest
 from tests.support import load
 engine=load('engine');view=load('view')
 
-OPTS=engine.settings({})
-def day(ident,state,**extra):return dict(id=ident,object='M31',night='2026-10-0'+ident[-1],ids=list(range(10)),state=state,**extra)
-def slot(number,status):return dict(number=number,status=status,task='',log=['line '+str(number)])
-def walk(items):
-    for item in items:
-        yield item
-        yield from walk(item.get('children',[]))
-def find(groups,ident):return next((c for g in groups for c in walk(g.get('children',[])) if c['id']==ident),None)
-def ids(groups):return {c['id'] for g in groups for c in walk(g['children'])}
+def night(ident='d1',state='pending',count=20,**extra):
+    return dict(id=ident,object='M31',night='2026-10-01',filter='L',kind='frame',exposure=10.,ids=[f'{ident}-{n}' for n in range(count)],state=state,settings={},**extra)
+def result(number=1,snr=200.,**values):
+    return dict(number=number,relative='attempt_01/result.fit',map='',settings=engine.settings(values),usedIds=list(range(18)),rejectedIds=[1,2],groups=1,rejected=.7,seconds=75.,siril='1.4.4',metrics=dict(fwhm=3.4,roundness=.8,snr=snr,pixelScale=2.,side=1500))
+def model(*groups,phase='settings',shown=None,options=None,**extra):
+    row=next((g for g in groups if g['id']==shown),None);o=engine.settings(options or {})
+    m=dict(options=o,day=row if row and row['state'] in ('review','error','paused') and phase=='work' else None,row=row,result=next((r for r in (row or {}).get('results',[]) if r['number']==row.get('shown')),None),
+           state=dict(groups=list(groups),phase=phase,slots=[],selectedSlot=1,graph=[],look='whole',metric='fwhm',source='',excluded=0),busy=False,confirm=False,ai=False,more=False,naming=False,console=False,
+           check=dict(need=5e9,kept=9e9,free=30e9,fits=True,keep=True,archives=[dict(id='a',name='Стакове')],archive=dict(id='a',name='Стакове'),lost=False,seconds=None),
+           limits=engine.allocation(o,1),profiles=['Стандартен'],own=[],profile='Стандартен',picture=None,table=[],quick=True,name='M31',history=[],old=None,detail=None)
+    m.update(extra);return m
+def flat(items):
+    for i in items:
+        yield i
+        yield from flat(i.get('children',[]))
+def ids(m):return [e['id'] for e in flat(view.screen(m))]
+def find(m,ident):return next((e for e in flat(view.screen(m)) if e['id']==ident),None)
 
-class SettingsScreenTests(unittest.TestCase):
-    def test_settings_screen_is_single_group(self):self.assertEqual(len(view.settings_screen(OPTS,[],False,False,False)),1)
-    def test_ai_fields_only_when_available(self):
-        self.assertNotIn('aiPercent',ids(view.settings_screen(OPTS,[],False,False,False)))
-        self.assertIn('aiPercent',ids(view.settings_screen(OPTS,[],True,False,False)))
-    def test_new_parallel_fields(self):
-        self.assertTrue({'parallel','chunkSize','start','abandon'}<=ids(view.settings_screen(OPTS,[],False,False,False)))
-    def test_scope_note(self):
-        g=view.settings_screen(OPTS,[day('d1','review')],False,False,False)
-        self.assertIn('M31 · 2026-10-01',find(g,'scope')['value']);self.assertEqual(find(g,'start')['label'],'Стартирай отново избраните дни')
-    def test_confirm_cancel(self):
-        g=view.settings_screen(OPTS,[],False,False,True);self.assertIn('Потвърди',find(g,'abandon')['label']);self.assertIsNotNone(find(g,'abandon-note'))
-    def test_running_blocks_start_only(self):
-        g=view.settings_screen(OPTS,[],False,False,False,running=True)
-        self.assertTrue(find(g,'start')['disabled']);self.assertFalse(find(g,'parallel')['disabled']);self.assertIsNotNone(find(g,'running-note'))
-    def test_back_only_with_work(self):
-        self.assertIsNone(find(view.settings_screen(OPTS,[],False,False,False),'back'))
-        self.assertIsNotNone(find(view.settings_screen(OPTS,[],False,False,False,has_work=True),'back'))
+class SettingsTests(unittest.TestCase):
+    def test_nothing_about_weights(self):
+        import json
+        self.assertNotIn('тежест',json.dumps(view.screen(model(night(),more=True,options=dict(split='count')))+view.options(model()),ensure_ascii=False).lower())
+    def test_each_method_shows_its_own_numbers(self):
+        for kind,shown in (('w',['sigmaLow','sigmaHigh']),('p',['percentLow','percentHigh']),('g',['outliers','significance']),('none',[]),('auto',['reject-note'])):
+            got=[i for i in ids(model(night(),options=dict(reject=kind))) if i in ('sigmaLow','sigmaHigh','percentLow','percentHigh','outliers','significance','reject-note')];self.assertEqual(got,shown,kind)
+        self.assertIn('winsorized',find(model(night()),'reject-note')['value'])
+    def test_stack_settings_only_with_groups_or_stacks(self):
+        self.assertNotIn('g-stacks',ids(model(night())));self.assertIn('g-stacks',ids(model(night(),options=dict(split='count'))))
+        stacks=ids(model(dict(night(count=3),kind='stack')));self.assertIn('g-stacks',stacks);self.assertNotIn('g-stack',stacks)
+    def test_return_offers_archive_or_its_creation(self):
+        self.assertEqual([o['label'] for o in find(model(night()),'archive')['options']],['Първият: Стакове','Стакове']);m=model(night());m['check'].update(archives=[],archive=None)
+        self.assertIsNone(find(m,'archive'));self.assertIsNotNone(find(m,'create-archive'));self.assertFalse(find(m,'start')['disabled'])
+    def test_no_room_blocks_the_start(self):
+        m=model(night());m['check'].update(fits=False);self.assertTrue(find(m,'start')['disabled']);self.assertEqual(find(m,'check-space')['tone'],'error')
+    def test_ids_are_unique_everywhere(self):
+        done=night(state='review',results=[result(),result(2,220.)],shown=2,parts=[dict(name=f'part_0{n}',ids=[1],state='done') for n in (1,2)]);slot=dict(number=1,status='green',task='x',pid=1,cpu=2,memory=.5,log=['a'])
+        for m in (model(night(),more=True,naming=True,ai=True,options=dict(split='count',drizzle=True,aiFilter=True)),model(done,phase='work',shown='d1',options=dict(split='count'),console=True,table=[dict(name='a',time='',used=True,fwhm=3.)])):
+            m['state']['slots']=[slot];m['state']['graph']=[dict(name='a')];found=ids(m);self.assertEqual(len(found),len(set(found)));self.assertLess(len(found),200)
 
-    def test_settings_are_grouped_into_sections(self):
-        top=view.settings_screen(OPTS,[],True,False,False)[0]['children']
-        sections=[c['id'] for c in top if c['type']=='group']
-        self.assertEqual(sections,['g-siril','g-parallel','g-processing','g-calibration','g-ai','g-after'])
-        self.assertTrue(all(c['label'] for c in top if c['type']=='group'))
-    def test_switch_titled_subgroups(self):
-        g=view.settings_screen(OPTS,[],False,False,False)
-        for group,switch,fields in (('g-drizzle','drizzle',['scale','pixfrac']),('g-rejection','rejection',['sigmaLow','sigmaHigh'])):
-            sub=find(g,group);self.assertEqual(sub['label'],'');self.assertEqual(sub['children'][0]['id'],switch);self.assertEqual(sub['children'][0]['type'],'checkbox')
-            self.assertEqual([c['id'] for c in sub['children'][1:]],fields)
-    def test_actions_stay_on_top_level(self):
-        top=[c['id'] for c in view.settings_screen(OPTS,[],False,False,False,has_work=True)[0]['children']]
-        self.assertTrue({'intro','start','back','abandon'}<=set(top))
-
-class WorkScreenTests(unittest.TestCase):
-    def state(self,*groups,selected=''):return dict(groups=list(groups),selected=selected)
-    def test_two_groups(self):
-        g=view.work_screen(self.state(day('d1','running')),[slot(1,'green')],1,True,False)
-        self.assertEqual([x['id'] for x in g],['days','sirils']);self.assertNotIn('parallel',ids(g))
-    def test_lists_by_state_and_tones(self):
-        g=view.work_screen(self.state(day('d1','approved'),day('d2','error'),day('d3','running'),day('d4','review'),day('d5','review',repeat=True)),[slot(1,'green')],1,True,False)
-        self.assertEqual([t['tone'] for t in find(g,'list-work')['items']],['error','primary'])
-        self.assertEqual(find(g,'list-review')['actionLabel'],'Оцени');self.assertEqual(find(g,'list-review')['command'],'review')
-        self.assertEqual(find(g,'list-repeat')['actionLabel'],'Пренастрой');self.assertEqual(find(g,'list-repeat')['command'],'reconfigure')
-        self.assertEqual(find(g,'list-done')['items'][0]['tone'],'success')
-    def test_slot_tones(self):
-        g=view.work_screen(self.state(),[slot(1,'green'),slot(2,'yellow'),slot(3,'red')],2,False,False)
-        self.assertEqual([r['tone'] for r in find(g,'slots')['items']],['success','warning','error'])
-        self.assertEqual(find(g,'console')['value'],'line 2')
-    def test_visual_button_always_enabled(self):
-        self.assertFalse(find(view.work_screen(self.state(),[slot(1,'red')],1,False,False),'visual')['disabled'])
-    def test_review_buttons_for_selected(self):
-        g=view.work_screen(self.state(day('d1','review'),selected='d1'),[slot(1,'red')],1,False,False,image='data:image/png;base64,AA')
-        self.assertTrue({'accept','repeat','result'}<=ids(g))
-    def test_continue_button_when_idle_with_waiting(self):
-        self.assertIsNotNone(find(view.work_screen(self.state(day('d1','paused')),[slot(1,'red')],1,False,False),'start'))
-        self.assertIsNone(find(view.work_screen(self.state(day('d1','paused')),[slot(1,'red')],1,True,False),'start'))
-
-class TextTests(unittest.TestCase):
-    def test_status_text_accepted(self):
-        g=dict(state='approved',ids=list(range(1000)),usedIds=list(range(812)),parts=[{}]*4,aiRemovedIds=list(range(100)))
-        self.assertEqual(view.day_status_text(g),'Прибран · 812/1000 кадъра · 4 части · AI махна 100')
-    def test_status_text_running_parts(self):
-        g=dict(state='running',ids=[],progress=45,parts=[dict(state='done')]*3+[dict(state='running')]*7)
-        self.assertEqual(view.day_status_text(g),'Обработва се · части 3/10 · 45 %')
-    def test_ai_note_visible_on_ready_day(self):
-        item=view.day_item(dict(id='d',object='M31',night='N',ids=[1],state='review',problem='AI филтърът не е приложен: зает'))
-        self.assertIn('AI филтърът не е приложен',item['description'])
-    def test_activity_empty_without_unfinished(self):self.assertEqual(view.activity([day('d1','approved')],False),[])
-    def test_activity_resume_and_finish(self):
-        a=view.activity([day('d1','paused')],False);self.assertEqual([x['id'] for x in a],['unfinished-siril','finish'])
+class WorkTests(unittest.TestCase):
+    def test_settings_hide_while_siril_works(self):
+        m=model(night(state='running',progress=40,parts=[dict(state='done'),dict(state='running')]),phase='work',busy=True);self.assertNotIn('reject',ids(m));self.assertIn('групи 1/2 · 40 %',find(m,'days')['items'][0]['status'])
+    def test_judging(self):
+        m=model(night(state='review',results=[result(),result(2,220.,reject='l')],shown=2),phase='work',shown='d1');found=ids(m)
+        for ident in ('accept','attempt','compare','attempts','picture-note'):self.assertIn(ident,found)
+        self.assertEqual([r['snr'] for r in find(m,'attempts')['rows']],['200','220 (+10 %)']);self.assertEqual(find(m,'m-exposure')['value'],'3,0 мин');self.assertEqual(find(m,'accept')['label'],'Приеми опит 2')
+    def test_words_of_an_attempt(self):
+        words=lambda count,groups=1,**values:view.settings_words(engine.settings(values),count,groups)
+        self.assertEqual(words(20),'winsorized 3/3');self.assertEqual(words(5),'процентно 0,2/0,1');self.assertEqual(words(300,3,sReject='p',feather=20),'GESDT 0,3/0,05 · 3 групи (процентно, преливане 20 px)');self.assertEqual(words(20,reject='none',framing='min'),'без отхвърляне · само общото поле')
+    def test_methods_left_to_compare(self):
+        row=night(results=[result()]);self.assertEqual(view.comparable(engine.settings({}),row),['l','none']);self.assertEqual(view.comparable(engine.settings({}),dict(row,ids=list(range(80)))),['w','l','none']);self.assertEqual(view.comparable(engine.settings({}),dict(row,ids=[1,2,3,4])),['w','none'])
+    def test_chart_separates_what_is_left_out(self):
+        table=[dict(name='a',time='2026-10-01T01:02:03',used=True,fwhm=3.),dict(name='b',time='',used=False,fwhm=5.),dict(name='c',time='',used=False)];chart=view.frames_chart(table,'fwhm')
+        self.assertEqual([(s['name'],len(s['points'])) for s in chart['series']],[('в стака',1),('извън стака',1)]);self.assertIn('01:02:03',chart['series'][0]['points'][0]['label']);self.assertIsNone(view.frames_chart(table,'stars'))
+    def test_status_of_an_accepted_night(self):
+        self.assertEqual(view.day_status(night(state='approved',final=dict(used=812,groups=4),aiRemovedIds=[1]*100,count=1000)),'Прибран · 812/1000 кадъра · 4 групи · AI махна 100')
 
 if __name__=='__main__':unittest.main()

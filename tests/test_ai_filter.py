@@ -16,6 +16,8 @@ class Ctx:
         if op=='score-cancel':return dict(stopping=True)
 
 class RemovedTests(unittest.TestCase):
+    def test_two_frames_always_stay(self):
+        self.assertEqual((ai_filter.removed(dict(a=1.,b=2.,c=3.),90),ai_filter.removed(dict(a=1.,b=2.),90)),(['a'],[]))
     def test_removed_worst_percent(self):self.assertEqual(ai_filter.removed({'a':10,'b':90,'c':50,'d':70},50),['a','c'])
     def test_none_scores_never_removed_nor_counted(self):self.assertEqual(ai_filter.removed({'a':10,'b':None,'c':None,'d':80},50),['a'])
     def test_zero_percent(self):self.assertEqual(ai_filter.removed({'a':1},0),[])
