@@ -487,6 +487,9 @@ class ArchivePanel(QWidget):
     def _catch_up(self):
         """The archive changed (an indexing ended, an import, a plugin…): the list is read again, but
         only when it is older than the records, so the program's own refresh is not done twice."""
+        shown = [self.tree.topLevelItem(i).data(0, Qt.UserRole)[0] for i in range(self.tree.topLevelItemCount())]
+        if shown != [a['id'] for a in self.archives()]:  # a plugin added or detached an archive
+            return self.load()
         if not self.archive:
             return
         catalog = self.app.catalog
