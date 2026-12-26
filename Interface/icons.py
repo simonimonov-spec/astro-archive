@@ -92,6 +92,16 @@ def tool_icon(name, size=18, colour=ARCHIVE_COLOR):
     QSvgRenderer(QByteArray(svg.encode())).render(p, QRectF(0, 0, size, size))
     p.end()
     return QIcon(pix)
+
+
+def plugin_icon(plugin):
+    """A plugin's own logo, or the puzzle piece of a plugin that has none."""
+    import base64
+    pix = QPixmap()
+    pix.loadFromData(base64.b64decode((plugin.get('logoDataUrl') or '').partition(',')[2]))
+    return tool_icon('Плъгин') if pix.isNull() else QIcon(pix)
+
+
 _cache = {}
 _font = None
 

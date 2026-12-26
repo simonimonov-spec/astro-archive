@@ -126,6 +126,7 @@ pub(crate) fn actions(value:&Value)->R<Value> {
         let allowed:&[&str]=match kind {
             "message"|"copy"=>&["text"],"navigate"=>&["route"],"open-archive"=>&["archiveId","relativePath"],
             "open-settings"=>&["tab"],"open-contribution"=>&["contributionId"],"refresh"=>&["target"],"choose-archive-source"=>&["archiveId"],
+            "create-archive"=>&["template"],"open-work"=>&["session","relative","title"],
             _=>return Err(format!("Непознато UI действие: {kind}")),
         };
         if a.keys().any(|k|k!="type" && !allowed.contains(&k.as_str())) { return fail("Непозволени свойства на UI действие."); }
@@ -136,6 +137,11 @@ pub(crate) fn actions(value:&Value)->R<Value> {
             "open-archive"|"choose-archive-source"=>{
                 if !text_of(a.get("archiveId")).is_some_and(archive_id) { return fail("Невалиден архив."); }
                 if kind=="open-archive" { text(Some(a.get("relativePath").unwrap_or(&json!(""))),2000)?; }
+            }
+            "create-archive" if !text_of(a.get("template")).is_some_and(archive_id)=>return fail("Невалиден шаблон за архив."),
+            "open-work"=>{
+                if !text_of(a.get("session")).is_some_and(|t|t.len()==32 && t.chars().all(|c|c.is_ascii_digit()||('a'..='f').contains(&c))) { return fail("Невалидна работна сесия."); }
+                text(a.get("relative"),500)?;text(a.get("title"),200)?;
             }
             "open-settings" if !one_of(a.get("tab"),&SETTINGS_TABS)=>return fail("Непознат раздел с настройки."),
             "open-contribution" if !text_of(a.get("contributionId")).is_some_and(|t|pattern(t,lower,|c|lower(c)||c.is_ascii_digit()||c=='_'||c=='-',63))=>return fail("Невалидно поле."),
@@ -417,6 +423,9 @@ mod tests {
         assert_eq!(theme(&json!({"accent":"#ABCDEF","radius":4}),&json!("app")).unwrap(),json!({"scope":"app","tokens":{"accent":"#abcdef","radius":4}}));
         assert_eq!(theme(&json!({"radius":true}),&json!("plugin")).unwrap_err(),"Размерът radius трябва да е цяло число 0–32.");
         assert_eq!(actions(&json!([{"type":"navigate","route":"plans"}])).unwrap(),json!([{"type":"navigate","route":"plans"}]));
+        assert!(actions(&json!([{"type":"create-archive","template":"stacks"},{"type":"open-work","session":"0123456789abcdef0123456789abcdef","relative":"a/b.fit","title":"M 45"}])).is_ok());
+        assert_eq!(actions(&json!([{"type":"create-archive"}])).unwrap_err(),"Невалиден шаблон за архив.");
+        assert_eq!(actions(&json!([{"type":"open-work","session":"../x","relative":"a","title":""}])).unwrap_err(),"Невалидна работна сесия.");
         assert_eq!(actions(&json!([{"type":"jump"}])).unwrap_err(),"Непознато UI действие: jump");
         let b=block(&json!({"name":" Стак ","settings":[{"key":"n","label":"Брой","type":"number","min":1,"max":9,"default":3}]})).unwrap();
         assert_eq!(b,json!({"name":"Стак","role":"","note":"","settings":[{"key":"n","label":"Брой","type":"number","min":1,"max":9,"default":3}]}));

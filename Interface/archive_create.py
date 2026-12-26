@@ -160,6 +160,13 @@ class NewPage(QWidget):
     def template(self):
         return self.list.currentItem().data(Qt.UserRole)
 
+    def start_with(self, template_id):
+        """The offered archive, ready to create: its template chosen, its files kept in the program's folder."""
+        row = next((i for i, t in enumerate(self.templates) if t.get('id') == template_id), None)
+        if row is not None:
+            self.list.setCurrentRow(row)
+        self.storage.button(1).setChecked(True)
+
     def _template(self, *_):
         t = self.template()
         self.name.setText(t['name'] if 'архив' in t['name'].casefold() else f"Архив на {t['name'].casefold()}")
@@ -352,7 +359,14 @@ class ArchiveCreateDialog(QDialog):
         try:
             if self.pages.currentIndex() == 0:
                 record = self.new.archive()
-                self.app.save_settings(dict(archives=copy.deepcopy(self.app.settings.value['archives']) + [record]))
+                archives = copy.deepcopy(self.app.settings.value['archives'])
+                # The archive of this template that never got a folder is completed, not doubled.
+                empty = next((a for a in archives if a['id'] == record.get('template') and not a.get('path') and a.get('storage', 'folder') == 'folder'), None)
+                if empty is None:
+                    archives.append(record)
+                else:
+                    empty.update(record, id=empty['id'])
+                self.app.save_settings(dict(archives=archives))
             else:
                 found = self.existing.chosen()
                 if not found:

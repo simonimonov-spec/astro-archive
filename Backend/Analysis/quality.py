@@ -51,6 +51,45 @@ def measure(argument):
     if kind=='stacks':result['noiseMap']=dict(pixel['noiseMap'],note=NOISE_NOTE)
     return result
 
+COMPARED=slice(20,100)  # the brightest stars are often cut off, the faint ones are found or lost by chance
+
+def centre_stars(path,side=None):
+    """The stars of the central ``side`` pixels of a stack's image: what the framing or the thin edges cannot change."""
+    import numpy as np
+    from Backend.Analysis.psf import analysis_plane,background_statistics,detect_stars,angular_scale
+    data,header,shape=pixels(path);plane,_,_=analysis_plane(data,header)
+    filled=plane>0;rows,columns=np.flatnonzero(filled.any(axis=1)),np.flatnonzero(filled.any(axis=0))
+    if not len(rows):raise ValueError('Стакът е празен.')
+    y,x=(rows[0]+rows[-1])//2,(columns[0]+columns[-1])//2
+    half=max(64,int(side or min(len(rows),len(columns))/2)//2)
+    area=np.ascontiguousarray(plane[max(0,y-half):y+half,max(0,x-half):x+half])
+    background,noise=background_statistics(area);stars,_=detect_stars(area,background,noise)
+    return dict(width=area.shape[1],height=area.shape[0],shape=shape,background=float(background),noise=float(noise),starList=stars,scale=angular_scale(header))
+
+def signal_ratio(stars,other):
+    """How many times the star signal to noise of ``other`` is that of ``stars``: the median ratio of the same stars'
+    brightness, matched by position, over the ratio of the noise. None when the two images do not match."""
+    import numpy as np
+    from Backend.Analysis.alignment import register,project
+    found=register(stars,other)
+    if found is None or not (stars['noise']>0 and other['noise']>0):return None
+    mine=stars['starList'][COMPARED];there=np.array([(s['x'],s['y']) for s in other['starList']],float);ratios=[]
+    for star,place in zip(mine,project(found[0],[(s['x'],s['y']) for s in mine])):
+        away=np.hypot(*(there-place).T);near=int(away.argmin())
+        if away[near]<2:ratios.append(other['starList'][near]['amplitude']/star['amplitude'])
+    return float(np.median(ratios)*stars['noise']/other['noise']) if len(ratios)>=10 else None
+
+def measure_centre(path,side=None,others=()):
+    """FWHM, roundness and star signal to noise in the centre of a work result. ``others``: files with the same
+    sky; "against" gives, for each, its signal to noise relative to this one, measured on the same stars."""
+    import numpy as np
+    found=centre_stars(path,side);stars=found['starList'];noise=found['noise'];clean=[s for s in stars if not s.get('saturated')]
+    mean=lambda key:float(np.mean([s[key] for s in clean])) if clean else None
+    fwhm,narrow=mean('fwhm'),mean('fwhmY');bright=[s['amplitude'] for s in (stars[COMPARED] if len(stars)>=40 else stars)]
+    return dict(width=found['shape'][1],height=found['shape'][0],side=min(found['width'],found['height']),stars=len(stars),fwhm=fwhm,roundness=narrow/fwhm if fwhm and narrow else None,
+                background=found['background'],noise=noise,snr=float(np.exp(np.mean(np.log(bright)))/noise) if len(bright)>=10 and noise>0 else None,
+                pixelScale=found['scale'],against=[signal_ratio(found,centre_stars(other,side)) for other in others])
+
 def measure_safe(argument):
     try:return measure(argument)
     except Exception as error:return dict(id=argument[0],error=str(error),warnings=[dict(type='unreadable',severity='high',confidence='confirmed',message=str(error))],starList=[],stars=0,transform=None)

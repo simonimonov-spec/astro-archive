@@ -127,7 +127,7 @@ class Shelf(QWidget):
         for name, windows in kinds.items():
             b = QToolButton()
             b.setObjectName('flat')
-            b.setIcon(icons.tool_icon(name, 18, windows[0].widget().header.icon_colour))
+            b.setIcon(windows[0].widget().header.icon)
             b.setIconSize(QSize(18, 18))
             if len(windows) > 1:
                 b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)

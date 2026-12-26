@@ -13,11 +13,12 @@ copy, opening an archive folder, the settings, another of its fields, or a refre
 """
 from __future__ import annotations
 import math
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLayout,
                                QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QTableWidget, QTableWidgetItem, QHeaderView, QToolTip, QVBoxLayout, QWidget)
+from Interface import icons
 from Interface.frame import NoWheel, ToolHeader
 from Interface.worker import background
 
@@ -82,11 +83,19 @@ class Chart(QWidget):
     """A plugin chart: lines, points or bars of up to 12 series."""
     def __init__(self, element):
         super().__init__()
-        self.e = element
+        self.e, self.spots = element, []
         self.setMinimumHeight(170)
+        self.setMouseTracking(True)
 
     def plot_rect(self):
         return QRectF(44, 22, self.width() - 56, self.height() - 56)
+
+    def mouseMoveEvent(self, event):
+        """The name of the point under the mouse."""
+        at = event.position()
+        near = min(self.spots, key=lambda s: (s[0] - at.x()) ** 2 + (s[1] - at.y()) ** 2, default=None)
+        text = near[2] if near and (near[0] - at.x()) ** 2 + (near[1] - at.y()) ** 2 <= 64 else ''
+        QToolTip.showText(event.globalPosition().toPoint(), text, self)
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -127,8 +136,14 @@ class Chart(QWidget):
             for x in slots:
                 label = next((q.get('label') for q in points if q['x'] == x and q.get('label')), None) or f'{x:g}'
                 p.drawText(QRectF(px(x) - slot / 2, plot.bottom() + 2, slot, 14), Qt.AlignCenter, str(label))
+        self.spots, right = [], plot.right()
         for index, s in enumerate(series):
             colour = QColor(s.get('color') or ['#70bfff', '#f0b35a', '#5fd39a', '#c77dff', '#ff7a7a'][index % 5])
+            if len(series) > 1 and s.get('name'):  # the names of the series, from the right
+                width_ = p.fontMetrics().horizontalAdvance(s['name'])
+                p.setPen(colour)
+                p.drawText(QRectF(right - width_, 2, width_ + 1, 18), Qt.AlignLeft | Qt.AlignVCenter, s['name'])
+                right -= width_ + 14
             ordered = sorted((q for q in s['points'] if isinstance(q.get('x'), (int, float)) and isinstance(q.get('y'), (int, float))), key=lambda q: q['x'])
             if kind == 'bar':
                 share = width / len(series)
@@ -140,12 +155,44 @@ class Chart(QWidget):
                 for i, q in enumerate(ordered):
                     path.moveTo(px(q['x']), py(q['y'])) if i == 0 else path.lineTo(px(q['x']), py(q['y']))
                 p.setPen(QPen(colour, 1.4))
+                p.setBrush(Qt.NoBrush)  # the brush of the series before would fill the shape under the line
                 p.drawPath(path)
             p.setPen(Qt.NoPen)
             p.setBrush(colour)
             for q in ordered:
                 p.drawEllipse(QPointF(px(q['x']), py(q['y'])), 3, 3)
+                if q.get('label'):
+                    self.spots.append((px(q['x']), py(q['y']), str(q['label'])))
         p.end()
+
+
+class Picture(QLabel):
+    """A plugin's picture: as wide as its place allows, never enlarged."""
+    def __init__(self, most):
+        super().__init__('Преглед…')
+        self.most, self.image = most, QPixmap()
+        self.setAlignment(Qt.AlignCenter)
+        self.setMinimumHeight(120)
+        policy = self.sizePolicy()
+        policy.setHorizontalPolicy(QSizePolicy.Ignored)
+        self.setSizePolicy(policy)
+
+    def show_image(self, image):
+        self.image = QPixmap.fromImage(image)
+        self.setText('' if not image.isNull() else 'Прегледът не е наличен.')
+        self.fit()
+
+    def fit(self):
+        if self.image.isNull():
+            return
+        size = self.image.size().scaled(min(self.width(), self.most.width(), self.image.width()), min(self.most.height(), self.image.height()), Qt.KeepAspectRatio)
+        if self.pixmap().size() != size:
+            self.setPixmap(self.image.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            self.setFixedHeight(max(1, size.height()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit()
 
 
 def theme_css(theme):
@@ -181,7 +228,7 @@ class PluginForm(QWidget):
         self.app, self.plugin_id, self.contribution_id = app, plugin_id, contribution_id
         self.context = context or (lambda: {})
         self.on_response = on_response
-        self.fields, self.elements, self.busy, self.narrow = {}, [], False, False
+        self.fields, self.shown, self.busy, self.narrow = {}, [], False, False
         self.lay = QVBoxLayout(self)
         self.lay.setContentsMargins(0, 0, 0, 0)
         self.lay.setSpacing(5)
@@ -203,16 +250,20 @@ class PluginForm(QWidget):
             pass
 
     def render(self, elements):
-        self.elements = elements
-        self.fields = {}
+        """The fields again. Those without values to enter stay as they are while the plugin says the same of
+        them, so a picture or a chart does not blink each time a job reports its progress."""
+        old, self.shown, self.fields = {e['id']: (e, w) for e, w in self.shown if w is not None}, [], {}
+        kept = {i: w for i, (e, w) in old.items() if any(e == new for new in elements)}
         while self.lay.count():
-            item = self.lay.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+            widget = self.lay.takeAt(0).widget()
+            if widget is not None and widget not in kept.values():
+                widget.deleteLater()
         for e in elements:
-            widget = self._element(e)
+            before = len(self.fields)
+            widget = kept.get(e['id']) or self._element(e)
             if widget is not None:
                 self.lay.addWidget(widget)
+            self.shown.append((e, widget if len(self.fields) == before else None))
         if not elements:
             self.lay.addWidget(self._muted('Плъгинът още не е показал полета.'))
 
@@ -231,9 +282,11 @@ class PluginForm(QWidget):
         lay.setSpacing(3 if not beside else 6)
         if e.get('label'):
             label = QLabel(e['label'])
-            label.setWordWrap(not beside)
-            lay.addWidget(label)
-        lay.addWidget(control, 1)
+            label.setWordWrap(True)
+            lay.addWidget(label, 1 if beside else 0)
+        if beside:
+            control.setFixedWidth(84)  # the name takes the rest of the row and wraps, never cut
+        lay.addWidget(control, 0 if beside else 1)
         if e.get('help'):
             box.setToolTip(e['help'])
             control.setToolTip(e['help'])
@@ -315,7 +368,7 @@ class PluginForm(QWidget):
         self.fields[e['id']] = lambda: int(field.value()) if whole else field.value()
         if e.get('command'):
             field.editingFinished.connect(lambda e=e: self.send(e))
-        return self._labelled(e, field, beside=len(e.get('label', '')) <= 22)  # a long name goes above, never cut
+        return self._labelled(e, field, beside=len(e.get('label', '')) <= 40)  # a long name goes above
 
     def _checkbox(self, e):
         box = QCheckBox(e.get('label', ''))
@@ -377,19 +430,21 @@ class PluginForm(QWidget):
             head = QLabel(e['label'])
             head.setStyleSheet('font-weight:600;color:#cccccc')
             lay.addWidget(head)
-        row = None
+        row, halves = None, False
         buttons = [c for c in e.get('children', []) if c.get('type') == 'button' and c.get('visible') is not False]
-        side_by_side = len(buttons) > 1 and sum(len(c.get('label') or '') for c in buttons) <= 26  # short ones only: long names would be cut
+        side_by_side = len(buttons) > 1 and sum(len(c.get('label') or '') for c in buttons) <= (26 if self.narrow else 110)  # long names would be cut
         for child in e.get('children', []):
             widget = self._element(child)
             if widget is None:
                 continue
-            if child.get('type') == 'button' and side_by_side:  # buttons of a group stand side by side
-                if row is None:
-                    row = QHBoxLayout()
-                    row.setSpacing(4)
+            # The buttons of a group stand side by side; in a wide place also the fields that ask for half of it (span 1).
+            half = child.get('span') == 1 and not self.narrow
+            if half or child.get('type') == 'button' and side_by_side:
+                if row is None or halves != half or half and row.count() == 2:
+                    row, halves = QHBoxLayout(), half
+                    row.setSpacing(14 if half else 4)
                     lay.addLayout(row)
-                row.addWidget(widget)
+                row.addWidget(widget, 3 if child.get('type') == 'image' else 2, Qt.Alignment() if child.get('type') in ('button', 'image') else Qt.AlignTop)
             else:
                 row = None
                 lay.addWidget(widget)
@@ -403,7 +458,8 @@ class PluginForm(QWidget):
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
         table.setSelectionMode(QAbstractItemView.SingleSelection)
-        table.verticalHeader().setDefaultSectionSize(20)
+        table.verticalHeader().setDefaultSectionSize(24)
+        table.horizontalHeader().setFixedHeight(28)
         for r, row in enumerate(e.get('rows', [])):
             for c, column in enumerate(columns):
                 value = row.get(column['key'], '')
@@ -412,9 +468,17 @@ class PluginForm(QWidget):
                 if column.get('format') in ('number', 'exposure'):
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 table.setItem(r, c, item)
-        table.resizeColumnsToContents()
-        table.horizontalHeader().setStretchLastSection(True)
-        table.setMinimumHeight(min(320, 26 + 20 * max(3, len(e.get('rows', [])))))
+        # The column with the longest text takes the free width; a short table is as tall as its rows.
+        longest = max(range(len(columns)), key=lambda c: max((len(table.item(r, c).text()) for r in range(table.rowCount())), default=0), default=None)
+        if longest is not None:
+            table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+            table.horizontalHeader().setSectionResizeMode(longest, QHeaderView.Stretch)
+            for r in range(table.rowCount()):
+                table.item(r, longest).setToolTip(table.item(r, longest).text())
+        if table.rowCount() <= 12:
+            table.setFixedHeight(28 + 24 * max(1, table.rowCount()) + 4)
+        else:
+            table.setMinimumHeight(320)
         if e.get('command'):
             table.cellClicked.connect(lambda r, _c, e=e: self.send(e, row=r))
         return self._labelled(e, table)
@@ -463,16 +527,12 @@ class PluginForm(QWidget):
         return self._labelled(e, view)
 
     def _image(self, e):
-        label = QLabel('Преглед…')
-        label.setAlignment(Qt.AlignCenter)
-        label.setMinimumHeight(120)
+        label = Picture(QSize(420, 320) if self.narrow else QSize(1000, 460))
         def work():
             return self.app.plugins.image_asset(self.plugin_id, e['assetId']) if e.get('assetId') else None
         def done(data):
             try:
-                image = QImage.fromData(data) if data else QImage()
-                label.setPixmap(QPixmap.fromImage(image).scaled(420, 320, Qt.KeepAspectRatio, Qt.SmoothTransformation) if not image.isNull() else QPixmap())
-                label.setText('' if not image.isNull() else 'Прегледът не е наличен.')
+                label.show_image(QImage.fromData(data) if data else QImage())
             except RuntimeError:
                 pass
         background(work, done, lambda error: label.setText(str(error)))
@@ -537,6 +597,20 @@ def respond(widget, app, plugin_id, response, quiet=False):
             window.open_plugin_tool(plugin_id, action['contributionId'])
         elif kind == 'refresh' and action.get('target') == 'archive' and hasattr(window, 'archive'):
             window.archive.refresh()
+        elif kind == 'create-archive' and hasattr(window, 'archive'):
+            from Interface.archive_create import ArchiveCreateDialog
+            dialog = ArchiveCreateDialog(app, window)
+            dialog.new.start_with(action['template'])
+            if dialog.exec():
+                window.archive.load()
+                tool = widget
+                while tool is not None and not isinstance(tool, PluginTool):
+                    tool = tool.parentWidget()
+                if tool is not None:
+                    tool.activate()  # the plugin sees the new archive
+        elif kind == 'open-work' and hasattr(window, 'open_image'):
+            from Backend.Foundation.runtime import within
+            window.open_image(str(within(app.exchange.session(plugin_id, action['session'])[0], action['relative'])), action['title'], deletable=False)
         elif kind == 'navigate' and hasattr(window, 'side'):
             window.side.show_tab({'plans': 'groups'}.get(action.get('route'), 'archive'))
 
@@ -566,7 +640,7 @@ class PluginTool(QWidget):
         self.setStyleSheet('QWidget#qleft{background:#252525} QFrame#qsection{border-bottom:1px solid #3a3a3a} QLabel#qhead{font-weight:600;color:#cccccc}'
                            ' QWidget#qualitytool{background:#1e1e1e} QFrame#pluginrow{background:#2a2a2a;border-radius:4px}'
                            ' QComboBox,QDoubleSpinBox{background:#2a2a2a;border:1px solid #3a3a3a;border-radius:4px;padding:1px 4px}')
-        self.header = ToolHeader('Плъгин', '', ())  # the puzzle icon marks a plugin's tool
+        self.header = ToolHeader(self.title, icon=icons.plugin_icon(plugin))
         tag = QLabel()
         tag.setObjectName('muted')
         tag.setText(tag.fontMetrics().elidedText(self.title, Qt.ElideRight, 150))
@@ -587,7 +661,7 @@ class PluginTool(QWidget):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(0)
         col.addWidget(self.header)
-        body = QWidget()
+        self.body = body = QWidget()
         body.setObjectName('qleft')
         lay = QVBoxLayout(body)
         lay.setContentsMargins(8, 6, 8, 8)
@@ -647,23 +721,49 @@ class PluginTool(QWidget):
         row.setSpacing(0)
         row.addWidget(column)
         row.addWidget(self.right_part, 1)
-        self.wide = 900
+        self.wide, self.grown = 900, None
         events(app).event.connect(self._event)
-        self.draw(entry.get('elements', []))
+        self.first = entry.get('elements', [])  # drawn when shown: only then the window can open to the right
         if activity_entry is not None:
             self.activity.render(activity_entry.get('elements', []))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.first is not None:
+            QTimer.singleShot(0, self, lambda: self.first is not None and self.draw(self.first))
 
     from Interface.quality_tool import QualityTool as _Q
     _holder, _open_chart, _fit_in_area = _Q._holder, _Q._open_chart, _Q._fit_in_area
     del _Q
 
     def draw(self, elements):
+        self.first = None
         light = [e for e in elements if not heavy(e)]
         heavy_ones = [e for e in elements if heavy(e)]
         self.left.render(light)
         self.right.render(heavy_ones)
         self.right.fields = self.left.fields = {**self.left.fields, **self.right.fields}
+        if bool(heavy_ones) != self.right_part.isVisible():
+            self.grown = None  # the window itself changes its size
         self._open_chart(bool(heavy_ones))
+        QTimer.singleShot(300, self, self._grow)
+
+    def _grow(self):
+        """As tall as its settings, within the work area, until the user sets another height."""
+        holder = self._holder()
+        area = holder.parentWidget() if holder is not None else None
+        if area is None or holder.isMaximized():
+            return
+        opening = getattr(self, 'opening', None)
+        if opening is not None and opening.state() == opening.State.Running:
+            return QTimer.singleShot(100, self, self._grow)
+        self._fit_in_area()
+        if self.grown not in (None, holder.height()):
+            return
+        tall = min(area.height(), max(holder.height(), self.header.height() + self.body.sizeHint().height() + holder.height() - self.height()))
+        holder.move(holder.x(), max(0, min(holder.y(), area.height() - tall)))  # up, when there is no room below
+        holder.resize(holder.width(), tall)
+        self.grown = holder.height()
 
     def _event(self, item):
         try:

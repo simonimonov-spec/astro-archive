@@ -213,7 +213,7 @@ class TopBar(QWidget):
         for p in plugins:
             for c in p.get('contributions', []):
                 if c.get('slot') == 'tool':
-                    self.plugins_menu.addAction(c.get('title', p['name']), lambda i=p['id'], k=c['id']: self.plugin_tool.emit(i, k))
+                    self.plugins_menu.addAction(icons.plugin_icon(p), c.get('title', p['name']), lambda i=p['id'], k=c['id']: self.plugin_tool.emit(i, k))
         if not plugins:
             self.plugins_menu.addAction('Няма включени плъгини').setEnabled(False)
         self.plugins_menu.addSeparator()

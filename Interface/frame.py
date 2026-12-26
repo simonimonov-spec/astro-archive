@@ -12,10 +12,11 @@ class ToolHeader(QWidget):
     click fills the work area."""
     minimize, maximize, close = Signal(), Signal(), Signal()
 
-    def __init__(self, name, title='', extras=(), icon_colour=None):
+    def __init__(self, name, title='', extras=(), icon_colour=None, icon=None):
         super().__init__()
         from Interface import icons
-        self.name, self.icon_colour = name, icon_colour or icons.ARCHIVE_COLOR
+        self.name = name
+        self.icon = icon or (icons.tool_icon(name, 16, icon_colour) if icon_colour else icons.tool_icon(name, 18))
         self.setObjectName('toolheader')
         self.setAttribute(Qt.WA_StyledBackground)
         self.setStyleSheet('QWidget#toolheader{background:#262626;border-bottom:1px solid #333}QWidget#toolheader' + OVER +
@@ -25,9 +26,9 @@ class ToolHeader(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(8, 3, 4, 3)
         row.setSpacing(4)
-        icon = QLabel()
-        icon.setPixmap((icons.tool_icon(name, 16, icon_colour) if icon_colour else icons.tool_icon(name, 18)).pixmap(18, 18))
-        row.addWidget(icon)
+        picture = QLabel()
+        picture.setPixmap(self.icon.pixmap(18, 18))
+        row.addWidget(picture)
         self.title = QLabel(title)
         self.title.setObjectName('headname')
         self.title.setVisible(bool(title))

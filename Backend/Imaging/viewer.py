@@ -137,17 +137,24 @@ class Viewer:
                     url='viewer-image/'+ident+'?v='+uuid.uuid4().hex)
 
     def thumbnail(self,source_id):return self.preview_file(self.catalog.path(source_id),240)
-    def preview_file(self,path,edge=1000):
+    def preview_file(self,path,edge=1000,levels=None,centre=False):
+        """A small picture of a work file, or with ``centre`` its middle at full size. ``levels`` of another
+        picture draw both alike, so that they can be compared."""
         import base64
         import numpy as np
         from PIL import Image
         from Core.imaging_native import to_bytes
         data,header,_=pixels(path);info=bayer_info(header,data.shape) if data.ndim==2 else None
+        if centre:
+            top,left=(max(0,(n-size)//2)//2*2 for n,size in zip(data.shape[:2],(edge*2//3,edge)))  # even: a CFA pattern stays
+            data=data[top:top+edge*2//3,left:left+edge]
         step=max(1,math.ceil(max(data.shape[:2])/edge))
         data=demosaic(data,info,step) if info else data[::step,::step]  # only the pixels shown are interpolated
-        display,_=stretch(data,dict(separateRgb=data.ndim==3))
+        options=dict(separateRgb=data.ndim==3);h,w=data.shape[:2]
+        if not levels:_,levels=stretch(data[h//4:h-h//4,w//4:w-w//4],options)  # the middle decides, not black corners and thin edges
+        display,used=stretch(data,dict(options,fixed=levels))
         stream=io.BytesIO();Image.fromarray(to_bytes(display)).save(stream,format='PNG')
-        return dict(image='data:image/png;base64,'+base64.b64encode(stream.getvalue()).decode())
+        return dict(image='data:image/png;base64,'+base64.b64encode(stream.getvalue()).decode(),levels=used)
     def trim(self):
         with self.lock:
             budget = self._budget()

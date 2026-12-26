@@ -44,6 +44,20 @@ Astro Archive търси превод за избрания език, после
 | `context.processing(action, parameters, cancel, progress)` | Разрешен достъп до управлявани работни копия и външни програми. Изисква `processing.manage`. |
 | `context.remote(action, parameters)` | Хост адаптер за мрежов плъгин: именувани команди, UI ресурси и трансфери по ID. Изисква `remote.host`. Удостоверяването и мрежовата политика са в самия плъгин. |
 
+### Работни сесии (`context.processing`)
+
+| Действие | Параметри → отговор |
+|---|---|
+| `describe` | `ids` → `rows`: данните на файловете, решението от подбора (`decision`) и `cfa` |
+| `begin` | → `session`, `folder`: празна работна папка |
+| `stage` | `ids`, по желание `session` → проверени копия в `folder/source`. Със `session` добавя към нея и връща само добавените `sources`; така големи вечери се обработват на части |
+| `master`, `choose` | калибрационен файл в сесията; избор на файл от потребителя |
+| `measure` | `session, relative, side, others` → FWHM, кръглост, фон, шум и сигнал/шум в средните `side` px. `against` дава за всеки файл от `others` сигнала му към шума спрямо този, по едни и същи звезди |
+| `preview` | `session, relative, edge, centre, levels` → `image` (PNG) и `levels`; подай `levels` на друга снимка, за да се сравняват при еднаква яркост |
+| `archives` | → `archives`: къде може да се върне стак (`id, name, path`) |
+| `import` | `session, relative, usedIds, settings, confirmed: true`, по желание `archive, name, report` → `id, archiveId, archiveName, relativePath` |
+| `discard` | `session` → изтрива работната папка |
+
 ## Данни от UI към плъгина
 
 Контролът има `command`, който сочи към регистрирания handler. Bridge подава:
@@ -122,6 +136,8 @@ Handler връща JSON-съвместим резултат; `message` пока�
 | `open-contribution` | `contributionId` | Отваряне на собствено поле в анализ/подготовка |
 | `refresh` | `target`: archive / plugins | Опресняване |
 | `choose-archive-source` | `archiveId` | Отваря основния избор на споделен източник за frames/stacks/photos; потребителят избира и потвърждава |
+| `create-archive` | `template` (напр. `stacks`) | Отваря „Създай архив“ с избрания шаблон; след създаването инструментът на плъгина се активира отново |
+| `open-work` | `session`, `relative`, `title` | Отваря FITS от собствена работна сесия (`context.processing`) в прозорец за снимка |
 
 Бутонът „Избери споделен…“ в основните настройки се показва само когато включен плъгин предоставя възможността `archives.sharing.source`.
 
