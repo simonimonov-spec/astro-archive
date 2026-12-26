@@ -72,7 +72,7 @@ def validate(document):
         seen.add(ident)
         validate_package(item)
         # Older clients use the newest package field they recognise.
-        for field in ('archiveSourcePackage', 'lanPackage'):
+        for field in ('archiveSourcePackage', 'lanPackage', 'workSessionPackage'):
             if field not in item:
                 continue
             package = item[field]
