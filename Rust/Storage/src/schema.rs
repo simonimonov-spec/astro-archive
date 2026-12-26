@@ -1,6 +1,6 @@
 //! The catalogue schema and its ordered migrations: the SQL of Backend/Foundation/runtime.py,
 //! written to ../schema by Tools/export_schema.py (whose --check keeps the two the same).
-use rusqlite::{Connection,DatabaseName};
+use rusqlite::{Connection,MAIN_DB};
 use std::path::Path;
 
 pub(crate) const SCHEMA:&str=include_str!("../schema/schema.sql");
@@ -36,7 +36,7 @@ pub(crate) fn migrate(db:&Connection,backup:Option<&Path>)->Result<u32,String> {
         return Err(format!("Каталогът е от по-нова версия на програмата (схема {version}, тази версия знае до {total})."));
     }
     if let Some(path)=backup.filter(|_|0<version && version<total) {
-        db.backup(DatabaseName::Main,path,None).map_err(|e|format!("Копието на каталога преди обновяване не беше записано: {e}"))?;
+        db.backup(MAIN_DB,path,None::<fn(rusqlite::backup::Progress)>).map_err(|e|format!("Копието на каталога преди обновяване не беше записано: {e}"))?;
     }
     for (index,step) in MIGRATIONS.iter().enumerate() {
         let number=index as u32+1;

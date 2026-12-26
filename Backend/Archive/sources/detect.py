@@ -105,7 +105,14 @@ class Watcher:
         """"Внеси" or "Пропусни" for files a watched folder found while asking first.
         Skipped files are recorded as handled, so they are not offered again."""
         with self.lock:
-            paths = self.waiting.pop(ident, None)
+            offered = self.waiting.pop(ident, None)
+        paths = []
+        for path, stamp in (offered or {}).items():
+            try:
+                if layouts.signature(os.stat(path)) == stamp:
+                    paths.append(path)
+            except OSError:
+                continue
         watch = next((w for w in self.settings.value.get('watchFolders', []) if w['id'] == ident), None)
         if not paths or not watch:
             return dict(answered=False)
@@ -117,7 +124,7 @@ class Watcher:
         else:
             from Backend.Archive.sources import importer
             source = importer.register(self.catalog, dict(kind=watch['kind'], root=watch['path'], label=watch['path']))
-            importer.record(self.catalog, source, [dict(path=p, size=os.stat(p).st_size) for p in paths if os.path.exists(p)])
+            importer.record(self.catalog, source, [dict(path=p, signature=offered[p]) for p in paths])
         return dict(answered=True, count=len(paths))
 
     def dismiss(self, path):
@@ -227,13 +234,13 @@ class Watcher:
                 except OSError:
                     continue
                 key = str(path)
-                signature = (stat.st_size, stat.st_mtime_ns)
-                if self.pending.get(key) == signature and not self._imported(key, stat.st_size):
+                signature = layouts.signature(stat)
+                if self.pending.get(key) == signature and not self._imported(key, signature):
                     ready.append(key)
                 seen[key] = signature
             if ready and watch.get('ask'):
                 with self.lock:
-                    self.waiting[watch['id']] = ready
+                    self.waiting[watch['id']] = {path: seen[path] for path in ready}
                 self.events.emit('source.watch.ready', **self._waiting_event(watch['id'], ready))
             elif ready:
                 self.busy.add(watch['id'])
@@ -243,9 +250,9 @@ class Watcher:
         # Only files still present are remembered (bounded memory).
         self.pending = seen
 
-    def _imported(self, path, size):
+    def _imported(self, path, signature):
         with self.catalog.store.db() as db:
-            return db.execute('SELECT 1 FROM source_imports WHERE original_path=? AND signature=?', (path, str(size))).fetchone() is not None
+            return db.execute('SELECT 1 FROM source_imports WHERE original_path=? AND signature=?', (path, signature)).fetchone() is not None
 
     def _import(self, paths, watch, cancel, progress):
         try:
@@ -257,10 +264,17 @@ class Watcher:
 
     def _import_ready(self, paths, watch, cancel, progress):
         from Backend.Archive.sources import importer
+        # Remember the files offered to the importer, never newer files found after it returns.
+        offered = []
+        for path in paths:
+            try:
+                offered.append(dict(path=path, signature=layouts.signature(os.stat(path))))
+            except OSError:
+                continue
         result = self.catalog.import_files(paths, cancel, progress, forced_archive=watch.get('archiveId'))
         failed = {e['path'] for e in result['errors']}
         plan = dict(kind=watch['kind'], root=watch['path'], label=watch['path'])
         source = importer.register(self.catalog, plan)
-        importer.record(self.catalog, source, [dict(path=p, size=os.stat(p).st_size) for p in paths if p not in failed and os.path.exists(p)])
+        importer.record(self.catalog, source, [f for f in offered if f['path'] not in failed])
         self.events.emit('source.imported', path=watch['path'], imported=len(result['imported']), duplicates=len(result['duplicates']), errors=len(result['errors']))
         return result

@@ -52,57 +52,40 @@ def _marker_id(root):
     try:return read_json(archive_marker(root,'archive'),{}).get('id') or ''
     except (OSError,ValueError,AttributeError):return None
 
-PROOF_HASHES=3      # at most this many present records are also checked by SHA-256
-
-def adoption_needed(active):
-    """Proven records needed to accept a folder without its marker: half, and at least one."""
-    return max(1,-(-active//2))
-
-def _known_present(catalog,archive_id,root,found=None):
-    """(proven, named, active): how many active records are proven to be at their
-    recorded path in this folder, and how many merely have a file at that path. A record is proven when the file there has the recorded size
-    and, for the first few records with a fingerprint, the same SHA-256. A read error
-    is never proof. Stops as soon as enough records are proven."""
+def folder_state(catalog,archive_id,root,found=None):
+    """A missing marker requires actual content matches for at least half the frames.
+    Names and sizes alone never authorize writing an archive identity."""
+    identity=catalog.settings.archive(archive_id).get('identity')
+    tag=archive_marker(root,'archive')
+    if tag.is_symlink() or tag.is_junction():return 'unavailable'
+    marker=_marker_id(root)
+    if identity and marker==identity:return 'ok'
+    if marker is None or (identity and marker):return 'unavailable'
     with catalog.store.db() as db:
         rows=[dict(r) for r in db.execute('SELECT relative,size,fingerprint FROM files WHERE archive=? AND deleted=0',(archive_id,))]
-    needed=adoption_needed(len(rows));proven=0;named=0;hashed=0
+    if not rows:return 'unavailable' if identity else 'ok'
+    needed=(len(rows)+1)//2
+    named=proven=0
     for row in rows:
         try:
+            rel=row['relative']
             if found is not None:
-                if row['relative'] not in found:continue
-                path,size=Path(found[row['relative']][0]),found[row['relative']][1]
+                if rel not in found:continue
+                path,size=Path(found[rel][0]),found[rel][1]
             else:
-                path=within(root,row['relative'],existing=False);stat=os.lstat(path)
-                if not os.path.isfile(path):continue
-                size=stat.st_size
-        except (OSError,ValueError):continue
-        named+=1
-        if size!=row['size']:continue
-        if row['fingerprint'] and hashed<PROOF_HASHES:
-            hashed+=1
-            try:
-                if digest(path)!=row['fingerprint']:continue
-            except OSError:continue
-        proven+=1
-        if proven>=needed:break
-    return proven,named,len(rows)
-
-def folder_state(catalog,archive_id,root,found=None):
-    """'ok', 'adopt' (the folder is the archive, but its identity or marker must be
-    written), 'unproven' (files sit at enough recorded paths but were changed, so
-    they are indexed, but no marker is written and nothing is removed) or
-    'unavailable' (empty mount point, another disk, another archive).
-
-    A matching marker proves the folder. Without one, the folder is the archive only
-    when at least half of the active records (and at least one) are proven to be at
-    their recorded paths by size and, for a few, by SHA-256."""
-    identity=catalog.settings.archive(archive_id).get('identity');marker=_marker_id(root)
-    if identity and marker==identity:return 'ok'
-    if marker is None or (identity and marker):return 'unavailable'  # unreadable, or another archive's marker
-    proven,named,active=_known_present(catalog,archive_id,root,found)
-    if not active:return 'ok'
-    if proven>=adoption_needed(active):return 'adopt'
-    return 'unproven' if named>=adoption_needed(active) else 'unavailable'
+                path=within(root,rel,existing=False)
+                if not path.is_file():continue
+                size=path.stat().st_size
+            named+=1
+            if not row['fingerprint']:continue
+            if size!=row['size'] or digest(path)!=row['fingerprint']:
+                return 'unavailable'
+            proven+=1
+        except (OSError,ValueError):
+            continue
+    if proven>=needed:return 'adopt'
+    # Legacy catalogues without hashes can list files but must not claim a disk.
+    return 'unproven' if not identity and named>=needed else 'unavailable'
 
 def adopt(catalog,archive_id,root):
     """Give a legacy archive an identity, or rewrite a lost marker, like saving settings does."""

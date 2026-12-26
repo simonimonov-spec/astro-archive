@@ -17,6 +17,7 @@ const ERROR_NOT_SAME_DEVICE:i32=17;
 #[link(name="kernel32")]
 unsafe extern "system" {
     fn MoveFileExW(from:*const u16,to:*const u16,flags:u32)->i32;
+    fn SetFileInformationByHandle(handle:std::os::windows::io::RawHandle, class:i32, info:*const u8, size:u32)->i32;
     fn GetFileAttributesW(path:*const u16)->u32;
     fn SetFileAttributesW(path:*const u16,attributes:u32)->i32;
 }
@@ -56,6 +57,70 @@ pub(crate) fn move_op(req:&Value,reply:Reply)->Result<(),String> {
         Some(ERROR_NOT_SAME_DEVICE)=>deliver(&json!({"moved":false,"reason":"otherDisk"}),reply),
         _=>Err(format!("{}: {error}",from.display())),
     }
+}
+
+/// Recheck both byte streams while denying writes and renames. Delete through the
+/// very same handle that was hashed, so a replacement at the name can never be lost.
+fn remove_verified(source:&Path,copy:&Path,sha:&str,zip_sha:Option<&str>)->Result<(),String> {
+    use std::{fs::OpenOptions,os::windows::{fs::{MetadataExt,OpenOptionsExt},io::AsRawHandle}};
+    const GENERIC_READ:u32=0x80000000;
+    const DELETE:u32=0x10000;
+    const SHARE_READ:u32=1;
+    const OPEN_REPARSE_POINT:u32=0x00200000;
+    const REPARSE_POINT:u32=0x400;
+    const FILE_DISPOSITION_INFO:i32=4;
+    let checked=|path:&Path,access:u32,expected:&str| {
+        if !path.is_absolute() { return Err("Expected absolute path".to_string()); }
+        let mut file=OpenOptions::new().access_mode(access).share_mode(SHARE_READ)
+            .custom_flags(OPEN_REPARSE_POINT).open(path).map_err(|e|format!("{}: {e}",path.display()))?;
+        let meta=file.metadata().map_err(|e|e.to_string())?;
+        if !meta.is_file() || meta.file_attributes()&REPARSE_POINT!=0 {
+            return Err(format!("{}: expected a regular file",path.display()));
+        }
+        let stop=std::sync::atomic::AtomicBool::new(false);
+        if crate::copy::handle_hash(&mut file,path,&stop)?!=expected {
+            return Err(format!("{}: файлът се промени. Оригиналът е запазен.",path.display()));
+        }
+        Ok(file)
+    };
+    // A verified ZIP member has the source hash. Pin its container using
+    // the checksum recorded before reading and validating that member.
+    let other=checked(copy,GENERIC_READ,zip_sha.unwrap_or(sha))?;
+    let original=checked(source,GENERIC_READ|DELETE,sha)?;
+    let delete:u8=1;
+    if unsafe { SetFileInformationByHandle(original.as_raw_handle(),FILE_DISPOSITION_INFO,&delete,1) }==0 {
+        return Err(format!("{}: {}",source.display(),std::io::Error::last_os_error()));
+    }
+    drop(original);
+    drop(other);
+    Ok(())
+}
+
+pub(crate) fn remove_op(req:&Value,reply:Reply)->Result<(),String> {
+    remove_verified(Path::new(text(req,"source")?),Path::new(text(req,"copy")?),text(req,"sha256")?,req["zipSha256"].as_str())?;
+    deliver(&json!({"removed":true}),reply)
+}
+
+#[test]
+fn remove_only_two_verified_regular_files() {
+    let dir=std::env::temp_dir().join(format!("astro-guard-{}",std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let a=dir.join("a");
+    let b=dir.join("b");
+    let sha="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    std::fs::write(&a,b"abc").unwrap();
+    std::fs::write(&b,b"bad").unwrap();
+    assert!(remove_verified(&a,&b,sha,None).is_err());
+    assert!(remove_verified(&b,&a,sha,None).is_err());
+    assert!(remove_verified(&a,&a,sha,None).is_err());
+    assert!(remove_verified(&a,&b,sha,Some(sha)).is_err());
+    assert!(remove_verified(&b,&a,sha,Some(sha)).is_err());
+    assert!(a.exists() && b.exists());
+    std::fs::write(&b,b"abc").unwrap();
+    remove_verified(&a,&b,sha,None).unwrap();
+    assert!(!a.exists() && b.exists());
+    std::fs::remove_file(b).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }
 
 fn hide(path:&Path) {

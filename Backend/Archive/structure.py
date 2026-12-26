@@ -41,10 +41,12 @@ def _angle(value,hours=False):
         try:
             numbers=[float(p) for p in parts[:3]]
         except ValueError:return None
-        if not numbers:return None
+        if not numbers or len(parts)>3 or any(not 0<=n<60 for n in numbers[1:]):return None
         sign=-1 if parts[0].startswith('-') else 1
         number=sign*sum(abs(n)/60**i for i,n in enumerate(numbers))
-        if hours and len(numbers)>1:number*=15
+        if hours and (len(parts)>1 or 'h' in value) and not re.search('[d°]',value):
+            if not 0<=number<=24:return None
+            number*=15
     else:return None
     return number if math.isfinite(number) else None
 

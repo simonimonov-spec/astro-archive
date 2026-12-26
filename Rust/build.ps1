@@ -1,4 +1,4 @@
-﻿# Компилиране на библиотеките за локалното копие на Beta 2.
+# Компилиране на библиотеките за локалното копие на Beta 2.
 # Използва инструментите в ../../Workspace/RustTools, ако ги има (без мрежа),
 # иначе инсталирания Rust (rustup, x86_64-pc-windows-gnu) и zig от PATH.
 param([string]$TestFilter = '', [string[]]$Only = @())
@@ -12,7 +12,7 @@ if (Test-Path -LiteralPath "$tools/cargo/bin/cargo.exe") {
     $target = Join-Path $tools 'build'
     $offline = @('--offline')
 } else {
-    $target = Join-Path $PSScriptRoot 'target'
+    $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $PSScriptRoot 'target' }
 }
 # Без локални пътища в библиотеките (съобщенията при грешка показват само относителни пътища).
 $home_ = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path

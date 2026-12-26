@@ -69,6 +69,11 @@ def main():
             finally:
                 QThreadPool.globalInstance().waitForDone()
                 app.close()
+            if result == 0:
+                try:
+                    datalocation.apply_pending(folder)
+                except (OSError, ValueError) as error:
+                    QMessageBox.warning(None, qt.applicationName(), str(error))
             restart = core.astro_core_restart_requested(session_id)
             if result == 0 and not core.astro_core_mark_clean(session_id):
                 raise CoreError('Неуспешен запис на състоянието при изход.')

@@ -315,7 +315,7 @@ def stream_digest(source,cancel,out=None):
     """SHA-256 of a stream, optionally written to ``out`` in the same pass."""
     sha = hashlib.sha256()
     while chunk := source.read(4*1024*1024):
-        if cancel.is_set():
+        if cancel is not None and cancel.is_set():
             raise InterruptedError('Преносът е спрян.')
         sha.update(chunk)
         if out is not None:

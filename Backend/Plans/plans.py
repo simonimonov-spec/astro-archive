@@ -852,17 +852,34 @@ class Plans:
         return report
 
     # Beta 1.3 UI: paste into a project. A project only points to archive files; nothing is copied.
+    def _all_rows(self, filters, sort=None):
+        rows = []
+        while True:
+            page = self.catalog.search.search(filters, sort, 1000, len(rows))
+            rows.extend(page['rows'])
+            if page['total'] > LIMITS['items']:
+                raise ValueError('Изборът надхвърля лимита на проекта.')
+            if len(rows) == page['total']:
+                break
+            if not page['rows'] or len(rows) > page['total']:
+                raise ValueError('Променен списък на файловете. Опитай отново.')
+        if len({(r['source'], r['id']) for r in rows}) != len(rows):
+            raise ValueError('Повтарящи се записи. Обнови списъка и опитай отново.')
+        return rows
+
     def paste(self, plan, group, archive, relatives):
         """Archive files or whole folders (copied in the Archive) join the project group as references."""
         if not isinstance(relatives, list) or not relatives or len(relatives) > 1000:
             raise ValueError('Няма нищо за поставяне.')
         refs = []
         for relative in relatives:
-            rows = self.catalog.search.search(dict(archive=str(archive or ''), relative=str(relative)), limit=LIMITS['items'])['rows']
-            refs += [dict(source=r['source'], id=r['id']) for r in rows]
+            rows = self._all_rows(dict(archive=str(archive or ''), relative=str(relative)))
+            refs.extend(dict(source=r['source'], id=r['id']) for r in rows)
+            if len(refs) > LIMITS['items']:
+                raise ValueError('Изборът надхвърля лимита на проекта.')
         if not refs:
             raise ValueError('Тези файлове ги няма в базата на архива.')
-        return dict(self.add_items(plan, refs[:LIMITS['items']], group), pasted=len(refs))
+        return dict(self.add_items(plan, refs, group), pasted=len(refs))
 
     def archived(self, paths):
         """Split Windows paths into files already inside an archive folder ((archive, relative) pairs) and the rest."""
@@ -909,25 +926,28 @@ class Plans:
                         output.unlink(missing_ok=True)
                         raise
                 shutil.copystat(source, output)
-                if digest(output) != copied_sha:
+                if digest(output) != copied_sha or (row['fingerprint'] and row['fingerprint'] != copied_sha):
                     output.unlink(missing_ok=True)
                     raise OSError('Копието не съвпада: ' + source.name)
                 copied.append(str(output))
                 progress(index, len(materials), 'Пренасяне на материалите')
-        manifest = folder / (component(plan_document['name']) + ' - файлове.csv')
+        from Backend.Archive.catalog import free_name
+        manifest = free_name(folder / (component(plan_document['name']) + ' - файлове.csv'))
         self._manifest(manifest, chosen)
         self.store.history('plan.export', plan=plan, folder=str(folder), files=len(copied))
         return dict(files=copied, folder=str(folder), manifest=str(manifest))
 
     def _manifest(self, path, chosen):
         """CSV list of the handed-over files with their observation data."""
-        rows = self.catalog.search.search(dict(ids=[i for _, i in chosen]), [['night', 'asc'], ['name', 'asc']], 1000)['rows']
+        rows = self._all_rows(dict(ids=[i for _, i in chosen]), [['night', 'asc'], ['name', 'asc']])
+        if {(r['source'], r['id']) for r in rows} != set(chosen):
+            raise ValueError('Файл от избора липсва. Списъкът не е записан.')
         buffer = io.StringIO()
         writer = csv.writer(buffer)
         writer.writerow(['name', 'object', 'night', 'telescope', 'filter', 'exposure', 'category', 'archive', 'relative'])
         for r in rows:
             writer.writerow([r['name'], r['object'], r['night'], r['telescope'], r['filter'], r['exposure'], r['category'], r['archive'], r['relative']])
-        with open(path, 'w', encoding='utf-8-sig', newline='') as stream:
+        with open(path, 'x', encoding='utf-8-sig', newline='') as stream:
             stream.write(buffer.getvalue())
 
     def program_folder(self, plan, program):

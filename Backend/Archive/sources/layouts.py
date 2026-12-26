@@ -86,13 +86,20 @@ def basic_role(path: Path, stems: set[str]) -> str:
     return 'material'
 
 
+def signature(stat):
+    """Distinguish a replacement from the previous exposure at the same path."""
+    born = getattr(stat, 'st_birthtime_ns', 0)
+    return f'v2:{stat.st_dev}:{stat.st_ino}:{born}:{stat.st_size}:{stat.st_mtime_ns}'
+
+
 def entry(path: Path, role: str, root: Path) -> dict:
     try:
-        size = path.stat().st_size
+        stat = path.stat()
+        size, stamp = stat.st_size, signature(stat)
     except OSError:
-        size = 0
+        size, stamp = 0, None
     return dict(path=str(path), relative=path.relative_to(root).as_posix(), role=role,
-                category=asset_model.category(path) or 'other', size=size)
+                category=asset_model.category(path) or 'other', size=size, signature=stamp)
 
 
 def group(kind, name, roots, files, telescope='', clean_roots=None):

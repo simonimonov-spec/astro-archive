@@ -25,9 +25,13 @@ class ConflictDialog(QDialog):
         table.setSelectionMode(QTreeWidget.NoSelection)
         table.setHeaderLabels(['Име', 'В папката', 'Новият', 'Съдържание', 'Какво да направя'])
         def about(file):
-            return f"{size_text(file['size'])} · {dt.datetime.fromtimestamp(file['mtime'] / 1e9):%d.%m.%Y %H:%M}"
-        for c in conflicts:
-            table.addTopLevelItem(QTreeWidgetItem([c['name'], about(c['old']), about(c['new']), 'еднакво' if c['same'] else 'различно']))
+            try:
+                stamp = dt.datetime.fromtimestamp(file['mtime'] / 1e9).strftime('%d.%m.%Y %H:%M')
+            except (OSError, OverflowError, ValueError):
+                stamp = '—'
+            return f"{size_text(file['size'])} · {stamp}"
+        table.addTopLevelItems([QTreeWidgetItem([c['name'], about(c['old']), about(c['new']),
+                                 'еднакво' if c['same'] else 'различно']) for c in conflicts])
         table.verticalScrollBar().valueChanged.connect(self._boxes)
         table.verticalScrollBar().rangeChanged.connect(self._boxes)  # the window became larger
         for column, width in enumerate((180, 145, 145, 95)):
@@ -61,12 +65,18 @@ class ConflictDialog(QDialog):
 
     def _boxes(self, *_):
         """Only the rows in sight have a box: thousands of them would take seconds."""
-        for i, kind in enumerate(self.kinds):
+        first = self.table.indexAt(self.table.viewport().rect().topLeft()).row()
+        if first < 0:
+            return
+        bottom = self.table.viewport().height()
+        for i in range(first, len(self.kinds)):
             item = self.table.topLevelItem(i)
-            if not self.table.itemWidget(item, 4) and self.table.viewport().rect().intersects(self.table.visualItemRect(item)):
+            if self.table.visualItemRect(item).top() >= bottom:
+                break
+            if not self.table.itemWidget(item, 4):
                 box = QComboBox()
                 box.addItems([label for _, label in CHOICES])
-                box.setCurrentIndex(kind)
+                box.setCurrentIndex(self.kinds[i])
                 box.currentIndexChanged.connect(lambda kind, i=i: self.kinds.__setitem__(i, kind))
                 self.table.setItemWidget(item, 4, box)
 

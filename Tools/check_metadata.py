@@ -70,7 +70,10 @@ def python_metadata(argument):
     if observed:
         try:
             stamp = dt.datetime.fromisoformat(observed.replace('Z', '+00:00'))
-            night = (stamp - dt.timedelta(hours=12)).date().isoformat()
+            try:
+                night = dt.date.fromisoformat(observed).isoformat()
+            except ValueError:
+                night = (stamp - dt.timedelta(hours=12)).date().isoformat()
         except ValueError:
             pass
     kind = 'stack' if frames > 1 or 'stack' in path.stem.lower() else 'frame' if path.suffix.lower() in FITS else 'photo'

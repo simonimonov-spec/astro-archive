@@ -25,13 +25,9 @@ const ERROR_ALREADY_EXISTS:i32=183;
 const ERROR_DISK_FULL:i32=112;
 const ERROR_HANDLE_DISK_FULL:i32=39;
 
-const THREAD_MODE_BACKGROUND_BEGIN:i32=0x0001_0000;
-
 #[link(name="kernel32")]
 unsafe extern "system" {
     fn MoveFileExW(from:*const u16,to:*const u16,flags:u32)->i32;
-    fn GetCurrentThread()->isize;
-    fn SetThreadPriority(thread:isize,priority:i32)->i32;
 }
 
 fn wide(path:&Path)->Vec<u16> {
@@ -82,6 +78,10 @@ fn disk_hash(path:&Path,stop:&AtomicBool)->Result<String,String> {
 
 fn disk_hash_buffered(path:&Path,stop:&AtomicBool)->Result<String,String> {
     let mut file=File::open(path).map_err(|e|failure(path,e))?;
+    handle_hash(&mut file,path,stop)
+}
+
+pub(crate) fn handle_hash(file:&mut File,path:&Path,stop:&AtomicBool)->Result<String,String> {
     let mut buffer=vec![0u8;CHUNK];
     let mut hash=Sha256::new();
     loop {
@@ -168,7 +168,7 @@ fn copy_one(source:&Path,target:&Path,root:Option<&Path>,expected:Option<&str>,n
         .set_modified(info.modified().map_err(|e|failure(source,e))?)
         .set_accessed(info.accessed().map_err(|e|failure(source,e))?);
     output.set_times(times).map_err(|e|failure(&temporary,e))?;
-    if verify { output.sync_all().map_err(|e|failure(&temporary,e))?; }
+    output.sync_all().map_err(|e|failure(&temporary,e))?;
     drop(output);
     drop(input);
     if verify && disk_hash(&temporary,stop)?!=sha { return Err(format!("{}: копието на диска не съвпада с оригинала.",target.display())); }
@@ -223,16 +223,13 @@ pub(crate) fn copy_op(req:&Value,reply:Reply,poll:Poll)->Result<(),String> {
 /// {"op":"verify","items":[{"path","sha256"}],"workers":n}
 /// -> {"results":[{"index","same":bool,"sha256"} | {"index","error"}]}.
 /// Reads each file back from the disk without the system cache and compares it with its
-/// SHA-256: the check of the copies an import has recorded (Backend/Archive/journal.py). The
-/// threads run in Windows' background mode (low CPU and disk priority), so the check gives way
-/// to everything else the computer does.
+/// SHA-256. The caller limits parallelism. Foreground audits and source cleanup
+/// must make progress even while unrelated normal-priority disk I/O is active.
 pub(crate) fn verify_op(req:&Value,reply:Reply,poll:Poll)->Result<(),String> {
     let items=req["items"].as_array().ok_or("Missing items")?;
     let stop=AtomicBool::new(false);
     let mut out=work::Packets::new(reply);
     let outcome=work::parallel(items.len(),work::workers(req),poll,&stop,|n|{
-        // Once per thread; a thread already in background mode answers with an error, which is fine.
-        unsafe { SetThreadPriority(GetCurrentThread(),THREAD_MODE_BACKGROUND_BEGIN); }
         let item=&items[n];
         let (Some(path),Some(expected))=(item["path"].as_str(),item["sha256"].as_str()) else { return Err("Missing path".into()) };
         let path=Path::new(path);

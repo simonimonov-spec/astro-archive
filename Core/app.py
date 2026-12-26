@@ -62,6 +62,8 @@ class App:
         self.automation=Automation(self.plans,Capabilities(),self.events,self.source_watcher,editor=lambda:self.archive_editor,run_program=lambda ident,ids:self.tool_programs.run(ident,ids))
         from Backend.Foundation.backup import Daily
         self.backup = Daily(self.store, self.events)
+        from Backend.Foundation.protection_manager import Manager
+        self.protection = self.catalog.protection = Manager(self.catalog, self.events)
         self._closed = False
         try:
             self._register_bridge()
@@ -70,6 +72,7 @@ class App:
             if desktop_actions:
                 self.backup.start()
             if desktop_actions and not self.settings.restored and not self.desktop_actions.get('recoveryPause'):
+                self.protection.start()
                 self.automation.start()
                 self.source_watcher.start()
                 # Imports a stopped process left half done (Backend/Archive/journal.py).
@@ -88,6 +91,7 @@ class App:
         if self._closed:
             return
         self.jobs.stop_accepting()
+        self.protection.close()
         self.backup.stop()
         self.source_watcher.stop()
         self.automation.shutdown()
@@ -606,7 +610,12 @@ class App:
     def source_settings(self,p):
         from Backend.Archive.sources.detect import validate_watch,validate_network
         with self.settings.lock:
-            if 'watchFolders' in p:self.settings.value['watchFolders']=validate_watch(p['watchFolders'])
+            if 'watchFolders' in p:
+                folders = validate_watch(p['watchFolders'])
+                for folder in folders:
+                    if folder.get('path'):
+                        self.protection.check_separate(folder['path'])
+                self.settings.value['watchFolders'] = folders
             if 'telescopeShares' in p:self.settings.value['telescopeShares']=validate_network(p['telescopeShares'])
             self.settings.save()
         return self.source_watcher.list()
@@ -714,7 +723,7 @@ class App:
                         options = dict(check_source=check_source) if retry is not None else {}
                         result=self.catalog.scan(archive,cancel,progress,verify=full,wait=True,**options)
                         with self.index_guard:
-                            if not full and control['verify'] and result['read']<result['files']:continue
+                            if not full and control['verify']:continue
                             control['done']=True;return result
                 finally:
                     with self.index_guard:control['done']=True
@@ -805,6 +814,7 @@ class App:
             try:path=self.choose_folder('Избери папка за базата данни')
             except InterruptedError:return dict(cancelled=True)
             if not path:return dict(cancelled=True)
+            self.protection.check_separate(path)
             return datalocation.request_move(path,self.settings.value['archives'])
         if method=='data.location.default':
             from Backend.Foundation import datalocation
@@ -868,12 +878,15 @@ class App:
             return started
         if method=='archive.audit':
             def audit(c,r):
-                errors=[];files=0
+                errors=[];files=verified=skipped=0
                 for a in self.settings.value['archives']:
-                    if not a.get('path') or a.get('hidden'):continue
+                    if a.get('hidden'):skipped+=1;continue
                     checked=self.catalog.scan(a['id'],c,r,verify=True);files+=checked['files'];errors.extend(checked['errors'])
+                    verified+=checked.get('verified',0)
+                    if checked.get('unavailable') or checked.get('needsReview'):
+                        errors.append(dict(path=a.get('name') or a['id'],problem='Архивът е недостъпен или липсват файлове.'))
                 import datetime as dt
-                rows=self.catalog.query();result=dict(fits=sum(Path(row['relative']).suffix.lower() in ('.fit','.fits','.fts') for row in rows),photos=sum(Path(row['relative']).suffix.lower() not in ('.fit','.fits','.fts') for row in rows),files=files,issues=len(errors),examples=[dict(path=e['path'],reason=e['problem']) for e in errors],problems=[],savedUtc=dt.datetime.now(dt.timezone.utc).isoformat(),reportPath=str(self.store.folder/'archive-check.json'))
+                rows=self.catalog.query();result=dict(fits=sum(Path(row['relative']).suffix.lower() in ('.fit','.fits','.fts') for row in rows),photos=sum(Path(row['relative']).suffix.lower() not in ('.fit','.fits','.fts') for row in rows),files=files,verified=verified,skipped=skipped,issues=len(errors),examples=[dict(path=e['path'],reason=e['problem']) for e in errors],problems=[],savedUtc=dt.datetime.now(dt.timezone.utc).isoformat(),reportPath=str(self.store.folder/'archive-check.json'))
                 atomic_json(self.store.folder/'archive-check.json',result);self.audit=result;return result
             return self.wait_task(self.task('archive','Внимателна проверка на целия архив',audit,'important'))
         if method=='archive.audit.status':return self.audit
@@ -1172,6 +1185,7 @@ class App:
                 data=self.store.folder.resolve()
                 if root.is_relative_to(data) or data.is_relative_to(root):raise ValueError('Архивът не може да е в папката с базата данни.')
                 if any(root.is_relative_to(r) or r.is_relative_to(root) for r in roots):raise ValueError('Архивите трябва да са в отделни папки, които не са вложени една в друга.')
+                self.protection.check_separate(root)
                 roots.append(root)
                 marker=read_json(archive_marker(root,'archive'),{})
                 a['identity']=marker.get('id') or a.get('identity') or uuid.uuid4().hex

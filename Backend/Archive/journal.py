@@ -2,16 +2,8 @@
 
 Before a group of files is copied into an archive, the group is written here: for each file its
 source, planned target, archive and record. Storage.dll names each temporary copy after the
-journal (.astroarchive-<journal>-<n>.partial). Once the records of the group are written the
-journal is removed, or, when the copies were recorded before they were read back from the disk
-(an import that copies, rule 11 of the plan: the check must not slow the import), it is kept in
-the state "verify" with the list of those copies until Catalog.verify_copies has read each back
-without the cache; a copy that differs is copied again from its original.
-A journal of state "copy" still here when the program starts was left by a process that stopped
-(killed, crashed, power lost): Catalog.recover_imports removes its temporary copies and records
-the copies it had already published, so nothing is copied twice and no copy is left without its
-record. The originals are untouched by all this: they are removed only after an import has
-recorded and verified their copies."""
+journal (.astroarchive-<journal>-<n>.partial). New copies are verified before publication.
+Interrupted jobs retain only unresolved entries. Old verify journals remain readable."""
 from __future__ import annotations
 import json, os, time, uuid
 from pathlib import Path
@@ -54,6 +46,12 @@ class Journal:
         dict(archive, root, target, source, sha256, size, mtime) each."""
         self._write(ident, dict(id=ident, session=SESSION, state='verify', started=time.time(), items=items))
 
+    def finish(self, ident, entry, unresolved):
+        if unresolved:
+            self._write(ident, dict(entry, items=unresolved))
+        else:
+            self.close(ident)
+
     def close(self, ident):
         self._path(ident).unlink(missing_ok=True)
 
@@ -81,8 +79,10 @@ class Journal:
                 entry = json.loads(path.read_text(encoding='utf-8'))
             except OSError:
                 continue  # being replaced or gone: read again next time
-            except ValueError:
-                path.unlink(missing_ok=True)  # cannot be: journals are replaced whole
-                continue
-            out.append((entry.get('id') or path.stem[len('import-'):], entry))
+            except ValueError as error:
+                raise ValueError(f'Повреден дневник на вноса: {path.name}') from error
+            ident=path.stem[len('import-'):]
+            if not ident.isalnum() or entry.get('id')!=ident or not isinstance(entry.get('items'),list):
+                raise ValueError(f'Невалиден дневник на вноса: {path.name}')
+            out.append((ident, entry))
         return sorted(out, key=lambda pair: pair[1].get('started', 0))

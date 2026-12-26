@@ -142,12 +142,17 @@ fn angle(value:Option<&Value>,hours:bool)->R<Option<f64>> {
             for part in parts.iter().take(3) {
                 match float_of(Some(&Value::String(part.clone())))? { Some(x)=>numbers.push(x), None=>return Ok(None) }
             }
-            if numbers.is_empty() { return Ok(None); }
+            if numbers.is_empty() || parts.len()>3 || numbers[1..].iter().any(|n| !(0.0..60.0).contains(n)) {
+                return Ok(None);
+            }
             let sign=if parts[0].starts_with('-') {-1.0} else {1.0};
             let mut total=0.0;
             for (i,n) in numbers.iter().enumerate() { total+=n.abs()/60f64.powi(i as i32); }
             let degrees=sign*total;
-            if hours && numbers.len()>1 { degrees*15.0 } else { degrees }
+            if hours && (parts.len()>1 || text.contains('h')) && !text.contains(['d','°']) {
+                if !(0.0..=24.0).contains(&degrees) { return Ok(None); }
+                degrees*15.0
+            } else { degrees }
         },
         _=>return Ok(None),
     };
@@ -360,6 +365,15 @@ pub(crate) fn destinations(req:&Value)->Result<Value,String> {
         }
     }).collect();
     Ok(json!({"paths":paths}))
+}
+
+#[test]
+fn right_ascension_units_and_ranges() {
+    for (text,expected) in [("83.5",Some(83.5)),("5h",Some(75.0)),("5 30 00",Some(82.5)),
+                           ("45d 30m",Some(45.5)),("45:41:50.24",None),("5:60:00",None),
+                           ("5:00:00:00",None),("24:00:01",None)] {
+        assert_eq!(angle(Some(&Value::String(text.into())),true).ok(),Some(expected),"{text}");
+    }
 }
 
 #[cfg(test)]

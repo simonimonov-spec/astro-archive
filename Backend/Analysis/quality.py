@@ -22,7 +22,7 @@ def measure(argument):
     pixel=frame_statistics(image,grid=kind=='stacks')
     if pixel['validPixels']<100:raise ValueError('Недостатъчно валидни пиксели.')
     background,noise=background_statistics(measured)
-    settings=detection_settings(detector);stars,candidates=detect_stars(image,background,noise,settings,saturation=saturation_level(header))
+    settings=detection_settings(detector);stars,candidates=detect_stars(image,background,noise,settings,saturation=saturation_level(header,image,pixel['maximum']))
     unsaturated=[star for star in stars if not star.get('saturated')]
     metric=lambda key:float(np.mean([star[key] for star in unsaturated])) if unsaturated else None
     fwhm,fwhmy=metric('fwhm'),metric('fwhmY')
@@ -129,7 +129,7 @@ class Quality:
             with self.store.db() as db:decisions={row['file']:row['decision'] for row in db.execute('SELECT file,decision FROM decisions')}
             for index,row in enumerate(result['frames'],1):
                 row.setdefault('frameIndex',index)
-                row['decision']=decisions.get(row.get('id'),row.get('decision') or 'approved')
+                row['decision']=decisions.get(row.get('id'),row.get('decision'))
             if result.get('standardAlgorithm') != STANDARD_VERSION:
                 self._standard_review(result)
             self.results[ident]=result
@@ -215,7 +215,7 @@ class Quality:
             ident=argument[0];results[ident]=result
             with self.store.db() as db:db.execute('INSERT OR REPLACE INTO measurements VALUES(?,?,?)',(ident,signatures[ident],json.dumps(result,ensure_ascii=False,allow_nan=False)))
             told(15, middle, number, len(needed), 'Измерване на кадрите')
-        ordered=[dict(results[r['id']],name=Path(r['relative']).name,meta=r['meta'],sourceSize=r['size'],sourceMtime=r['mtime'],decision=r.get('decision') or 'approved') for r in records]
+        ordered=[dict(results[r['id']],name=Path(r['relative']).name,meta=r['meta'],sourceSize=r['size'],sourceMtime=r['mtime'],decision=r.get('decision')) for r in records]
         for index,row in enumerate(ordered,1):row['frameIndex']=index
         good=[r for r in ordered if not r.get('error')]
         groups={}

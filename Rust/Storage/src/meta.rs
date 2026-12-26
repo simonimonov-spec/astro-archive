@@ -7,7 +7,7 @@ use std::time::{SystemTime,UNIX_EPOCH};
 use crate::{fits,isodate,pictures,pyfmt};
 use pyfmt::{finite,str_of,truthy};
 
-pub(crate) const METADATA_VERSION:i64=4;
+pub(crate) const METADATA_VERSION:i64=5;
 const FITS:[&str;3]=["fit","fits","fts"];
 const DATA_PREFIX:&str="astroarchive";
 const LEGACY_DATA_PREFIX:&str="photosorter";

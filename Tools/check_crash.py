@@ -60,6 +60,7 @@ def open_catalog(data, root):
 def child(data, root, source, mode):
     """The import that gets killed."""
     store, catalog = open_catalog(Path(data), Path(root))
+    catalog.settings.save()  # existing, valid archive before simulating a crash during import
     paths = sorted(str(p) for p in Path(source).iterdir() if p.suffix == '.fit')
     print('started', flush=True)  # the parent counts the time to the kill from here
     catalog.import_files(paths, threading.Event(), lambda *a: None, forced_archive='frames', mode=mode)
@@ -175,6 +176,7 @@ def main():
         child(*sys.argv[2:6])
         return 0
     parser = argparse.ArgumentParser()
+    parser.add_argument('--samples', type=Path, help='Папка с копия на FITS кадри. Използва се само за четене.')
     parser.add_argument('--rounds', type=int, default=50)
     parser.add_argument('--seed', type=int, default=None)
     parser.add_argument('--big', type=int, default=10, help='файлове по 40 MB')
@@ -187,7 +189,16 @@ def main():
     try:
         pristine = base / 'Pristine'
         pristine.mkdir()
-        hashes = make_source(pristine, args.big, args.small)
+        if args.samples:
+            hashes = {}
+            for n, source in enumerate(sorted(args.samples.glob('*.fit'))):
+                path = pristine / f'light_{n:04}.fit'
+                shutil.copyfile(source, path)
+                hashes[path.name] = sha256(path)
+            if not hashes:
+                parser.error('Няма .fit файлове в тестовата папка.')
+        else:
+            hashes = make_source(pristine, args.big, args.small)
         # How long a whole import takes, to spread the kills over all of it.
         durations = {}
         for mode in ('copy', 'move'):

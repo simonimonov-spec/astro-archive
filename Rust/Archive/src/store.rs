@@ -100,9 +100,8 @@ pub(crate) fn open(path:&str)->Result<Connection,String> {
     let db=Connection::open(path).map_err(sql_err)?;
     db.busy_timeout(Duration::from_secs(30)).map_err(sql_err)?;
     db.pragma_update(None,"foreign_keys",true).map_err(sql_err)?;
-    // WAL + NORMAL: a commit does not wait for the disk; a power cut can lose only the last
-    // commits, never corrupt the catalogue, and the next scan reads those files again.
-    db.pragma_update(None,"synchronous","NORMAL").map_err(sql_err)?;
+    // A verified import must survive a power loss after the journal is retired.
+    db.pragma_update(None,"synchronous","FULL").map_err(sql_err)?;
     // The catalogue's triggers make SQLite keep a statement journal for every insert; on disk that
     // is a temporary file each time (measured: 3x slower writes). In memory it costs nothing.
     db.pragma_update(None,"temp_store","MEMORY").map_err(sql_err)?;
@@ -128,18 +127,27 @@ pub(crate) fn put_with(db:&mut Connection,archive:&str,items:&[Value],reply:Repl
     let tx=db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_err)?;
     let mut ids=Vec::with_capacity(items.len());
     {
-        let mut find=tx.prepare_cached("SELECT id,added,size,mtime,meta FROM files WHERE archive=? AND relative=?").map_err(sql_err)?;
+        let mut find=tx.prepare_cached("SELECT id,added,size,mtime,meta,deleted FROM files WHERE archive=? AND relative=?").map_err(sql_err)?;
         let mut write=tx.prepare_cached("INSERT INTO files VALUES(?,?,?,?,?,?,?,?,0) ON CONFLICT(archive,relative) DO UPDATE SET
              size=excluded.size,mtime=excluded.mtime,meta=excluded.meta,deleted=0,
-             fingerprint=CASE WHEN files.size!=excluded.size OR files.mtime!=excluded.mtime THEN excluded.fingerprint ELSE COALESCE(excluded.fingerprint,files.fingerprint) END").map_err(sql_err)?;
+             fingerprint=COALESCE(excluded.fingerprint,files.fingerprint)").map_err(sql_err)?;
         for item in items {
             let relative=item["relative"].as_str().ok_or("Missing relative path")?;
             // A scan's file (its "path" given) that is gone by now, inside this transaction, is not
             // recorded again: moved to the trash after it was read, it must stay deleted.
             if let Some(path)=item["path"].as_str() { if std::fs::symlink_metadata(path).is_err() { continue; } }
             let mut meta=item["meta"].as_object().cloned().ok_or("Missing metadata")?;
-            let previous=find.query_row(params![archive,relative],|r|Ok(Previous{
-                id:r.get(0)?,added:r.get(1)?,size:r.get(2)?,mtime:r.get(3)?,meta:r.get(4)?})).optional().map_err(sql_err)?;
+            let old=find.query_row(params![archive,relative],|r|Ok((r.get::<_,bool>(5)?,Previous{
+                id:r.get(0)?,added:r.get(1)?,size:r.get(2)?,mtime:r.get(3)?,meta:r.get(4)?}))).optional().map_err(sql_err)?;
+            // A new occupant of a recycled path must not inherit decisions or project membership.
+            let previous=match old {
+                Some((true,p))=>{
+                    tx.execute("UPDATE files SET relative='.astroarchive-retired/'||id WHERE id=? AND deleted=1",[p.id]).map_err(sql_err)?;
+                    None
+                }
+                Some((false,p))=>Some(p),
+                None=>None,
+            };
             merge(&mut meta,previous.as_ref(),item["reference"].as_bool().unwrap_or(false))?;
             let id=match &previous { Some(p)=>p.id.clone(), None=>item["id"].as_str().ok_or("Missing new id")?.to_string() };
             let added=previous.as_ref().map_or(item["added"].as_f64(),|p|p.added);
@@ -154,7 +162,7 @@ pub(crate) fn put_with(db:&mut Connection,archive:&str,items:&[Value],reply:Repl
 }
 
 /// Insert or update materials (videos, tables, documents) of one archive, like put_asset in catalog.py:
-/// a known file keeps its id and date added; its fingerprint is kept while size and time are unchanged.
+/// a known file keeps its id and date added; metadata-only scans preserve the trusted fingerprint.
 #[allow(dead_code)]
 pub(crate) fn put_assets(req:&Value,reply:Reply)->Result<(),String> {
     let (mut db,archive,items)=batch(req)?;
@@ -166,19 +174,24 @@ pub(crate) fn put_assets_with(db:&mut Connection,archive:&str,items:&[Value],rep
     let tx=db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_err)?;
     let mut ids=Vec::with_capacity(items.len());
     {
-        let mut find=tx.prepare_cached("SELECT id,added FROM assets WHERE archive=? AND relative=?").map_err(sql_err)?;
+        let mut find=tx.prepare_cached("SELECT id,added,deleted FROM assets WHERE archive=? AND relative=?").map_err(sql_err)?;
         let mut write=tx.prepare_cached("INSERT INTO assets VALUES(?,?,?,?,?,?,?,?,?,0) ON CONFLICT(archive,relative) DO UPDATE SET
              category=excluded.category,size=excluded.size,mtime=excluded.mtime,meta=excluded.meta,deleted=0,
-             fingerprint=COALESCE(excluded.fingerprint,CASE WHEN assets.size=excluded.size AND assets.mtime=excluded.mtime THEN assets.fingerprint END)").map_err(sql_err)?;
+             fingerprint=COALESCE(excluded.fingerprint,assets.fingerprint)").map_err(sql_err)?;
         for item in items {
             let relative=item["relative"].as_str().ok_or("Missing relative path")?;
             let meta=item["meta"].as_object().ok_or("Missing metadata")?;
             let size=meta.get("size").and_then(Value::as_i64).ok_or("Missing size")?;
             let mtime=meta.get("mtime").and_then(Value::as_i64).ok_or("Missing mtime")?;
-            let previous:Option<(String,Option<f64>)>=find.query_row(params![archive,relative],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(sql_err)?;
+            let previous:Option<(String,Option<f64>,bool)>=find.query_row(params![archive,relative],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(sql_err)?;
             let (id,added)=match previous {
-                Some((id,added))=>(id,added),
-                None=>(item["id"].as_str().ok_or("Missing new id")?.to_string(),item["added"].as_f64()),
+                Some((id,added,false))=>(id,added),
+                other=>{
+                    if let Some((id,_,true))=other {
+                        tx.execute("UPDATE assets SET relative='.astroarchive-retired/'||id WHERE id=? AND deleted=1",[id]).map_err(sql_err)?;
+                    }
+                    (item["id"].as_str().ok_or("Missing new id")?.to_string(),item["added"].as_f64())
+                }
             };
             let category=meta.get("category").and_then(Value::as_str).unwrap_or("document");
             write.execute(params![id,archive,relative,category,size,mtime,added,item["fingerprint"].as_str(),
@@ -224,13 +237,18 @@ mod tests {
         let put=|meta:Value,id:&str,added:f64,fingerprint:Value|put_assets(&json!({"path":path,"archive":"a","items":[
             {"relative":"Нощ/v.ser","meta":meta,"id":id,"added":added,"fingerprint":fingerprint}]}),ignore).unwrap();
         put(json!({"category":"video","size":10,"mtime":5}),"first",1.0,json!("h1"));
-        db.execute("UPDATE assets SET deleted=1",[]).unwrap();
         put(json!({"category":"video","size":10,"mtime":5}),"second",2.0,Value::Null);
         let row:(String,f64,String,i64)=db.query_row("SELECT id,added,fingerprint,deleted FROM assets",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
         assert_eq!(row,("first".into(),1.0,"h1".into(),0));
         put(json!({"size":11,"mtime":5}),"third",3.0,Value::Null);
         let row:(String,Option<String>,String)=db.query_row("SELECT category,fingerprint,id FROM assets",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-        assert_eq!(row,("document".into(),None,"first".into()));
+        assert_eq!(row,("document".into(),Some("h1".into()),"first".into()));
+        db.execute("UPDATE assets SET deleted=1",[]).unwrap();
+        put(json!({"size":11,"mtime":5}),"new",4.0,json!("h2"));
+        let live:String=db.query_row("SELECT id FROM assets WHERE deleted=0",[],|r|r.get(0)).unwrap();
+        assert_eq!(live,"new");
+        let retired:String=db.query_row("SELECT fingerprint FROM assets WHERE id='first' AND deleted=1",[],|r|r.get(0)).unwrap();
+        assert_eq!(retired,"h1");
         assert!(put_assets(&json!({"path":path,"archive":"a","items":[{"relative":"x","meta":{}}]}),ignore).is_err());
         drop(db);
         std::fs::remove_file(path).unwrap();

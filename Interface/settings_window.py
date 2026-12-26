@@ -28,7 +28,7 @@ from Interface.archive_panel import COLUMNS
 from Interface.worker import background
 from Core.native import user_profile
 
-SECTIONS = [('look', 'Облик'), ('archives', 'Архиви и папки'), ('memory', 'Памет и работа'), ('view', 'Изглед'),
+SECTIONS = [('look', 'Облик'), ('archives', 'Архиви и папки'), ('protection', 'Защита на данните'), ('memory', 'Памет и работа'), ('view', 'Изглед'),
             ('plugins', 'Плъгини'), ('language', 'Език'), ('users', 'Профили'), ('about', 'За програмата')]
 THEMES = [('builtin.night', 'Нощно небе'), ('builtin.violet', 'Виолетова мъглявина'), ('builtin.day', 'Дневен режим'),
           ('builtin.red', 'Червен режим за наблюдение'), ('builtin.custom', 'Свои цветове')]
@@ -266,7 +266,7 @@ class SettingsWindow(QDialog):
         row.addWidget(b_back)
         row.addStretch(1)
         lay.addLayout(row)
-        lay.addWidget(note('Прилага се при следващо стартиране.'))
+        lay.addWidget(note('При нормално затваряне базата се копира и проверява. Старата папка се запазва. Връщането по подразбиране изисква свободна папка за базата.'))
         lay.addWidget(heading('Поставяне'))
         self.paste_ask = QCheckBox('Питай, когато поставените файлове не съвпадат с папката')
         lay.addWidget(self.paste_ask)
@@ -333,7 +333,7 @@ class SettingsWindow(QDialog):
             self.archive_rows.addWidget(line)
         try:
             data = self.app.call('data.location.get', {})
-            self.data_folder.setText(data['folder'] + (f"\nПри следващо стартиране: {data['pending']}" if data.get('pending') else ''))
+            self.data_folder.setText(data['folder'] + (f"\nПри следващо стартиране: {data['pending']}" if data.get('pending') else '') + ('\n' + data['lastError'] if data.get('lastError') else ''))
         except Exception as error:
             self.data_folder.setText(str(error))
         try:
@@ -384,6 +384,11 @@ class SettingsWindow(QDialog):
         return out
 
     # Памет и работа -------------------------------------------------------------------
+    def _protection(self, lay):
+        from Interface.protection import ProtectionPanel
+        self.protection = ProtectionPanel(self.app.protection)
+        lay.addWidget(self.protection)
+
     def _memory(self, lay):
         v = self.app.settings.value
         form = QFormLayout()
@@ -800,7 +805,7 @@ class SettingsWindow(QDialog):
         self.b_audit = QPushButton('Провери и обнови архивите')
         self.b_audit.clicked.connect(self._audit)
         lay.addWidget(self.b_audit, 0, Qt.AlignLeft)
-        self.audit_text = note('Внимателна проверка на хедърите, размерите и разположението. Оригиналите не се променят.')
+        self.audit_text = note('Проверява видимите архиви, включително съдържанието по SHA-256. Липсващите контролни суми се отчитат отделно. Оригиналите не се променят.')
         lay.addWidget(self.audit_text)
         lay.addWidget(heading('Дневници'))
         b_logs = QPushButton('Отвори папката с дневниците')
@@ -824,7 +829,7 @@ class SettingsWindow(QDialog):
         self.audit_text.setText('Проверявам архивите… Може да отнеме време.')
         def done(r):
             self.b_audit.setEnabled(True)
-            self.audit_text.setText(f"Проверени файлове: {r['files']} · проблеми: {r['issues']}" +
+            self.audit_text.setText(f"Съвпадат по SHA-256: {r['verified']} · проблеми: {r['issues']} · пропуснати скрити архиви: {r['skipped']}" +
                                     ''.join(f"\n· {e['path']}: {e['reason']}" for e in r.get('examples', [])[:5]))
         def failed(e):
             self.b_audit.setEnabled(True)

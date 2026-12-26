@@ -28,13 +28,20 @@ def angular_scale(header):
     """Arcseconds per native pixel; WCS first (a CD matrix replaces CDELT, which may then hold 1), then
     the sensor geometry: XPIXSZ already includes the binning (MaxIm DL, SharpCap), PIXSIZE does not."""
     try:
-        if header.get('CD1_1') is not None:
-            value=math.hypot(float(header['CD1_1']),float(header.get('CD2_1',0)))*3600
-            if math.isfinite(value) and value>0:return value
-        if header.get('CDELT1'):
-            value=abs(float(header['CDELT1']))*3600
-            if math.isfinite(value) and value>0:return value
-        pixel=float(header.get('XPIXSZ') or float(header.get('PIXSIZE',0))*max(1,float(header.get('XBINNING',1))))
+        # First column of the linear transform. PC acts before CDELT.
+        units={'deg':3600.,'rad':180*3600/math.pi,'arcmin':60.,'arcsec':1.}
+        unit=lambda i:units[str(header.get(f'CUNIT{i}','deg')).strip().lower()]
+        if any(k in header for k in ('CD1_1','CD1_2','CD2_1','CD2_2')):
+            x,y=float(header.get('CD1_1',0)),float(header.get('CD2_1',0))
+        else:
+            x=float(header.get('PC1_1',1))*float(header.get('CDELT1',0))
+            y=float(header.get('PC2_1',0))*float(header.get('CDELT2',0))
+        value=math.hypot(x*unit(1),y*unit(2))
+        if math.isfinite(value) and value>0:return value
+    except (ValueError,TypeError,KeyError,OverflowError):pass
+    try:
+        # MaxIm-style XPIXSZ is the effective pixel width after binning.
+        pixel=float(header['XPIXSZ']) if header.get('XPIXSZ') else float(header.get('PIXSIZE',0))*max(1,float(header.get('XBINNING',1)))
         focal=float(header.get('FOCALLEN',header.get('FOCAL',0)))
         if pixel>0 and focal>0:
             value=206.264806247*pixel/focal
@@ -64,7 +71,7 @@ def background_statistics(image):
     return background(image)
 
 
-def saturation_level(header):
+def saturation_level(header,image=None,maximum=None):
     for key in ('SATURATE','SATLEVEL'):
         try:
             value=float(header.get(key,0))
@@ -73,7 +80,12 @@ def saturation_level(header):
     try:
         bits=int(header.get('BITPIX',0));scale=float(header.get('BSCALE',1));offset=float(header.get('BZERO',0))
         if bits in (8,16,32) and scale>0:
-            return ((2**bits-1) if bits==8 else (2**(bits-1)-1))*scale+offset
+            limit=((2**bits-1) if bits==8 else (2**(bits-1)-1))*scale+offset
+            # A repeated plateau near full scale can be a lower-bit ADC shifted into a 16-bit word.
+            if bits==16 and image is not None and maximum is not None and 0<limit-maximum<=63*scale:
+                import numpy as np
+                if np.count_nonzero(image==maximum)>=16:return float(maximum)
+            return limit
     except (ValueError,TypeError,OverflowError):pass
     return None
 

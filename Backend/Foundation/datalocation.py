@@ -1,8 +1,5 @@
-"""Location of the single archive database folder: pointer file and move applied at next start.
-
-Reading the location never moves anything. The move itself runs only through
-apply_pending(), which the desktop host calls once at start, before any Store exists.
-"""
+"""Switch to a verified catalogue copy on normal shutdown while holding the session lock.
+Keep the previous folder intact. An incomplete destination is never selected."""
 from __future__ import annotations
 import json, os, shutil, sqlite3
 from pathlib import Path
@@ -15,8 +12,8 @@ DATABASE='catalog.sqlite3'
 DATABASE_FILES=(DATABASE,DATABASE+'-wal',DATABASE+'-shm',DATABASE+'-journal')
 # Program-owned entries that travel with the database. Everything else
 # (browser, window placement, desktop session, launcher files, Updates, user files) stays put.
-OWNED_FILES=('profile.json','profile.backup.json','profile.history.json','archive-check.json','viewer-preferences.json','plugin-catalog.json')
-OWNED_DIRS=('Reports','Coverage','Recovery','Backups','Trash','TrashPreview','Exports','PluginWork','Plugins','RemovedPlugins')
+OWNED_FILES=('protection.json','profile.json','profile.backup.json','profile.history.json','archive-check.json','viewer-preferences.json','plugin-catalog.json')
+OWNED_DIRS=('Journal','Reports','Coverage','Recovery','Backups','Trash','TrashPreview','Exports','PluginWork','Plugins','RemovedPlugins')
 
 def _write(pointer:Path,value):
     from Backend.Foundation.runtime import atomic_json
@@ -25,8 +22,9 @@ def _write(pointer:Path,value):
 def _read(pointer:Path):
     try:
         value=json.loads(Path(pointer).read_text(encoding='utf-8-sig'))
-    except (OSError,ValueError):return {}
-    return value if isinstance(value,dict) else {}
+    except FileNotFoundError:return {}
+    if not isinstance(value,dict) or 'folder' not in value:raise ValueError('Невалиден указател на базата.')
+    return value
 
 def _text(value):
     return value if isinstance(value,str) and value.strip() else None
@@ -178,7 +176,7 @@ def request_move(target:Path,archives:list,pointer:Path=None,default:Path=None)-
     current=current_folder(pointer,default)
     resolved=check_target(target,archives,current,default)
     folder=_text(_read(pointer).get('folder'))
-    _write(pointer,dict(version=1,folder=folder,pending=str(resolved),lastError=None))
+    _write(pointer,dict(version=2,folder=folder,pending=str(resolved),lastError=None))
     return dict(pending=str(resolved),restartRequired=True)
 
 def request_default(archives:list,pointer:Path=None,default:Path=None)->dict:
@@ -190,106 +188,79 @@ def request_default(archives:list,pointer:Path=None,default:Path=None)->dict:
         return dict(pending=None,restartRequired=False)
     return request_move(default,archives,pointer,default)
 
-def _count(path:Path):
-    db=sqlite3.connect(path)
+def _is_link(path):
+    return path.is_symlink() or path.is_junction()
+
+
+def copy_entry(source, target, record=None):
+    """Exclusive recursive copy. Reject links and verify every file against the input stream."""
+    from Backend.Foundation.runtime import digest, stream_digest
+    if _is_link(source):
+        raise ValueError(f'Връзки не се копират: {source}')
+    if source.is_dir():
+        target.mkdir()
+        for child in source.iterdir():
+            copy_entry(child, target / child.name, record)
+        return
+    if not source.is_file():
+        raise ValueError(f'Неподдържан файл: {source}')
+    before = source.stat()
+    with source.open('rb') as src, target.open('xb') as dst:
+        value = stream_digest(src, None, dst)
+        dst.flush()
+        os.fsync(dst.fileno())
+    after = source.stat()
+    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns) or digest(target) != value:
+        raise OSError(f'Копието не съвпада: {source}')
+    shutil.copystat(source, target)
+    if record:record(target, value)
+
+
+def copy_catalog(source, target):
+    """The source is closed by the application, still under its single-instance lock."""
+    import contextlib
+    database = source / DATABASE
+    if not database.is_file() or _is_link(database):
+        raise ValueError('Липсва локална база за копиране.')
+    for name in OWNED_FILES + OWNED_DIRS:
+        if _exists(source / name):
+            copy_entry(source / name, target / name)
+    dest = target / DATABASE
+    if any(_exists(target / name) for name in DATABASE_FILES):
+        raise FileExistsError('Целта вече съдържа база.')
+    with dest.open('xb'):
+        pass
+    with (contextlib.closing(sqlite3.connect(database.as_uri()+'?mode=ro', uri=True)) as src,
+          contextlib.closing(sqlite3.connect(dest)) as dst):
+        src.backup(dst)
+        dst.execute('PRAGMA journal_mode=DELETE')
+        if dst.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
+            raise OSError('Копието не премина проверката за цялост.')
+        for table in ('files','assets','trash'):
+            query = f'SELECT count(*) FROM {table}'
+            if src.execute(query).fetchone() != dst.execute(query).fetchone():
+                raise OSError(f'Разлика в таблица {table}.')
+
+
+def apply_pending(active, pointer=None, default=None):
+    """Only honour requests made by the non-destructive copy workflow."""
+    pointer, default = _paths(pointer, default)
+    data = _read(pointer)
+    target = _text(data.get('pending'))
+    if not target:
+        return
+    current = current_folder(pointer, default)
+    if not _same(active, current):
+        raise ValueError('Мястото на базата е променено по време на работа.')
     try:
-        check=db.execute('PRAGMA integrity_check').fetchone()[0]
-        return check,db.execute('SELECT count(*) FROM files').fetchone()[0]
-    finally:db.close()
-
-def _is_link(path:Path):
-    return path.is_symlink() or getattr(path,'is_junction',lambda:False)()
-
-def _owned(source:Path):
-    """Program-owned entries present in the source, refusing links anywhere inside them."""
-    entries=[]
-    for name in OWNED_FILES+OWNED_DIRS:
-        entry=source/name
-        if not (entry.exists() or entry.is_symlink()):continue
-        if _is_link(entry):raise OSError(f'{name} е връзка към друга папка.')
-        if entry.is_dir():
-            for root,dirs,files in os.walk(entry):
-                for item in dirs+files:
-                    if _is_link(Path(root)/item):raise OSError(f'{name} съдържа връзка към друга папка.')
-        entries.append(entry)
-    return entries
-
-def _files(path:Path):
-    from Backend.Foundation.runtime import digest
-    if path.is_file():return {'':(path.stat().st_size,digest(path))}
-    result={}
-    for root,dirs,files in os.walk(path):
-        for name in dirs:result[str((Path(root)/name).relative_to(path))+os.sep]=None
-        for name in files:
-            item=Path(root)/name
-            result[str(item.relative_to(path))]=(item.stat().st_size,digest(item))
-    return result
-
-def _copy(source:Path,target:Path,created:list):
-    entries=_owned(source)
-    src=sqlite3.connect(source/DATABASE)
-    try:
-        created.append(target/DATABASE)
-        dst=sqlite3.connect(target/DATABASE)
-        try:src.backup(dst)
-        finally:dst.close()
-    finally:src.close()
-    copied=[]
-    for entry in entries:
-        destination=target/entry.name
-        if destination.exists():raise OSError(f'Целта вече съдържа {entry.name}.')
-        created.append(destination);copied.append(entry.name)
-        if entry.is_dir():shutil.copytree(entry,destination,copy_function=lambda a,b:shutil.copy2(a,b))
-        else:shutil.copy2(entry,destination)
-    original=_count(source/DATABASE);copy=_count(target/DATABASE)
-    if copy[0]!='ok' or original[1]!=copy[1]:raise OSError('Копието на базата не съвпада с оригинала.')
-    for name in copied:
-        if _files(source/name)!=_files(target/name):raise OSError(f'Копието на {name} не съвпада с оригинала.')
-    return copied
-
-def _cleanup(created:list):
-    for path in created:
-        try:
-            if path.is_dir() and not _is_link(path):shutil.rmtree(path,ignore_errors=True)
-            else:
-                path.unlink(missing_ok=True)
-                if path.name==DATABASE:
-                    for name in DATABASE_FILES[1:]:(path.parent/name).unlink(missing_ok=True)
-        except OSError:pass
-
-def _archives(folder:Path):
-    try:value=json.loads((folder/'profile.json').read_text(encoding='utf-8-sig'))
-    except (OSError,ValueError):return []
-    archives=value.get('archives') if isinstance(value,dict) else None
-    return archives if isinstance(archives,list) else []
-
-def apply_pending(pointer:Path=None,default:Path=None)->Path:
-    """Perform a recorded move. Call exactly once at start, before any Store is created."""
-    pointer,default=_paths(pointer,default)
-    data=_read(pointer)
-    folder=_text(data.get('folder'));target=_text(data.get('pending'))
-    current=Path(folder) if folder else default
-    if not target:return current
-    created=[]
-    try:
-        if not (current/DATABASE).is_file():raise OSError('Няма база данни за преместване.')
-        home=_same(Path(target),default)
-        resolved=check_target(Path(target),_archives(current),current,default)
-        if home:resolved.mkdir(parents=True,exist_ok=True)
-        copied=_copy(current,resolved,created)
-        # Back home the pointer names no folder, like before the first move.
-        _write(pointer,dict(version=1,folder=None if home else str(resolved),pending=None,lastError=None))
+        if data.get('version') != 2:
+            raise ValueError('Стара незавършена заявка. Избери отново папка за базата.')
+        settings = json.loads((current / 'profile.json').read_text(encoding='utf-8-sig'))
+        resolved = check_target(Path(target), settings['archives'], current, default)
+        resolved.mkdir(parents=True, exist_ok=True)
+        copy_catalog(current, resolved)
+        _write(pointer, dict(version=2, folder=None if _same(resolved, default) else str(resolved),
+                             pending=None, lastError=None))
     except Exception as error:
-        _cleanup(created)
-        try:_write(pointer,dict(version=1,folder=folder,pending=None,lastError=str(error) or type(error).__name__))
-        except Exception:pass
-        return current
-    # The pointer now names the new folder: only now remove the old copies.
-    # Delete only the exact database files and the program-owned entries that were copied.
-    for name in [*DATABASE_FILES,*copied]:
-        entry=current/name
-        try:
-            if entry.is_dir() and not _is_link(entry):shutil.rmtree(entry,ignore_errors=True)
-            else:entry.unlink(missing_ok=True)
-        except OSError:pass
-    return resolved
+        _write(pointer, dict(data, pending=None, lastError=str(error)))
+        raise ValueError(f'Базата остава в предишната папка. {error}') from error

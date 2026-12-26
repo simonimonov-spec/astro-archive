@@ -127,6 +127,21 @@ def save(result, root, name, paths, files=('json', 'csv', 'png'), frames='links'
     written = []
     kept = dict(result, frames=[dict({k: v for k, v in f.items() if k != 'starList'}, path=str(paths.get(f['id'], '')))
                                 for f in frames_list])
+    names = set()
+    sources = []
+    if frames in ('links', 'copy'):
+        for frame in kept['frames']:
+            if not frame['path']:
+                raise ValueError('Липсва път до кадър от анализа.')
+            source = Path(frame['path'])
+            filename = source.name
+            index = 1
+            while filename.casefold() in names:
+                index += 1
+                filename = f'{source.stem} ({index}){source.suffix}'
+            names.add(filename.casefold())
+            frame['savedName'] = filename
+            sources.append((source, filename))
     document = dict(kind=KIND, version=1, name=str(name), saved=time.time(), analysis=kept)
     if 'json' in files:
         target = _write(base, stem, 'json')
@@ -144,17 +159,22 @@ def save(result, root, name, paths, files=('json', 'csv', 'png'), frames='links'
     if frames in ('links', 'copy'):
         place_ = base / LINKS / stem
         place_.mkdir(parents=True)
-        sources = [Path(paths[f['id']]) for f in frames_list if paths.get(f['id'])]
         if frames == 'copy':
-            for source in sources:
-                shutil.copy2(source, place_ / source.name)
+            from Backend.Foundation.runtime import digest, stream_digest
+            for source, filename in sources:
+                target = place_ / filename
+                with source.open('rb') as src, target.open('xb') as dst:
+                    sha = stream_digest(src, None, dst)
+                if digest(target) != sha:
+                    raise OSError('Копието не съвпада с оригинала.')
+                shutil.copystat(source, target)
             link_kind = 'copy'
         elif can_symlink(place_):
-            for source in sources:
-                os.symlink(str(source), place_ / source.name)
+            for source, filename in sources:
+                os.symlink(str(source), place_ / filename)
             link_kind = 'symlink'
         else:
-            make_shortcuts([(place_ / (source.name + '.lnk'), source) for source in sources])
+            make_shortcuts([(place_ / (filename + '.lnk'), source) for source, filename in sources])
             link_kind = 'shortcut'
     return dict(folder=str(base), files=[str(p) for p in written], links=link_kind)
 
@@ -229,7 +249,7 @@ def for_link(path):
             analysis = read(candidate)
         except ValueError:
             continue
-        row = next((f for f in analysis['analysis']['frames'] if Path(f.get('path') or f.get('name') or '').name == name), None)
+        row = next((f for f in analysis['analysis']['frames'] if (f.get('savedName') or Path(f.get('path') or f.get('name') or '').name) == name), None)
         if row:
             break
     if path.is_symlink():

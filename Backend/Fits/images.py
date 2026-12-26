@@ -5,7 +5,7 @@ from pathlib import Path
 
 FITS={'.fit','.fits','.fts'}
 IMAGES=FITS|{'.png','.jpg','.jpeg','.tif','.tiff'}
-METADATA_VERSION=4
+METADATA_VERSION=5
 METADATA_FIELDS=('metadataVersion','object','telescope','night','observed','filter','exposure','totalExposure','frames','framesKnown','frameCountRecorded','kind','width','height','headers','missingFields')
 
 def finite(value,default=None):

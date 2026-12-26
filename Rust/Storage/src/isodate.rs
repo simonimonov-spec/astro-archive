@@ -152,7 +152,7 @@ pub(crate) fn night(text:&str)->Option<String> {
     let time_text:String=chars.get(sep+1..).map(|c|c.iter().collect()).unwrap_or_default();
     if !date_text.is_ascii() || !time_text.is_ascii() { return None; }
     let (mut year,mut month,mut day)=date(date_text.as_bytes(),sep)?;
-    let mut clock_values=[0i64;4];
+    let mut clock_values=[12,0,0,0];  // A date without a time already names the night.
     if chars.len()>sep {
         let (values,_zone)=time(time_text.as_bytes())?;
         clock_values=values;
@@ -184,7 +184,7 @@ mod tests {
     fn nights_as_python() {
         assert_eq!(night("2026-10-01T22:15:00").as_deref(),Some("2026-10-01"));
         assert_eq!(night("2026-10-02T03:00:00.123Z").as_deref(),Some("2026-10-01"));
-        assert_eq!(night("2026-10-01").as_deref(),Some("2026-09-30"));
+        assert_eq!(night("2026-10-01").as_deref(),Some("2026-10-01"));
         assert_eq!(night("2026-03-01T11:59:59+02:00").as_deref(),Some("2026-02-28"));
         assert_eq!(night("20261001T2215").as_deref(),Some("2026-10-01"));
         assert_eq!(night("2026-10-01T24:00:00").as_deref(),Some("2026-10-01"));

@@ -99,6 +99,14 @@ class MainWindow(QMainWindow):
         for inner in (root, self.status):  # the resize cursor is inherited, so it is cleared on the way in
             inner.installEventFilter(self)
         self.status.addPermanentWidget(self.shelf)
+        self.protection_button = QToolButton()
+        self.protection_button.setObjectName('flat')
+        self.protection_button.clicked.connect(lambda: self.settings('protection'))
+        self.status.addPermanentWidget(self.protection_button)
+        self.protection_timer = QTimer(self)
+        self.protection_timer.timeout.connect(self._protection_status)
+        self.protection_timer.start(3000)
+        self._protection_status()
         self.status.addPermanentWidget(self.tasks)
         from Interface.notifications import Notifications
         self.notifications = Notifications(self,app.events)
@@ -594,6 +602,14 @@ class MainWindow(QMainWindow):
         self.manager.show()
         self.manager.raise_()
 
+    def _protection_status(self):
+        from Interface.protection import status
+        text, tip = status(self.app.protection)
+        button = self.protection_button
+        if button.text() != text or button.toolTip() != tip:
+            button.setText(text)
+            button.setToolTip(tip)
+
     def settings(self, key):
         """☰: the settings window (one, outside the work area) at the chosen section."""
         if key == 'import':
@@ -633,6 +649,13 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         if self.prepare_exit and not self._exiting:
+            if self.app.protection.lock.locked():
+                answer = QMessageBox.question(self, 'Защита на данните',
+                    'Има незавършена задача за защита. Да я прекъсна ли и да затворя програмата?',
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if answer != QMessageBox.Yes:
+                    event.ignore()
+                    return
             try:
                 if self.prepare_exit(self._restarting) is False:
                     event.ignore()

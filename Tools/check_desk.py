@@ -347,7 +347,16 @@ def main():
         trash.apply(False)
         desk.wait()
         back('няколко записа се връщат наведнъж')
-        trash.apply(True, trash.rows())
+        from unittest.mock import patch as mock_input
+        from PySide6.QtWidgets import QInputDialog
+        count = len(trash.rows())
+        if count >= 10:
+            with mock_input.object(QInputDialog, 'getText', return_value=('0', True)):
+                trash.apply(True, trash.rows())
+            desk.wait()
+            check('грешен брой спира масовото изтриване', len(trash.rows()) == count, len(trash.rows()))
+        with mock_input.object(QInputDialog, 'getText', return_value=(str(count), True)):
+            trash.apply(True, trash.rows())
         desk.wait()
         check('„Изпразни кошчето“', not catalog.trash_summary() and not trash.empty.isEnabled(), catalog.trash_summary())
         back('архивът не е пипнат от изпразването')

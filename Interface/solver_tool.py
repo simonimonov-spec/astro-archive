@@ -49,7 +49,7 @@ def result_text(r):
              f"поле {field(w['width'])} × {field(w['height'])}", r.get('constellation') or '—',
              f"звезди {r['matched']} от {r['stars']} · {number(r['rms'])}″", f"за {number(r['seconds'])} с"]
     if r.get('written'):
-        parts.append('записано в хедъра')
+        parts.append('записано в хедъра · оригиналът е запазен в ' + r['backup'])
     return '  ·  '.join(parts)
 
 

@@ -151,6 +151,23 @@ def main():
         check('грешка при поставяне на връзка: файлът е върнат, целта е махната',
               failed and start.exists() and sha256(start) == start_hash and not moved_to.exists() and not editor.pending_edits('frames'))
 
+        # Simulate another filesystem by refusing only the final hard link.
+        from unittest.mock import patch
+        link = os.link
+        def other_disk(source_path, dest_path, *args, **kwargs):
+            if Path(dest_path) == moved_to:
+                raise OSError('other volume')
+            return link(source_path, dest_path, *args, **kwargs)
+        preview = editor.rename_preview('frames', night, [], 'r-{filename}')
+        failed = False
+        with patch.object(os, 'link', side_effect=other_disk):
+            try:
+                editor.commit(preview['token'], none, failing, confirmed=True)
+            except OSError:
+                failed = True
+        check('отказ след копиране на друг том: върнат оригинал и освободен журнал',
+              failed and start.exists() and sha256(start) == start_hash and not moved_to.exists() and not editor.pending_edits('frames'))
+
         # Paste as copy, undone: the copies go to the trash, the originals stay.
         catalog.scan('frames', none, step, wait=True)
         target_folder = (root / m31['relative']).parent.relative_to(root).as_posix()

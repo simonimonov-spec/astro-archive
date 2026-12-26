@@ -1,9 +1,9 @@
 """A copy of the catalogue every day in Data/Backups; the last seven are kept.
 
 The copy is made with SQLite's backup in one step, so what the program writes meanwhile cannot
-start it over (https://sqlite.org/backup.html), and is checked before it takes its name. To put
-one back: close the program, remove catalog.sqlite3 with its -wal and -shm files, and copy the
-chosen file in its place as catalog.sqlite3. The copies are on the disk of the catalogue: they
+start it over (https://sqlite.org/backup.html), and is checked before it takes its name. For a restore, close the app and preserve
+the entire original folder including sidecars. Validate the chosen copy in a fresh folder.
+The copies are on the disk of the catalogue: they
 help after damage or a mistake, not after the loss of that disk."""
 from __future__ import annotations
 import contextlib, datetime, os, shutil, sqlite3, threading

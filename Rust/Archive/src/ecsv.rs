@@ -34,7 +34,7 @@ fn py_float(x:f64)->String {
 /// PyYAML's write_double_quoted (allow_unicode=False) starting at `column`; the new column.
 fn double_quoted(out:&mut String,text:&str,mut column:usize,whitespace:bool)->usize {
     let chars:Vec<char>=text.chars().collect();
-    let mut write=|out:&mut String,column:&mut usize,s:&str|{ out.push_str(s); *column+=s.chars().count(); };
+    let write=|out:&mut String,column:&mut usize,s:&str|{ out.push_str(s); *column+=s.chars().count(); };
     write(out,&mut column,if whitespace { "\"" } else { " \"" });
     let (mut start,mut end)=(0usize,0usize);
     while end<=chars.len() {

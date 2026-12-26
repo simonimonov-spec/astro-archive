@@ -9,7 +9,7 @@ Constellations, named stars and objects come from Backend/Tools/data/sky.json
 (d3-celestial, BSD-3-Clause). The archive file changes only when "write to header" is on.
 """
 from __future__ import annotations
-import csv, functools, io, json, math, os, shutil, time, urllib.parse
+import csv, functools, io, json, math, re, threading, time, urllib.parse
 from pathlib import Path
 
 GAIA = 'https://gea.esac.esa.int/tap-server/tap/sync'
@@ -302,24 +302,19 @@ def constellation(ra, dec):
         return ''
 
 
-def write_header(path, wcs):
-    """Write the WCS into the FITS header through a copy that replaces the file at the end."""
-    from Backend.Fits.images import FITS, edit_header
-    path = Path(path)
-    if path.suffix.lower() not in FITS:
-        raise ValueError('Координатите се записват само във FITS файлове.')
-    stage = path.with_name(path.name + '.wcs-tmp')
-    shutil.copy2(path, stage)
-    try:
-        cards = dict(CTYPE1='RA---TAN', CTYPE2='DEC--TAN', CUNIT1='deg', CUNIT2='deg', EQUINOX=2000.0, RADESYS='ICRS',
-                     CRVAL1=wcs['ra'], CRVAL2=wcs['dec'], CRPIX1=wcs['crpix'][0], CRPIX2=wcs['crpix'][1],
-                     CD1_1=wcs['cd'][0][0], CD1_2=wcs['cd'][0][1], CD2_1=wcs['cd'][1][0], CD2_2=wcs['cd'][1][1])
-        edit_header(stage, [dict(op='remove', hdu='image', key=key) for key in ('CDELT1', 'CDELT2', 'CROTA1', 'CROTA2', 'PC1_1', 'PC1_2', 'PC2_1', 'PC2_2')]
-                    + [dict(op='set', hdu='image', key=key, value=value) for key, value in cards.items()]
-                    + [dict(op='history', hdu='image', text='WCS from Astro Archive plate solver (Gaia DR3)'), dict(op='checksums')])
-        os.replace(stage, path)
-    finally:
-        stage.unlink(missing_ok=True)
+def _write_wcs_stage(stage, wcs):
+    """Replace the image WCS only on an isolated editor stage."""
+    from Backend.Fits.images import edit_header, metadata
+    cards = dict(CTYPE1='RA---TAN', CTYPE2='DEC--TAN', CUNIT1='deg', CUNIT2='deg', RADESYS='ICRS',
+                 CRVAL1=wcs['ra'], CRVAL2=wcs['dec'], CRPIX1=wcs['crpix'][0], CRPIX2=wcs['crpix'][1],
+                 CD1_1=wcs['cd'][0][0], CD1_2=wcs['cd'][0][1], CD2_1=wcs['cd'][1][0], CD2_2=wcs['cd'][1][1])
+    old = re.compile(r'(?:CDELT[12]|CROTA[12]|PC[12]_[12]|EQUINOX|LONPOLE|LATPOLE|PV[12]_[0-9]+|(?:A|B|AP|BP)_(?:ORDER|DMAX|[0-9]+_[0-9]+))')
+    keys = metadata(stage)['headers']
+    # The FITS writer regenerates checksums for HDUs carrying this card.
+    cards['CHECKSUM'] = '0' * 16
+    edit_header(stage, [dict(op='remove', hdu='image', key=k) for k in keys if old.fullmatch(k)]
+                + [dict(op='set', hdu='image', key=k, value=v) for k, v in cards.items()]
+                + [dict(op='history', hdu='image', text='WCS from Astro Archive plate solver (Gaia DR3)'), dict(op='checksums')])
 
 
 class Solver:
@@ -328,13 +323,22 @@ class Solver:
 
     def solve(self, ident, use_header=True, write=False, cancel=None, progress=None):
         try:
-            return self._solve(ident, use_header, write, progress)
+            return self._solve(ident, use_header, write, cancel, progress)
         except ValueError as error:   # no hint, no match, no connection: an answer shown with ✗
             return dict(error=str(error))
 
-    def _solve(self, ident, use_header, write, progress):
+    def _solve(self, ident, use_header, write, cancel, progress):
         started = time.monotonic()
         path = self.catalog.path(ident)
+        if write:
+            from Backend.Fits.images import FITS
+            from Backend.Archive.editing import ArchiveEditor
+            row = self.catalog.record(ident)
+            archive = row['archive']
+            if ident.startswith('shared-') or self.catalog.is_reference(archive) or path.suffix.lower() not in FITS:
+                raise ValueError('Координатите се записват само в локални архивирани FITS кадри.')
+            self.catalog.require_unlocked([ident])
+            root = self.catalog.root(archive)
         step = lambda n, text: progress and progress(n, 4, text)
         step(0, 'Звездите в снимката')
         stars, header, size = detect(path)
@@ -353,7 +357,11 @@ class Solver:
                       constellation=constellation(wcs['ra'], wcs['dec']), image=self.viewer.preview_file(path, 1400)['image'],
                       written=False)
         if write:
-            write_header(path, wcs)
+            editor = ArchiveEditor(self.catalog)
+            item = dict(row=row, target=row['relative'], meta=row['meta'], wcs=wcs)
+            preview = editor.register_plan(archive, archive, root, root, [item], {}, set())
+            edit = editor.commit(preview['token'], cancel or threading.Event(), lambda *args: None, confirmed=True)
+            result.update(backup=edit['backup'], undoToken=edit['token'])
             result['written'] = True
         step(4, 'Готово')
         return result

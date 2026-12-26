@@ -105,6 +105,15 @@ def main():
 
         gone = changed[0]
         gone.unlink()
+        # A legacy catalogue has no trusted disk marker or fingerprints yet.
+        result, _ = scan(catalog)
+        with db() as c:
+            active = c.execute("SELECT deleted FROM files WHERE relative=?", (gone.relative_to(root).as_posix(),)).fetchone()[0]
+        from Backend.Archive import locate
+        from Backend.Foundation.branding import marker
+        check('без белег и без отпечатъци записът се запазва', active == 0 and not marker(root, 'archive').exists())
+        # Establish the identity explicitly, as the archive settings dialog does.
+        locate.adopt(catalog, 'test', root)
         result, _ = scan(catalog)
         with db() as c:
             deleted = c.execute("SELECT deleted FROM files WHERE relative=?", (gone.relative_to(root).as_posix(),)).fetchone()[0]

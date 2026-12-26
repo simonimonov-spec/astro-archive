@@ -78,10 +78,16 @@ class Rows(QStyledItemDelegate):
         if index.column() or not self.panel.may_rename(self.entry(index)):
             return None
         self.named = self.panel.chosen()  # a click elsewhere also ends the typing, and chooses another row
-        name = self.entry(index)['name']
+        entry = self.entry(index)
+        name = entry['name']
         editor = QLineEdit(name, parent)
-        stem = len(name) if self.entry(index)['kind'] == 'folder' else name.rfind('.')
-        QTimer.singleShot(0, editor, lambda: editor.setSelection(0, stem if stem > 0 else len(name)))  # Qt itself selects it all
+        stem = name.rfind('.') if entry['kind'] != 'folder' else -1
+        length = len((name[:stem] if stem > 0 else name).encode('utf-16-le')) // 2
+        editor.setSelection(0, length)
+        def select_stem():
+            if not editor.isModified() and editor.text() == name:
+                editor.setSelection(0, length)
+        QTimer.singleShot(0, editor, select_stem)
         editor.setStyleSheet(theme.recolour(f'padding: 0 2px; border-radius: 0; selection-background-color: {theme.ACCENT};'))
         return editor
 

@@ -1,6 +1,6 @@
 """Previewed, journaled metadata edits and routing. Originals survive failed batches."""
 from Backend.Foundation.branding import companion as companion_path
-import base64,contextlib,copy, datetime as dt, functools, itertools, json, os, re, shutil, tempfile, threading, time, uuid
+import base64,contextlib,copy, datetime as dt, itertools, json, os, re, shutil, tempfile, threading, time, uuid
 from collections import Counter
 from pathlib import Path
 from Backend.Foundation.runtime import atomic_json,within,digest,read_json
@@ -121,11 +121,6 @@ def route_to_prefix(settings, archive, meta, name, prefix, neighbors):
     return result
 
 
-@functools.lru_cache(4096)
-def known_digest(path,mtime):
-    """A plan is made anew after each answer; a file unchanged since the last time is not read again."""
-    return digest(path)
-
 def going(cancel):
     if cancel is not None and cancel.is_set():raise InterruptedError()
     return True
@@ -166,21 +161,32 @@ class ArchiveEditor:
     def local_path(self,archive,relative):
         if self.catalog.shared_sources and self.catalog.shared_sources.get(archive):
             raise ValueError('Промяната на споделени файлове се прави от хоста на архива.')
-        root=self.catalog.root(archive)
+        root=self.catalog.copy_root(archive)
+        return root,self._visible_path(root,relative)
+
+    @staticmethod
+    def _visible_path(root,relative):
         path=within(root,relative.replace('\\','/'))
         if any(part.startswith('.') for part in path.relative_to(root).parts):
             raise ValueError('Избери видима папка или изображение от архива.')
-        return root,path
+        return path
 
     def selection(self,archive,relative):
-        """A file, or everything in a folder: (root, path, the images' records, the other files)."""
         root,path=self.local_path(archive,relative)
-        images,others=self.files_in(path)
-        actual={image.relative_to(root).as_posix() for image in images}
-        rows=self.catalog.query(dict(archive=archive,relative=path.relative_to(root).as_posix() if path!=root else ''))
+        return root,*self._selections(archive,root,[path])[0]
+
+    def _selections(self,archive,root,paths,cancel=None):
+        """Read the selected image records once, including overlapping folders."""
+        chosen=[]
+        for path in paths:
+            going(cancel)
+            images,others=self.files_in(path)
+            chosen.append((path,sorted(p.relative_to(root).as_posix() for p in images),others))
+        names={name for _,files,_ in chosen for name in files}
+        rows=self.catalog.query(dict(archive=archive),local_paths=names) if names else []
         indexed={row['relative']:row for row in rows}
-        if actual-indexed.keys():raise ValueError('Има изображения извън индекса. Обнови архива и опитай отново.')
-        return root,path,[indexed[name] for name in sorted(actual)],others
+        if names-indexed.keys():raise ValueError('Има изображения извън индекса. Обнови архива и опитай отново.')
+        return [(path,[indexed[name] for name in files],others) for path,files,others in chosen]
 
     @staticmethod
     def files_in(path):
@@ -255,15 +261,17 @@ class ArchiveEditor:
         target_root,target=self.local_path(target_archive,target_relative)
         left=self.catalog.settings.archive(archive).get('type',archive)
         right=self.catalog.settings.archive(target_archive).get('type',target_archive)
-        for item in relatives:
-            root,source=self.local_path(archive,item)
-            if source==root or not target.is_dir():
+        root,first=self.local_path(archive,relatives[0])
+        paths=[first]+[self._visible_path(root,item) for item in relatives[1:] if going(cancel)]
+        if not target.is_dir():raise ValueError('Избери целева папка.')
+        for source in paths:
+            if source==root:
                 raise ValueError('Избери архивен файл или подпапка и целева папка.')
             if target.is_relative_to(source):
                 raise ValueError('Папка не може да се постави в самата себе си.')
         if left!=right or archive!=target_archive and (root.is_relative_to(target_root) or target_root.is_relative_to(root)):
             raise ValueError('Избери отделна папка в архив от същия вид.')
-        source=root/relatives[0].replace('\\','/')
+        source=first
         if len(relatives)==1 and not as_copy and source.is_dir() and not any(source.iterdir()):
             before=source.relative_to(root).as_posix()
             after=(target/source.name).relative_to(target_root).as_posix()
@@ -272,19 +280,20 @@ class ArchiveEditor:
             preview=self.register_plan(archive,target_archive,root,target_root,[],{},set())
             self.plans[preview['token']]['emptyMove']=dict(before=before,after=after)
             return dict(preview,moves=1,examples=[dict(before=before,after=after,fields=[])],backup=False)
-        chosen=[self.selection(archive,item)[1:] for item in relatives if going(cancel)]
+        chosen=self._selections(archive,root,paths,cancel)
         rows=list({row['id']:row for _,found,_ in chosen for row in found}.values())
         if not rows and not any(others for *_,others in chosen):raise ValueError('В избраното място няма файлове.')
         prefix=target.relative_to(target_root).parts
-        neighbors=[row['meta'] for row in self.catalog.query(dict(archive=target_archive,relative=target.relative_to(target_root).as_posix()))] if prefix else []
+        neighbors=[row['meta'] for row in self.catalog.query(dict(archive=target_archive,relative=target.relative_to(target_root).as_posix()))] if prefix and not keep else []
         items=[]
+        layout=schema(self.catalog.settings,target_archive)
         for row in rows:
             name=Path(row['relative']).name
             try:result=row['meta'] if keep else route_to_prefix(self.catalog.settings,target_archive,row['meta'],name,prefix,neighbors)
             except ValueError as error:
                 return dict(self.move_preview(archive,relative,target_archive,target_relative,as_copy,True,choices,cancel,progress),unplaced=str(error))
             updates={key:result[key] for key in ROUTING_FIELDS if result.get(key)!=row['meta'].get(key)}
-            routed=destination(self.catalog.settings,target_archive,result,name)
+            routed=destination(self.catalog.settings,target_archive,result,name,layout)
             target_path=Path(*prefix,*(routed.parts[len(prefix):] or (routed.name,)))
             items.append(dict(row=row,target=target_path.as_posix(),meta=result,updates=updates))
         items+=self.followers(archive,root,[(path,others,Path(*prefix)/path.name) for path,_,others in chosen],items,as_copy or archive!=target_archive)
@@ -331,7 +340,7 @@ class ArchiveEditor:
         self.plans[preview['token']]['replaced']=replaced
         return dict(preview,conflicts=conflicts)
 
-    def free_targets(self,archive,target_archive,target_root,items,as_copy=False,choices={},cancel=None,progress=None):
+    def free_targets(self,archive,target_archive,target_root,items,as_copy=False,choices=None,cancel=None,progress=None):
         """A target that is taken, on the disk or by another file of the plan, gets a name of its own, as in Explorer:
         "name (2).fit". With ``choices`` its file may stay out of ``items`` instead, or take the place of the old one.
         Returns (the files whose place was taken, the targets to replace)."""
@@ -342,19 +351,30 @@ class ArchiveEditor:
         with self.catalog.store.db() as db:
             occupied={row['relative'].casefold() for row in db.execute('SELECT relative FROM files WHERE archive=? AND (deleted=0 OR ?)',(target_archive,self.catalog.is_reference(target_archive)))}
         targets=set()
+        # Preview only. Resolve each proposed parent once. Any existing entry
+        # and every actual installation still go through the full path check.
+        parents={}
         for index,item in enumerate(list(items),1):
             if going(cancel) and progress is not None:progress(index,len(items),'Проверка на имената')
             if item['target'] in still and item['row']['relative']==item['target']:continue
-            target=within(target_root,item['target'],existing=False)
+            relative=Path(item['target'])
+            if not relative.name or relative.anchor or ':' in relative.name:
+                raise ValueError('Невалидно име в архива.')
+            parent=relative.parent
+            if parent not in parents:parents[parent]=within(target_root,str(parent),existing=False)
+            target=parents[parent]/relative.name
+            if os.path.lexists(target) or relative.name=='..':
+                target=within(target_root,item['target'],existing=False)
             def conflict(path):
                 rel=path.relative_to(target_root).as_posix().casefold()
                 return rel in targets or rel not in sources and (rel in occupied or path.exists() or companion_path(path).exists())
             if target.is_file() and conflict(target) and target.relative_to(target_root).as_posix().casefold() not in targets:
+                target=within(target_root,item['target'])
                 source,old=item['row']['relative'],target.stat()
                 file=within(self.catalog.root(archive),source)
                 conflicts.append(dict(source=source,name=target.name,old=dict(size=old.st_size,mtime=old.st_mtime_ns),new=dict(size=item['row']['size'],mtime=item['row']['mtime']),
-                                      same=old.st_size==item['row']['size'] and known_digest(file,item['row']['mtime'])==known_digest(target,old.st_mtime_ns)))
-                choice=choices.get(source)
+                                      same=old.st_size==item['row']['size'] and digest(file)==digest(target)))
+                choice=choices.get(source) if choices else None
                 if choice=='skip' or choice=='replace' and file==target:items.remove(item);continue
                 if choice=='replace':
                     if item['target'] in still:items[:]=[other for other in items if other['row']['relative']!=item['target']]  # the old one was chosen too
@@ -440,6 +460,7 @@ class ArchiveEditor:
         """Carry out a plan. Files it replaces go to the trash first and come back if it fails or is stopped."""
         plan=self.plans.get(token) or {};archive=plan.get('targetArchive');replaced=plan.get('replaced')
         if not replaced or not confirmed:return self._commit(token,cancel,progress,confirmed)
+        self.catalog.copy_root(archive)
         with self.catalog.store.db() as db:
             ids={r[1]:r[0] for r in db.execute('SELECT id,relative FROM files WHERE archive=? AND deleted=0',(archive,)) if r[1] in replaced}
         entries=[]
@@ -465,7 +486,7 @@ class ArchiveEditor:
                 self.catalog.require_unlocked(item['row']['id'] for item in plan['files'])
             for ident in sorted({archive,target_archive}):
                 locks.enter_context(acquire(self.catalog.scan_locks.setdefault(ident,threading.Lock()),cancel,progress))
-                if str(self.catalog.root(ident))!=plan['roots'][ident] or schema(self.catalog.settings,ident)!=plan['structures'][ident]:
+                if str(self.catalog.copy_root(ident))!=plan['roots'][ident] or schema(self.catalog.settings,ident)!=plan['structures'][ident]:
                     raise ValueError('Архивът или структурата са променени; направи нов преглед.')
             if move:=plan.get('emptyMove'):
                 source=within(root,move['before']);target=within(target_root,move['after'],existing=False)
@@ -490,7 +511,7 @@ class ArchiveEditor:
             # Room for the files that are copied: a move on the same disk whose bytes stay needs none.
             same_disk=root.stat().st_dev==target_root.stat().st_dev
             needed=sum(i['row']['size'] for i in plan['files']
-                       if plan.get('copy') or not same_disk or self._changed(i,plan) and Path(i['row']['relative']).suffix.lower() in FITS)*1.05
+                       if i.get('wcs') or plan.get('copy') or not same_disk or self._changed(i,plan) and Path(i['row']['relative']).suffix.lower() in FITS)*1.05
             if shutil.disk_usage(root).free<needed or root.stat().st_dev!=target_root.stat().st_dev and shutil.disk_usage(target_root).free<needed:
                 raise OSError('Недостатъчно място за безопасни временни копия.')
             batch.mkdir(parents=True)
@@ -513,6 +534,9 @@ class ArchiveEditor:
                     if cancel.is_set():raise InterruptedError()
                     row=item['row'];source=within(root,row['relative']);stage=batch/filename
                     item['stage']=str(stage)
+                    item['beforeHash']=digest(source)
+                    if row.get('fingerprint') and item['beforeHash']!=row['fingerprint']:
+                        raise ValueError('Променено съдържание на кадъра. Провери архива преди редактиране.')
                     if item.get('restore') or row.get('material'):
                         # Undo: the file as it was before the operation, byte for byte, from its saved original.
                         # A file moved without a copy is still the saved original itself (one file, two names).
@@ -531,9 +555,12 @@ class ArchiveEditor:
                     # the file (a hard link, on the same disk). Every write of the program to an
                     # archive file makes a new file and replaces the old one, so the saved original
                     # keeps these bytes. A copy (paste as copy) is always a file of its own.
-                    item['linked']=not plan.get('copy') and not (changed and source.suffix.lower() in FITS) and self._link(source,stage)
+                    item['linked']=not item.get('wcs') and not plan.get('copy') and not (changed and source.suffix.lower() in FITS) and self._link(source,stage)
                     if not item['linked']:shutil.copy2(source,stage)
-                    if changed and source.suffix.lower() in FITS:
+                    if item.get('wcs'):
+                        from Backend.Tools.solver import _write_wcs_stage
+                        _write_wcs_stage(stage,item['wcs'])
+                    elif changed and source.suffix.lower() in FITS:
                         unicode_values={}
                         def fits_value(key,value):
                             value=';'.join(value) if isinstance(value,list) else value
@@ -554,13 +581,16 @@ class ArchiveEditor:
                         else:
                             operations+=[dict(op='remove',hdu='image',key='PSUTF8'),dict(op='remove',hdu='primary',key='PSUTF8')]
                         edit_header(stage,operations+[dict(op='checksums')])
-                    companion=read_json(companion_path(source),{})
-                    companion=companion if isinstance(companion,dict) else {}
-                    companion.update({k:item['meta'][k] for k in (*HEADER_KEYS,*PORTABLE_FIELDS) if k in item['meta']})
-                    # Overrides follow explicit edits rather than masking them on a rescan.
-                    if isinstance(companion.get('provenanceOverride'),dict):
-                        companion['provenanceOverride'].update({k:values[k] for k in changed & {'frames','totalExposure'} if k in values})
-                    atomic_json(companion_path(stage),companion)
+                    if item.get('wcs'):
+                        if companion_path(source).exists():shutil.copy2(companion_path(source),companion_path(stage))
+                    else:
+                        companion=read_json(companion_path(source),{})
+                        companion=companion if isinstance(companion,dict) else {}
+                        companion.update({k:item['meta'][k] for k in (*HEADER_KEYS,*PORTABLE_FIELDS) if k in item['meta']})
+                        # Overrides follow explicit edits rather than masking them on a rescan.
+                        if isinstance(companion.get('provenanceOverride'),dict):
+                            companion['provenanceOverride'].update({k:values[k] for k in changed & {'frames','totalExposure'} if k in values})
+                        atomic_json(companion_path(stage),companion)
                     if not item['linked']:
                         with stage.open('r+b') as staged:
                             os.fsync(staged.fileno())
@@ -569,8 +599,12 @@ class ArchiveEditor:
                 checkpoint.update(state='evacuating',files=[
                     dict(before=item['row']['relative'],after=item['target'],stage=Path(item['stage']).name,
                          # A linked stage is the original itself: a rollback knows it by being the same file.
-                         hash=None if item['linked'] else digest(Path(item['stage'])),linked=item['linked'],side=digest(companion_path(Path(item['stage']))) if companion_path(Path(item['stage'])).exists() else None)
+                         hash=item['beforeHash'] if item['linked'] else digest(Path(item['stage'])),linked=item['linked'],side=digest(companion_path(Path(item['stage']))) if companion_path(Path(item['stage'])).exists() else None)
                     for item in plan['files']])
+                for item,done in zip(plan['files'],checkpoint['files'],strict=True):
+                    rewrites=item.get('restore') or item.get('wcs') or (self._changed(item,plan) and Path(item['stage']).suffix.lower() in FITS)
+                    if not rewrites and done['hash']!=item['beforeHash']:
+                        raise OSError('Копието не съвпада с оригинала.')
                 atomic_json(journal,checkpoint)
                 # Evacuate originals first so renaming A->B and B->A is safe. A copy keeps them.
                 for item in [] if plan.get('copy') else plan['files']:
@@ -606,20 +640,28 @@ class ArchiveEditor:
                     if companion_path(stage).exists():install(companion_path(stage),side)  # an undone file may have had none
                     item['parsed'].update(size=target.stat().st_size,mtime=target.stat().st_mtime_ns,companionMtime=side.stat().st_mtime_ns if side.exists() else 0)
                     progress(len(plan['files'])+index,len(plan['files'])*2,'Записване и подреждане')
-                # New copies are indexed by the scan that follows the commit.
+                # Index new copies and their hashes in the same commit as the journal.
                 with self.catalog.store.db() as db:
                     self.catalog.free_places(db,target_archive,[item['target'] for item in plan['files']])
-                    if not plan.get('copy'):
+                    if plan.get('copy'):
+                        self._record_copies(db,target_archive,target_root,plan['files'],checkpoint['files'])
+                    else:
                         for item in plan['files']:db.execute(f"UPDATE {'assets' if item['row'].get('material') else 'files'} SET relative=? WHERE id=?",('.astroarchive-staged/'+item['row']['id'],item['row']['id']))
-                        for item in plan['files']:
-                            if item['row'].get('material'):db.execute('UPDATE OR REPLACE assets SET archive=?,relative=? WHERE id=?',(target_archive,item['target'],item['row']['id']))
-                            else:db.execute('UPDATE files SET archive=?,relative=?,size=?,mtime=?,meta=?,fingerprint=NULL WHERE id=?',(target_archive,item['target'],item['parsed']['size'],item['parsed']['mtime'],json.dumps(item['parsed'],ensure_ascii=False),item['row']['id']))
+                        for item,done in zip(plan['files'],checkpoint['files'],strict=True):
+                            if item['row'].get('material'):
+                                db.execute('UPDATE assets SET archive=?,relative=?,size=?,mtime=?,fingerprint=? WHERE id=?',
+                                    (target_archive,item['target'],item['parsed']['size'],item['parsed']['mtime'],done['hash'],item['row']['id']))
+                                continue
+                            db.execute('UPDATE files SET archive=?,relative=?,size=?,mtime=?,meta=?,fingerprint=? WHERE id=?',
+                                (target_archive,item['target'],item['parsed']['size'],item['parsed']['mtime'],json.dumps(item['parsed'],ensure_ascii=False),done['hash'],item['row']['id']))
+                            if item['beforeHash']!=done['hash']:
+                                db.execute('DELETE FROM measurements WHERE file=?',(item['row']['id'],))
                     db.execute('DELETE FROM archive_edit_recovery WHERE token=?',(token,))
                 # A journal write failure after the committed DB transaction must
                 # never roll the files back while leaving the new index in place.
                 # What was done stays in the journal: undo() puts the saved originals back.
                 try:atomic_json(journal,dict(state='completed',archive=archive,targetArchive=target_archive,copy=bool(plan.get('copy')),folders=folders,
-                                              files=[dict(id=item['row']['id'],before=item['row']['relative'],after=item['target'],hash=done['hash'],material=bool(item['row'].get('material')))
+                                              files=[dict(id=item['row']['id'],before=item['row']['relative'],after=item['target'],hash=done['hash'],beforeHash=item['beforeHash'],material=bool(item['row'].get('material')))
                                                      for item,done in zip(plan['files'],checkpoint['files'])]))
                 except OSError:pass
             except BaseException:
@@ -643,6 +685,22 @@ class ArchiveEditor:
         for ident in {archive,target_archive}:self.catalog.events.emit('archive.summary.changed',archiveId=ident)
         return dict(updated=len(plan['files']),backup=None if plan.get('copy') else str(batch/'originals'),token=token,
                     archiveId=archive,targetArchiveId=target_archive)
+
+    @staticmethod
+    def _record_copies(db,archive,root,items,checkpoint):
+        from Backend.Archive import assets
+        added=time.time()
+        for item,done in zip(items,checkpoint,strict=True):
+            target=item['target']
+            meta=item['parsed']
+            if item['row'].get('material'):
+                if not assets.is_asset(target):continue
+                meta=assets.inspect(within(root,target),item['row']['meta'])
+                table,extra='assets',(meta['category'],)
+            else:
+                table,extra='files',()
+            values=(uuid.uuid4().hex,archive,target,*extra,meta['size'],meta['mtime'],added,done['hash'],json.dumps(meta,ensure_ascii=False))
+            db.execute(f"INSERT INTO {table} VALUES({','.join('?'*len(values))},0)",values)
 
     @staticmethod
     def _changed(item,plan):
@@ -684,6 +742,9 @@ class ArchiveEditor:
                 if not row:raise ValueError(f'„{Path(item["after"]).name}“ е преместен или изтрит след това. Отмяната е спряна.')
                 row=dict(row);row['meta']=json.loads(row['meta']) if isinstance(row['meta'],str) else row['meta']
                 saved=within(batch/'originals',item['before'])
+                if item.get('beforeHash') and digest(saved)!=item['beforeHash']:
+                    raise ValueError('Запазеният оригинал е променен. Отмяната е спряна.')
+                if item.get('hash'):row['fingerprint']=item['hash']
                 items.append(dict(row=row,target=item['before'],meta=row['meta'],updates={},restore=str(saved)))
         preview=self.register_plan(target_archive,archive,target_root,root,items,{},set())
         return self.commit(preview['token'],cancel,progress,confirmed=True)
@@ -751,9 +812,15 @@ class ArchiveEditor:
                 target=within(target_root,item['after'],existing=False)
                 if item.get('linked') and target.exists():
                     saved=within(batch/'originals',item['before'],existing=False)
-                    if target.is_symlink() or not saved.exists() or not target.samefile(saved):
+                    if target.is_symlink() or not saved.is_file():
                         raise ValueError('Целевият файл е променен. Резервните копия са запазени.')
-                    target.unlink()
+                    if target.samefile(saved):
+                        target.unlink()
+                    else:
+                        # The stage may be linked locally, while the destination
+                        # on another volume was installed as a verified copy.
+                        from Core.storage_native import remove_verified
+                        remove_verified(target,saved,item.get('hash') or digest(saved))
                 for path,key in ((companion_path(target),'side'),) if item.get('linked') else ((target,'hash'),(companion_path(target),'side')):
                     if path.exists() and item.get(key) is not None:
                         if path.is_symlink() or path.is_junction() or digest(path)!=item[key]:

@@ -138,7 +138,8 @@ def clean_group(catalog, item, wanted, failed, report, cancel, step):
     """Clean an object's folders only when every kept file is safely archived."""
     for root in item['cleanRoots']:
         inside = [f for f in wanted if Path(f['path']).is_relative_to(root)]
-        problem, fresh = None, {}
+        problem = None
+        checked = {}
         if any(f['path'] in failed for f in inside):
             problem = 'някои файлове не бяха внесени'
         else:
@@ -146,9 +147,12 @@ def clean_group(catalog, item, wanted, failed, report, cancel, step):
                 step(index, len(inside), 'Проверка на копията преди почистване')
                 try:
                     path = Path(f['path'])
-                    if not catalog.source_cleanup.verified_copy(path, digest(path), fresh=fresh, outside=root):
+                    value = digest(path)
+                    copy = catalog.source_cleanup.verified_copy(path, value, outside=root)
+                    if not copy:
                         problem = 'няма проверено копие на ' + f['relative']
                         break
+                    checked[path] = (value, copy)
                 except OSError as error:
                     problem = str(error)
                     break
@@ -156,7 +160,8 @@ def clean_group(catalog, item, wanted, failed, report, cancel, step):
             report['kept'].append(dict(path=root, reason=problem))
             continue
         try:
-            outcome = catalog.source_cleanup.clean(root, item['object'], cancel, step, fresh=fresh)
+            planned = {Path(f['path']): f.get('signature') for f in item['files'] if Path(f['path']).is_relative_to(root)}
+            outcome = catalog.source_cleanup.clean(root, item['object'], cancel, step, planned=planned, checked=checked)
             report['cleaned'].append(root)
             if outcome['entry']:
                 report['trash'].append(outcome['entry'])
@@ -177,4 +182,4 @@ def record(catalog, source_id, files):
     now = time.time()
     with catalog.store.db() as db:
         db.executemany('INSERT INTO source_imports VALUES(?,?,?,?,?,?,NULL)',
-                       [(uuid.uuid4().hex, source_id, None, f['path'], f'{f["size"]}', now) for f in files])
+                       [(uuid.uuid4().hex, source_id, None, f['path'], f['signature'], now) for f in files if f.get('signature')])

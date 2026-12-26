@@ -5,3 +5,4 @@ astropy>=7,<9
 photutils>=3,<4
 Pillow>=13,<14
 cryptography>=50,<51
+PySide6>=6.8,<7

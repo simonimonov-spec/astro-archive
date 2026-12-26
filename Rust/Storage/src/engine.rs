@@ -1,7 +1,7 @@
 //! One open catalogue: a single writing connection (writes are serialized through its lock, so
 //! two writers never wait on each other inside SQLite) and a small pool of read-only connections
 //! (reads never wait for a write: WAL gives each one its own snapshot).
-use rusqlite::{Connection,DatabaseName};
+use rusqlite::{Connection,MAIN_DB};
 use serde_json::{Value,json};
 use std::path::{Path,PathBuf};
 use std::sync::Mutex;
@@ -80,7 +80,7 @@ impl Engine {
                 if target==self.path { return Err("Копието не може да замени самия каталог.".into()); }
                 let partial=target.with_extension("partial");
                 let _=std::fs::remove_file(&partial);
-                self.reader()?.backup(DatabaseName::Main,&partial,None).map_err(|e|e.to_string())?;
+                self.reader()?.backup(MAIN_DB,&partial,None::<fn(rusqlite::backup::Progress)>).map_err(|e|e.to_string())?;
                 std::fs::rename(&partial,&target).map_err(|e|e.to_string())?;
                 deliver(&json!({"target":target}),reply)
             },

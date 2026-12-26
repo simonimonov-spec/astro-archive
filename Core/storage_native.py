@@ -119,6 +119,16 @@ def sha256(path, cancel=None):
     return item['sha256']
 
 
+def remove_verified(source, copy, sha256, *, zip_sha256=None):
+    result = {}
+    try:
+        _send(_load()['call'], dict(op='removeVerified', source=str(source), copy=str(copy), sha256=sha256, zipSha256=zip_sha256), result.update, None)
+    except CoreError as error:
+        raise OSError(str(error)) from None
+    if not result.get('removed'):
+        raise OSError('Оригиналът не беше преместен.')
+
+
 def move(source, target, hide_parent=False):
     """One rename on the same disk that never replaces anything (Rust/Storage/src/fsops.rs).
     Returns None when moved, 'exists' when the target is taken, 'otherDisk' when the two paths
@@ -160,7 +170,7 @@ def copy_many(items, workers=None, cancel=None, verify=True, journal=None):
 
 
 def verify_many(items, workers=None, cancel=None):
-    """Read files back from the disk without the system cache, on threads of background priority,
+    """Read files back from the disk without the system cache, in a bounded worker pool,
     and compare each with its SHA-256 (Rust/Storage/src/copy.rs). `items` are dict(path, sha256).
     Returns (results, stopped): results in the order of `items`, each dict(same, sha256) or
     dict(error); a file not reached before `cancel` stopped the work is None."""

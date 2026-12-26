@@ -1,4 +1,4 @@
-﻿//! Storage.dll: the program's data engine. It keeps the catalogue open for the whole session
+//! Storage.dll: the program's data engine. It keeps the catalogue open for the whole session
 //! and owns the work on stored data (see docs/PLAN-Rust-storage.md). Phase 1: the schema and its
 //! migrations, catalogue writes and reads, and a consistent copy of the catalogue.
 //!
@@ -56,7 +56,7 @@ fn status(result:std::thread::Result<Result<(),String>>,reply:Reply)->u8 {
         Ok(Ok(()))=>0,
         Ok(Err(err)) if err=="cancelled"=>2,
         Ok(Err(err))=>{ let _=deliver(&json!({"error":err}),reply); 1 },
-        Err(_)=>{ let _=deliver(&json!({"error":"Р’СЉС‚СЂРµС€РЅР° РіСЂРµС€РєР° РІ Storage.dll."}),reply); 1 },
+        Err(_)=>{ let _=deliver(&json!({"error":"Вътрешна грешка в Storage.dll."}),reply); 1 },
     }
 }
 
@@ -76,6 +76,7 @@ pub unsafe extern "C" fn astro_storage_call(ptr:*const u8,len:usize,reply:Reply,
         match req["op"].as_str() {
             Some("metadata")=>work::metadata_op(&req,reply,poll),
             Some("hash")=>work::hash_op(&req,reply,poll),
+            Some("removeVerified")=>fsops::remove_op(&req,reply),
             Some("move")=>fsops::move_op(&req,reply),
             Some("copy")=>copy::copy_op(&req,reply,poll),
             Some("verify")=>copy::verify_op(&req,reply,poll),
@@ -119,7 +120,7 @@ pub unsafe extern "C" fn astro_storage_request(handle:u64,ptr:*const u8,len:usiz
     if ptr.is_null() || len>256*1024*1024 { return 1; }
     let bytes=unsafe { slice::from_raw_parts(ptr,len) };
     let result=catch_unwind(AssertUnwindSafe(||{
-        let engine=engines().as_ref().and_then(|map|map.get(&handle).cloned()).ok_or("РљР°С‚Р°Р»РѕРіСЉС‚ РЅРµ Рµ РѕС‚РІРѕСЂРµРЅ.")?;
+        let engine=engines().as_ref().and_then(|map|map.get(&handle).cloned()).ok_or("Каталогът не е отворен.")?;
         let req:Value=serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
         engine.request_polled(&req,reply,poll)
     }));

@@ -88,26 +88,25 @@ class ImportBatch:
         self.pending=[];self.started=0;self.fingerprints=set();self.relatives=set()
     def seen(self,archive,fingerprint):return (archive,fingerprint) in self.fingerprints
     def taken(self,archive):return {rel for a,rel in self.relatives if a==archive}
-    def add(self,archive,item,source,target=None,owned=False,moving=False):
+    def add(self,archive,item,source,target=None,moving=False):
         """item: (path, meta, added, fingerprint, relative) as for put_many."""
         if not self.pending:self.catalog.operation_lock.acquire();self.started=time.monotonic()
-        self.pending.append((archive,item,str(source),target,owned,moving))
+        self.pending.append((archive,item,str(source),target,moving))
         self.fingerprints.add((archive,item[3]))
         if item[4] is not None:self.relatives.add((archive,item[4]))
         if len(self.pending)>=self.limit or time.monotonic()-self.started>=2:self.flush()
     def flush(self):
         if not self.pending:return
-        batch=self.pending[:];self.pending.clear();self.fingerprints.clear();self.relatives.clear()
+        batch,self.pending=self.pending,[];self.fingerprints.clear();self.relatives.clear()
         try:
             for archive,group in itertools.groupby(batch,key=lambda entry:entry[0]):
                 group=list(group)
                 try:ids=self.put(archive,[entry[1] for entry in group])
                 except Exception:ids=None  # find the failing file; the others are still written
-                for n,(_,item,source,target,owned,moving) in enumerate(group):
+                for n,(_,item,source,target,moving) in enumerate(group):
                     try:ident=ids[n] if ids else self.put(archive,[item])[0]
                     except Exception as error:
                         self.errors.append(dict(path=source,problem=str(error)))
-                        if owned:target.unlink(missing_ok=True);companion_path(target).unlink(missing_ok=True)
                         continue
                     self.imported.append(ident);self.touched.add(archive)
                     if moving:self.originals[source]=item[3];self.copies[source]=str(target)
@@ -135,7 +134,15 @@ class Catalog:
         with self.store.db() as db:db.execute('INSERT OR REPLACE INTO archive_index VALUES(?,?)',(archive,json.dumps(state,ensure_ascii=False)))
     def copy_root(self,ident):
         if self.settings.archive(ident).get('storage')=='reference':raise ValueError('Архивът без преместване няма папка за копиране.')
-        return self.root(ident)
+        root=self.root(ident)
+        self._check_archive(ident,root)
+        return root
+
+    def _check_archive(self,ident,root):
+        identity=self.settings.archive(ident).get('identity') or ''
+        marker=archive_marker(root,'archive')
+        if marker.is_symlink() or marker.is_junction() or locate._marker_id(root)!=identity:
+            raise ValueError('Папката не е потвърдена като избрания архив. Провери диска и маркера.')
     def is_reference(self,archive_id):
         """Whether files of this archive stay where they are and its tree is virtual."""
         return any(a.get('id')==archive_id and a.get('storage')=='reference' for a in self.settings.value['archives'])
@@ -370,7 +377,7 @@ class Catalog:
     def index_assets(self,archive,found,complete,cancel=None,born=None):
         """Incremental listing of materials; unchanged files are only compared by size and time."""
         with self.store.db() as db:
-            known={r['relative']:r for r in db.execute('SELECT relative,size,mtime,deleted FROM assets WHERE archive=?',(archive,))}
+            known={r['relative']:r for r in db.execute('SELECT relative,size,mtime,deleted,fingerprint FROM assets WHERE archive=?',(archive,))}
         changed={str(path):rel for rel,(path,size,mtime) in found.items()
                  if not ((row:=known.get(rel)) and not row['deleted'] and (row['size'],row['mtime'])==(size,mtime))}
         errors=self.inspect_assets(archive,changed,cancel or threading.Event(),born)
@@ -378,8 +385,53 @@ class Catalog:
         active=sum(1 for row in known.values() if not row['deleted'])
         # As for frames: many or all materials gone at once is not evidence that they were deleted.
         if complete and gone and not locate.mass_loss(len(gone),active) and len(gone)<active:
-            with self.store.db() as db:db.executemany('UPDATE assets SET deleted=1 WHERE archive=? AND relative=?',[(archive,rel) for rel in gone])
+            unverified=[]
+            for rel in gone:
+                if known[rel]['fingerprint']:errors.append(dict(path=rel,problem='Липсва проверен материал. Записът е запазен.'))
+                else:unverified.append((archive,rel))
+            if unverified:
+                with self.store.db() as db:db.executemany('UPDATE assets SET deleted=1 WHERE archive=? AND relative=? AND fingerprint IS NULL',unverified)
         return errors
+    def _missing_files(self,absent,rows,errors):
+        # Keep imported identities and their baseline through later audits.
+        by_id={row['id']:row for row in rows}
+        unverified=[]
+        for ident in absent:
+            row=by_id[ident]
+            if row['fingerprint']:errors.append(dict(path=row['relative'],problem='Липсва проверен кадър. Записът е запазен.'))
+            else:unverified.append((ident,))
+        if not unverified:return 0
+        with self.store.db() as db:
+            return db.executemany('UPDATE files SET deleted=1 WHERE id=? AND deleted=0 AND fingerprint IS NULL',unverified).rowcount
+
+    def _verify_contents(self,archive,root,cancel,progress,errors,state):
+        from Core.storage_native import verify_many
+        with self.store.db() as db:
+            rows=[r for table in ('files','assets') for r in db.execute(
+                f"SELECT relative,fingerprint,json_extract(meta,'$.location') FROM {table} WHERE archive=? AND deleted=0",(archive,))]
+        verified=changed=unchecked=0
+        for offset in range(0,len(rows),32):
+            if cancel.is_set():raise InterruptedError()
+            progress(offset,len(rows),'Проверка на съдържанието по SHA-256')
+            items=[]
+            for rel,sha,location in rows[offset:offset+32]:
+                try:
+                    if root is None and not location:raise ValueError('Неизвестно местоположение.')
+                    path=within(root,rel) if root is not None else Path(location)
+                    if not sha:raise ValueError('Няма предишна SHA-256 сума за сравнение.')
+                    items.append(dict(path=str(path),sha256=sha))
+                except (ValueError,OSError) as exc:
+                    errors.append(dict(path=rel,problem=str(exc)));unchecked+=1
+            results,stopped=verify_many(items,4,cancel)
+            if stopped or cancel.is_set():raise InterruptedError()
+            for item,result in zip(items,results,strict=True):
+                if result and result.get('same'):verified+=1
+                else:
+                    if result and 'sha256' in result:changed+=1
+                    else:unchecked+=1
+                    errors.append(dict(path=item['path'],problem=(result or {}).get('error') or 'Съдържанието е променено (SHA-256).'))
+        state.update(verified=verified,changed=changed,unchecked=unchecked)
+
     def scan(self,archive,cancel,progress,verify=False,wait=False,check_source=None):
         lock=self.scan_locks.setdefault(archive,threading.Lock())
         if not lock.acquire(blocking=False):
@@ -416,8 +468,7 @@ class Catalog:
             known_sql="SELECT relative,size,mtime,deleted,COALESCE(json_extract(meta,'$.companionMtime'),0) AS companion,CASE WHEN json_valid(meta) THEN (json_extract(meta,'$.metadataVersion')=? AND "+fields+" AND json_type(meta,'$.indexProblem') IS NULL) ELSE 0 END AS complete FROM files WHERE archive=?"
             with self.store.db() as db:known={r['relative']:r for r in db.execute(known_sql,(METADATA_VERSION,archive))}
             active=sum(1 for row in known.values() if not row['deleted'])
-            # Is this folder the archive? A matching marker proves it; otherwise at least one
-            # known record must be at its recorded path, and then the identity is (re)written.
+            # A missing marker can only be replaced on evidence from file contents.
             folder=locate.folder_state(self,archive,root,found)
             if folder=='unavailable':return self.scan_unavailable(archive,state,publish,previous)
             if folder=='unproven':state['unproven']=True  # indexed, but nothing is removed and no marker is written
@@ -426,7 +477,13 @@ class Catalog:
                 except OSError as error:errors.append(dict(path=str(root),problem='Белегът на архива не беше записан: '+str(error)))
             healed=dict(restored=0,updated=0,removed=0);absent=[];review=None
             lost={rel for rel,row in known.items() if rel not in found and not row['deleted']}
-            if lost and not walk_errors:
+            if verify and lost:
+                # Audit must not rename originals or claim possible matches as new files.
+                for rel in list(found):
+                    if rel not in known or known[rel]['deleted']:
+                        errors.append(dict(path=rel,problem='Ново място при липсващи кадри. Провери преди обновяване.'))
+                        del found[rel]
+            elif lost and not walk_errors and folder!='unproven':
                 progress(0,1,'Търсене на преместените файлове')
                 with self.store.db() as db:rows=[dict(r) for r in db.execute('SELECT id,relative,size,fingerprint FROM files WHERE archive=? AND deleted=0',(archive,)) if r['relative'] in lost]
                 fresh={rel:value for rel,value in found.items() if rel not in known or known[rel]['deleted']}
@@ -440,7 +497,6 @@ class Catalog:
                 with self.store.db() as db:known={r['relative']:r for r in db.execute(known_sql,(METADATA_VERSION,archive))}
                 # Many records, or every record, gone at once: keep them and let the owner look.
                 if locate.mass_loss(len(absent),active) or (absent and len(absent)>=active):review=dict(lostCount=len(absent),activeCount=active);absent=[]
-                if folder=='unproven':absent=[]  # the folder is not proven to be the archive
             # Every change of a frame or stack goes through the database, so a refresh only
             # looks for new names. Other images (shown with their size and date) are also
             # compared by size and date. "verify" still reads every header again.
@@ -461,18 +517,16 @@ class Catalog:
             if materials or not walk_errors:
                 progress(0,1,'Обновяване на материалите в базата')
                 # Materials are removed only where frames could be: a proven folder, no mass loss.
-                errors.extend(self.index_assets(archive,materials,not walk_errors and folder!='unproven' and review is None,cancel,born))
+                errors.extend(self.index_assets(archive,materials,not verify and not walk_errors and folder!='unproven' and review is None,cancel,born))
+            if absent:healed['removed']=self._missing_files(absent,rows,errors)
             with self.store.db() as db:
-                # Only records whose file was proven absent are soft deleted; an inaccessible
-                # subtree, a read error or a mass loss is not evidence of deletion.
-                if absent and not walk_errors:
-                    db.executemany('UPDATE files SET deleted=1 WHERE id=? AND deleted=0',[(i,) for i in absent]);healed['removed']=len(absent)
                 missing=db.execute("SELECT relative,json_extract(meta,'$.missingFields') FROM files WHERE archive=? AND deleted=0 AND json_array_length(meta,'$.missingFields')>0",(archive,)).fetchall()
+            if verify:self._verify_contents(archive,root,cancel,progress,errors,state)
             state.update(state='completed',complete=not errors,totalFiles=len(found),scannedFiles=len(found),errorCount=len(errors),missingMetadataFiles=len(missing),missingExamples=[dict(path=r[0],fields=json.loads(r[1])) for r in missing[:50]],savedUtc=dt.datetime.now(dt.timezone.utc).isoformat(),errors=errors[:50])
             if review:state.update(state='needsReview',problem='Липсват много файлове наведнъж. Нищо не е премахнато; провери диска или папката на архива.',**review)
             publish(True)
             self.store.history('scan',archive=archive,changed=len(changed),files=len(found),errors=errors,seconds=round(time.monotonic()-started,2))
-            return dict(files=len(found),read=len(changed),cached=len(found)-len(changed),errors=errors,missingMetadataFiles=len(missing),missingExamples=state['missingExamples'],cacheFile=str(self.store.path),healed=healed,needsReview=bool(review))
+            return dict(files=len(found),read=len(changed),cached=len(found)-len(changed),errors=errors,missingMetadataFiles=len(missing),missingExamples=state['missingExamples'],cacheFile=str(self.store.path),healed=healed,needsReview=bool(review),verified=state.get('verified',0),unchecked=state.get('unchecked',0),changed=state.get('changed',0))
         except BaseException as error:
             state.update(state='cancelled' if isinstance(error,InterruptedError) else 'failed',complete=False,problem=str(error));publish(True);raise
         finally:
@@ -533,16 +587,14 @@ class Catalog:
             places[row['id']]=located(row)
         healed=dict(restored=0,updated=0,removed=0);review=None
         lost=[row for row in rows if row['id'] in missing_ids]
-        if lost:
+        if lost and not verify:
             progress(0,1,'Търсене на преместените файлове')
             budget=locate.Budget(self.REFERENCE_HEAL_SECONDS,self.REFERENCE_HEAL_HASHES)
             outcome=locate.heal(self,archive,lost,None,cancel,remove=False,budget=budget);errors.extend(outcome['errors'])
             if outcome['exhausted']:state['healLimited']=True  # the rest are left as they are for the next check
             healed['updated']=outcome['updated'];absent=outcome['absent']
             if locate.mass_loss(len(absent),len(rows)):review=dict(lostCount=len(absent),activeCount=len(rows))
-            elif absent:
-                with self.store.db() as db:db.executemany('UPDATE files SET deleted=1 WHERE id=? AND deleted=0',[(i,) for i in absent])
-                healed['removed']=len(absent)
+            elif absent:healed['removed']=self._missing_files(absent,lost,errors)
             if outcome['updated'] or healed['removed']:
                 rows=records()
                 for row in rows:
@@ -564,12 +616,13 @@ class Catalog:
         errors.extend(self.inspect_assets(archive,moved,cancel))
         with self.store.db() as db:
             missing=db.execute("SELECT relative,json_extract(meta,'$.missingFields') FROM files WHERE archive=? AND deleted=0 AND json_array_length(meta,'$.missingFields')>0",(archive,)).fetchall()
+        if verify:self._verify_contents(archive,None,cancel,progress,errors,state)
         state.update(state='completed',complete=not errors,totalFiles=len(rows),scannedFiles=len(rows),errorCount=len(errors),missingMetadataFiles=len(missing),missingExamples=[dict(path=r[0],fields=json.loads(r[1])) for r in missing[:50]],savedUtc=dt.datetime.now(dt.timezone.utc).isoformat(),errors=errors[:50])
         if review:state.update(state='needsReview',problem='Липсват много файлове наведнъж. Нищо не е премахнато; провери диска или папките.',**review)
         publish(True)
         self.store.history('scan',archive=archive,changed=len(changed),files=len(rows),errors=errors,seconds=round(time.monotonic()-started,2))
-        return dict(files=len(rows),read=len(changed),cached=len(rows)-len(changed),errors=errors,missingMetadataFiles=len(missing),missingExamples=state['missingExamples'],cacheFile=str(self.store.path),healed=healed,needsReview=bool(review))
-    def query(self,filters=None,slim=False):
+        return dict(files=len(rows),read=len(changed),cached=len(rows)-len(changed),errors=errors,missingMetadataFiles=len(missing),missingExamples=state['missingExamples'],cacheFile=str(self.store.path),healed=healed,needsReview=bool(review),verified=state.get('verified',0),unchecked=state.get('unchecked',0),changed=state.get('changed',0))
+    def query(self,filters=None,slim=False,*,local_paths=None):
         filters=filters or {};where=['f.deleted=0'];args=[]
         shared=[row['id'] for row in self.settings.value['archives'] if row.get('sharedSource')]
         if shared:
@@ -590,6 +643,9 @@ class Catalog:
             prefix=filters['relative'].replace('\\','/').rstrip('/')
             where.append('(f.relative=? OR (f.relative>=? AND f.relative<?))')
             args.extend([prefix,prefix+'/',prefix+'0'])
+        if local_paths is not None:
+            where.append('f.relative IN (SELECT value FROM json_each(?))')
+            args.append(json.dumps(list(local_paths)))
         if filters.get('ids') is not None:  # Beta 1.3 UI: the Tools panel passes a project's chosen files
             ids=filters['ids']
             if not isinstance(ids,list) or len(ids)>20000:raise ValueError('Невалиден списък с файлове.')
@@ -602,7 +658,7 @@ class Catalog:
         for row in rows:
             row['meta']=json.loads(row['meta'])
             result.append(row)
-        if self.shared_sources and filters.get('ids') is None:
+        if self.shared_sources and local_paths is None and filters.get('ids') is None:
             for archive in shared:
                 if not filters.get('archive') or filters['archive']==archive:
                     result.extend(r for r in self.shared_sources.records(archive,filters) if tag_model.matches(r.get('meta',{}).get('tag'),wanted))
@@ -623,36 +679,27 @@ class Catalog:
             dateKind='observation' if kind in ('frame','stack','night','day') else 'modified',
             firstObservation=nights[0]+'T00:00:00' if nights else observed[0] if observed else None,lastObservation=nights[-1]+'T00:00:00' if nights else observed[-1] if observed else None,
             minimumExposure=bool(t['exposureUnknown']),minimumFrames=bool(t['framesUnknown']),unknownExposure=t['exposureUnknown'],building=bool(index and index.get('building')),stale=bool(index and index.get('stale')),metadataIncomplete=t['metadataIncomplete'])
-    def duplicate(self,archive,source,fingerprint,db=None):
-        """Size -> cached 64 KiB prefix -> full hash; an exact match is mandatory.
-        ``db`` is an open connection to reuse for the reads."""
-        def valid(row):
+    def duplicate(self,archive,source,fingerprint,db=None,table='files'):
+        """A database hit is a candidate. Only bytes at a live path prove equality."""
+        size=source.stat().st_size
+        with contextlib.nullcontext(db) if db else self.store.db() as conn:
+            rows=conn.execute(f"""SELECT id,relative,fingerprint FROM {table}
+                WHERE archive=? AND deleted=0 AND size=? AND (fingerprint=? OR fingerprint IS NULL)
+                ORDER BY fingerprint IS NULL""",(archive,size,fingerprint)).fetchall()
+        prefix=None
+        for row in rows:
             try:
-                path=self.resolve(archive,row['relative']);stat=path.stat()
-                if (stat.st_size,stat.st_mtime_ns)!=(row['size'],row['mtime']):self.put(archive,path,metadata(path),relative=row['relative'] if self.is_reference(archive) else None);return None
-                return path
-            except (OSError,ValueError):return None
-        with contextlib.nullcontext(db) if db else self.store.db() as db:
-            known=db.execute('SELECT * FROM files WHERE archive=? AND deleted=0 AND fingerprint=?',(archive,fingerprint)).fetchall()
-            if any(valid(row) for row in known):return True
-            candidates=db.execute('''SELECT f.id,f.relative,f.size,f.mtime,p.size AS ps,p.mtime AS pm,p.value AS prefix FROM files f LEFT JOIN prefixes p ON p.file=f.id
-                WHERE f.archive=? AND f.deleted=0 AND f.size=? AND f.fingerprint IS NULL''',(archive,source.stat().st_size)).fetchall()
-        if not candidates:return False
-        def first(path):
-            with path.open('rb') as stream:return hashlib.sha256(stream.read(65536)).hexdigest()
-        expected=first(source);prefixes=[];hashes=[];duplicate=False
-        for row in candidates:
-            path=valid(row)
-            if path is None:continue
-            short=row['prefix'] if (row['ps'],row['pm'])==(row['size'],row['mtime']) else first(path)
-            if (row['ps'],row['pm'],row['prefix'])!=(row['size'],row['mtime'],short):prefixes.append((row['id'],row['size'],row['mtime'],short))
-            if short!=expected:continue
-            full=digest(path);hashes.append((full,row['id']))
-            if full==fingerprint:duplicate=True;break
-        with self.store.db() as db:
-            db.executemany('INSERT OR REPLACE INTO prefixes VALUES(?,?,?,?)',prefixes)
-            db.executemany('UPDATE files SET fingerprint=? WHERE id=?',hashes)
-        return duplicate
+                path=self.resolve(archive,row['relative'])
+                if path.is_symlink() or path.stat().st_size!=size:continue
+                if not row['fingerprint']:
+                    if prefix is None:
+                        with source.open('rb') as f:prefix=f.read(65536)
+                    with path.open('rb') as f:
+                        if f.read(65536)!=prefix:continue
+                if digest(path)==fingerprint:return True
+            except (OSError,ValueError):continue
+        return False
+
     @staticmethod
     def accepts_file(archive,path):
         """Shared and plugin archives keep their own rules; the others take only their chosen formats."""
@@ -684,16 +731,20 @@ class Catalog:
         done=dict(recorded=0,removed=0,problems=[]);touched=set()
         for ident,entry in self.journal.left():
             with self.operation_lock:
-                for folder in {Path(item['target']).parent for item in entry.get('items',[])}:
-                    with contextlib.suppress(OSError):
-                        for partial in folder.glob(f'.astroarchive-{ident}-*.partial'):
-                            partial.unlink();done['removed']+=1
-                for item in entry.get('items',[]):
+                unresolved=[]
+                for n,item in enumerate(entry.get('items',[])):
                     try:
-                        if self._recover_copy(item):done['recorded']+=1;touched.add(item['archive'])
+                        target=self._journal_target(item)
+                        if self._recover_copy(item,target):done['recorded']+=1;touched.add(item['archive'])
+                        partial=target.with_name(f".astroarchive-{ident}-{int(item.get('partialIndex',n))}.partial")
+                        if partial.exists():
+                            if not Path(item['source']).is_file():
+                                raise ValueError(f'Частично копие без оригинал: {partial}')
+                            partial.unlink();done['removed']+=1
                     except (OSError,ValueError,KeyError) as error:
+                        unresolved.append(dict(item,partialIndex=item.get('partialIndex',n)))
                         done['problems'].append(dict(path=item.get('source',''),problem=str(error)))
-                self.journal.close(ident)
+                self.journal.finish(ident,entry,unresolved)
         for archive in touched:self.browse.cache.pop(archive,None)
         if touched:self.events.emit('archive.changed');self.events.emit('archive.summary.changed')
         return done
@@ -717,105 +768,88 @@ class Catalog:
             with self._verify_guard:
                 if not self._verify_again:self._verifier=None;return
                 self._verify_again=False
+    def _journal_target(self,item):
+        root=self.copy_root(item['archive']).resolve(strict=True)
+        if root!=Path(item['root']):raise ValueError('Архивът е преместен. Провери дневника на вноса.')
+        return within(root,Path(item['target']).relative_to(root),existing=False)
+
     def verify_copies(self,ident,entry):
-        """Read the copies of one journal back from the disk without the cache, with low priority.
-        A copy that differs from its SHA-256 is copied again from its original. A copy changed,
-        moved or removed since (by the user) is no longer this check's."""
+        """Finish legacy deferred checks. Never replace a file changed since import."""
         from Core import storage_native
-        items=entry.get('items',[])
-        damaged=[Path(i['target']).with_name(f'.astroarchive-{ident}-{n}.damaged') for n,i in enumerate(items)]
-        results,stopped=storage_native.verify_many([dict(path=i['target'],sha256=i['sha256']) for i in items],2)
-        if stopped:return
-        repaired,problems=[],[]
-        for n,(item,result) in enumerate(zip(items,results)):
-            target=Path(item['target'])
-            if result and result.get('same'):continue
-            if not target.exists() and not damaged[n].exists():continue  # removed or moved since
-            if target.exists() and not damaged[n].exists():
-                stat=target.stat()
-                if (stat.st_size,stat.st_mtime_ns)!=(item['size'],item['mtime']):continue  # changed since
-                if result and 'error' in result:
-                    problems.append(f'Копието {target} не може да се прочете за проверка: {result["error"]}');continue
-            problem=self._repair_copy(item,damaged[n])
-            (problems if problem else repaired).append(problem or str(target))
-        self.journal.close(ident)
-        if repaired:
-            self.events.emit('plans.notify',id='copy-verify',kind='notice',
-                             text=f'{len(repaired)} копия не съвпаднаха с оригиналите при проверката от диска и са копирани наново: '+', '.join(Path(r).name for r in repaired[:5]))
-        for problem in problems:self.events.emit('action.problem',id='copy-verify',message=problem)
-        if repaired:
-            for archive in {i['archive'] for i in items}:self.browse.cache.pop(archive,None)
-            self.events.emit('archive.changed')
-    def _repair_copy(self,item,damaged):
-        """Copy one file again from its original, in place of a copy that failed its check.
-        The failed copy waits as `damaged` (hidden) until the new one is in place and recorded;
-        when the original is gone or changed the failed copy stays where it was. Returns the
-        problem to show, or None."""
-        from Core import storage_native
-        archive,root,target,source=item['archive'],Path(item['root']),Path(item['target']),Path(item['source'])
-        with self.operation_lock:
-            if not damaged.exists():os.replace(target,damaged)
-            try:
-                usable=source.is_file() and not source.is_symlink() and digest(source)==item['sha256']
-            except OSError:usable=False
-            if not usable:
-                if not target.exists():os.replace(damaged,target)
-                return f'Копието {target} не съвпада с оригинала при проверката от диска, а оригиналът вече го няма или е променен. Копието е оставено; провери файла.'
-            if target.exists():target.unlink()  # a partial repair before a stop: made again
-            results,_=storage_native.copy_many([dict(source=source,target=target,root=root,sha256=item['sha256'])],1,verify=True)
-            result=results[0] or dict(error='спряно')
-            if 'error' in result or Path(result['target'])!=target:
-                if 'target' in result:Path(result['target']).unlink(missing_ok=True)
-                os.replace(damaged,target)
-                return f'Копието {target} не съвпада с оригинала, а новото копиране не успя: {result.get("error","името е заето")}'
-            meta=dict(item.get('meta') or {},size=result['size'],mtime=result['mtime'])
-            relative=target.relative_to(root).as_posix()
-            with self.store.db() as db:
-                row=db.execute('SELECT meta FROM files WHERE archive=? AND relative=? AND deleted=0',(archive,relative)).fetchone()
-            if row:meta=dict(json.loads(row[0]),size=result['size'],mtime=result['mtime'])
-            self.put_many(archive,[(target,meta,None,result['sha256'],None)])
-            damaged.unlink(missing_ok=True)
-        return None
-    def _recover_copy(self,item):
-        """Record the published copy of one journaled file, unless it has its record already.
-        A copy is published only after it was read back from the disk, so a published copy is
-        whole; it is taken as this file's when its SHA-256 is the original's (or the journaled
-        one), or, with neither known, only at the planned name."""
-        archive,root,target=item['archive'],Path(item['root']),Path(item['target'])
-        if Path(self.copy_root(archive)).resolve()!=root:return False  # the archive has moved since
-        source=Path(item['source'])
-        expected=item.get('sha256') or (digest(source) if source.is_file() and not source.is_symlink() else None)
-        candidates=[target];number=2
-        while number<10000:
-            candidate=target.with_name(f'{target.stem} ({number}){target.suffix}')
-            if not candidate.exists():break
-            candidates.append(candidate);number+=1
-        for candidate in candidates:
-            if not candidate.is_file() or candidate.is_symlink():continue
-            relative=candidate.relative_to(root).as_posix()
-            with self.store.db() as db:
-                row=db.execute('SELECT fingerprint FROM files WHERE archive=? AND relative=? AND deleted=0',(archive,relative)).fetchone()
-            if row:
-                if expected is None or row[0]==expected:return False  # recorded already
-                continue
-            stat=candidate.stat()
-            if stat.st_size!=item['meta'].get('size'):continue
-            if expected is None and candidate!=target:continue
-            sha=digest(candidate)
-            if expected is not None and sha!=expected:continue
-            with self.store.db() as db:
-                twin=db.execute('SELECT 1 FROM files WHERE archive=? AND fingerprint=? AND deleted=0',(archive,sha)).fetchone()
-            if twin:
-                # A duplicate the import was about to remove: the same bytes have their record.
-                candidate.unlink();return False
-            m=dict(item['meta'],size=stat.st_size,mtime=stat.st_mtime_ns)
-            if item.get('extra'):
-                side=companion_path(candidate)
-                if not side.exists():atomic_json(side,item['extra'])
-                m['companionMtime']=side.stat().st_mtime_ns
-            self.put_many(archive,[(candidate,m,None,sha,None)])
-            return True
-        return False
+        remaining=[]
+        for item in entry['items']:
+            with self.operation_lock:
+                try:
+                    target=self._journal_target(item)
+                    sha=item['sha256']
+                    stat=target.stat()
+                    if (stat.st_size,stat.st_mtime_ns)!=(item['size'],item['mtime']):
+                        raise ValueError(f'Копието е променено: {target}')
+                    result=storage_native.verify_many([dict(path=target,sha256=sha)],1)[0][0]
+                    if result.get('same'):continue
+                    if 'error' in result:raise OSError(result['error'])
+                    source=Path(item['source'])
+                    if source.is_symlink() or digest(source)!=sha:raise ValueError('Оригиналът е променен.')
+                    relative=target.relative_to(item['root']).as_posix()
+                    with self.store.db() as db:
+                        row=db.execute('SELECT id,meta FROM files WHERE archive=? AND relative=? AND fingerprint=? AND deleted=0',
+                                       (item['archive'],relative,sha)).fetchone()
+                    if not row:raise ValueError('Няма съвпадащ запис за копието.')
+                    self.require_unlocked([row['id']])
+                    # Keep both versions even if a different file appeared during repair.
+                    saved=target.with_name('.recovery-'+uuid.uuid4().hex+'.damaged')
+                    target.rename(saved)
+                    try:
+                        if digest(saved)!=result['sha256']:raise ValueError('Файлът се промени по време на проверката.')
+                        copied=storage_native.copy_many([dict(source=source,target=target,root=item['root'],sha256=sha)],1)[0][0]
+                        if 'error' in copied:raise OSError(copied['error'])
+                        if Path(copied['target'])!=target:raise FileExistsError('Целта е заета.')
+                    except BaseException:
+                        if not target.exists():saved.rename(target)
+                        raise
+                    meta=dict(json.loads(row['meta']),size=copied['size'],mtime=copied['mtime'])
+                    self.put(item['archive'],target,meta,fingerprint=sha)
+                    self.browse.cache.pop(item['archive'],None)
+                    self.events.emit('plans.notify',id='copy-verify',kind='notice',text=f'Възстановено копие: {target}. Предишни данни: {saved}')
+                    self.events.emit('archive.changed')
+                except (OSError,ValueError,KeyError) as error:
+                    remaining.append(item)
+                    self.events.emit('action.problem',id='copy-verify',message=f'Копието не е проверено: {error}')
+        self.journal.finish(ident,entry,remaining)
+
+    @staticmethod
+    def _import_side(target,extra,meta):
+        side=companion_path(target)
+        if side.exists():
+            if side.is_symlink() or read_json(side,None)!=extra:raise FileExistsError(f'Различни метаданни: {side}')
+        else:
+            with side.open('x',encoding='utf8') as stream:
+                json.dump(extra,stream,ensure_ascii=False);stream.flush();os.fsync(stream.fileno())
+        meta['companionMtime']=side.stat().st_mtime_ns
+
+    def _recover_copy(self,item,target):
+        """Only adopt provable bytes. Recovery never removes an apparent duplicate."""
+        archive=item['archive'];source=Path(item['source'])
+        if not target.exists():
+            if not source.is_file():raise ValueError(f'Недостъпни оригинал и копие: {target}')
+            return False
+        expected=item.get('sha256')
+        if not expected and source.is_file() and not source.is_symlink():expected=digest(source)
+        if not expected:raise ValueError(f'Липсва еталон за проверка: {target}')
+        stat=target.stat()
+        if stat.st_size!=item['meta'].get('size') or digest(target)!=expected:
+            raise ValueError(f'Непотвърдено копие: {target}')
+        relative=target.relative_to(item['root']).as_posix()
+        with self.store.db() as db:
+            row=db.execute('SELECT fingerprint FROM files WHERE archive=? AND relative=? AND deleted=0',(archive,relative)).fetchone()
+            if row and row[0]==expected:return False
+            if row and row[0]:raise ValueError(f'Друг запис на мястото на копието: {target}')
+            twin=db.execute('SELECT relative FROM files WHERE archive=? AND fingerprint=? AND deleted=0',(archive,expected)).fetchone()
+        if twin:raise ValueError(f'Възможен дубликат, копието е запазено за преглед: {target}')
+        m=dict(item['meta'],size=stat.st_size,mtime=stat.st_mtime_ns)
+        if item.get('extra'):self._import_side(target,item['extra'],m)
+        self.put(archive,target,m,fingerprint=expected)
+        return True
     RESERVE=256*1024**2  # left free on an archive's disk, for the catalogue and the system
     def check_space(self,group):
         """Room for a group of planned copies on every disk they go to, before the first byte."""
@@ -841,16 +875,15 @@ class Catalog:
         if size+self.RESERVE>free:
             raise ValueError(f'Няма достатъчно място на диска на архива ({root}): нужни {size/1e9:.2f} GB, '
                              f'свободни {max(0,free-self.RESERVE)/1e9:.2f} GB. Нищо не е внесено.')
-    def move_originals(self,originals,errors,copies=None,progress=None,fresh=None):
+    def move_originals(self,originals,errors,copies=None,progress=None):
         """Send verified, recorded originals (path -> hash of the archive copy) to the trash.
         ``copies`` maps each original to its archive copy, which is hashed again before
-        the original is removed, unless ``fresh`` holds it as just read back from the disk
-        (target -> size, mtime, sha256) and it is unchanged since. The reference records are
+        the original is removed. The reference records are
         read again here, once, since the import may have changed them. Problems are per file;
         such originals stay in place."""
         if not originals:return 0
         try:
-            outcome=self.source_cleanup.discard(list(originals),'Преместени при внасяне',expected=originals,copies=copies,progress=progress,fresh=fresh)
+            outcome=self.source_cleanup.discard(list(originals),'Преместени при внасяне',expected=originals,copies=copies,progress=progress)
             errors.extend(outcome['errors']);return outcome['removed']
         except InterruptedError:
             raise
@@ -883,9 +916,9 @@ class Catalog:
                 report(started=started, copied=copied, verifying=verifying, done=index-1, total=count)
             progress(50+49*(index-1)//count,100,f'Проверка и преместване на оригиналите · {index}/{count}')
         # The copies of a group, made by Storage.dll (Rust/Storage/src/copy.rs) on several threads:
-        # each source read once, its copy written to the disk, read back and published without
+        # each source compared with the recorded hash, read back and published without
         # replacing anything; then their records. A planned file not copied yet left nothing behind.
-        planned=[];planned_fingerprints=set();reserved=set();real_roots={};copy_roots={}
+        planned=[];planned_size=0;planned_fingerprints=set();reserved=set();real_roots={};copy_roots={}
         listings={}  # target folder -> names in it (casefolded), read once per group
         def taken(candidate):
             folder=str(candidate.parent).casefold()
@@ -897,7 +930,7 @@ class Catalog:
             """free_name, also free of the names planned for this group. A name taken after the
             folder was read is still never replaced: Storage.dll then takes the next free one."""
             candidate,number=target,1
-            while str(candidate).casefold() in reserved or taken(candidate):
+            while str(candidate).casefold() in reserved or taken(candidate) or taken(companion_path(candidate)):
                 number+=1;candidate=target.with_name(f'{target.stem} ({number}){target.suffix}')
             reserved.add(str(candidate).casefold());return candidate
         def place(group):
@@ -920,86 +953,61 @@ class Catalog:
             order={id(p):n for n,p in enumerate(group)}
             return sorted(kept,key=lambda p:order[id(p)])
         def copy_group():
-            nonlocal copied
+            nonlocal planned_size
             if not planned:return
-            group=place(planned[:]);planned.clear()
+            group=place(planned);planned.clear();planned_size=0
             if not group:return
+            for ident in {plan['archive'] for plan in group}:
+                if self.copy_root(ident)!=copy_roots[ident]:raise ValueError('Архивът е преместен по време на вноса.')
             self.check_space(group)
             workers=self.settings.value['workers']
             if hasattr(cancel,'width'):workers=max(1,cancel.width(workers,group[0]['root']))
             journal=self.journal.open([dict(archive=p['archive'],root=str(p['root']),source=str(p['source']),target=str(p['target']),
                                             sha256=p['sha256'],meta=p['meta'],extra=p['extra']) for p in group])
-            # Copies whose originals stay are recorded at once and read back from the disk later, in
-            # the background (verify_copies); before an original is removed its copy is read back first.
-            verify=any(p['moving'] for p in group)
-            unverified=[]
-            try:
-                results,stopped=storage_native.copy_many(group,workers,cancel,verify=verify,journal=journal)
-                reserved.clear();planned_fingerprints.clear();listings.clear()  # published now, or free again; refilled below for this group's copies
-                record_group(group,results,unverified)
-            finally:
-                batch.flush()  # the records of this group: then its journal is no longer needed
-                unverified=[u for u in unverified if Path(u['target']).exists()]  # a copy whose record failed is gone
-                if unverified:self.journal.verify(journal,unverified);self.verify_later()
-                else:self.journal.close(journal)
+            results,stopped=storage_native.copy_many(group,workers,cancel,journal=journal)
+            reserved.clear();planned_fingerprints.clear();listings.clear()
+            before=len(errors)
+            record_group(group,results)
+            batch.flush()
+            if len(errors)==before:self.journal.close(journal)
             if stopped:raise InterruptedError()
-        def record_group(group,results,unverified):
+        def record_group(group,results):
             nonlocal copied
             for plan,result in zip(group,results):
                 if result is None:continue  # not reached before the stop: nothing was written
                 source,m=plan['source'],plan['meta']
                 if 'error' in result:errors.append(dict(path=str(source),problem=result['error']));continue
                 target=Path(result['target']);sha=result['sha256']
-                if batch.seen(plan['archive'],sha) or (plan['archive'],sha) in planned_fingerprints or (plan['sha256'] is None and self.duplicate(plan['archive'],source,sha,lookup)):
-                    # Hashed only while copied: a duplicate shows now. The copy is this import's own,
-                    # just published and not recorded: it goes, the original stays.
-                    target.unlink(missing_ok=True);duplicates.append(str(source));continue
-                planned_fingerprints.add((plan['archive'],sha))
                 try:
                     m.update(size=result['size'],mtime=result['mtime'])
                     if plan['extra']:
-                        side=companion_path(target);atomic_json(side,plan['extra']);m['companionMtime']=side.stat().st_mtime_ns
+                        self._import_side(target,plan['extra'],m)
                 except OSError as error:
-                    target.unlink(missing_ok=True);companion_path(target).unlink(missing_ok=True)
                     errors.append(dict(path=str(source),problem=str(error)));continue
-                batch.add(plan['archive'],(target,m,None,sha,None),source,target,True,plan['moving'])
-                if result.get('verified'):fresh[str(target)]=(result['size'],result['mtime'],sha)
-                else:unverified.append(dict(archive=plan['archive'],root=str(plan['root']),target=str(target),source=str(source),
-                                            sha256=sha,size=result['size'],mtime=result['mtime'],meta=m))
+                batch.add(plan['archive'],(target,m,None,sha,None),source,target,plan['moving'])
                 copied+=result['size']
-        fresh={}  # archive copies just read back from the disk: target -> (size, mtime, sha256)
         if forced_archive and not checkpoint:self.check_import_space(forced_archive,paths)
         # Headers and SHA-256 are read ahead in parallel; copies and records follow in the given order.
-        # A file whose size no record has cannot be a duplicate of an archived one: its SHA-256 is
-        # computed while it is copied, so it is read only once, and two such files of this import
-        # that turn out the same are caught after the copy (copy_group). Imports that need the hash
-        # before anything is written (reference and shared archives, resumable imports) still read
-        # it ahead.
-        hash_all=bool(checkpoint) or bool(forced_archive and (self.is_reference(forced_archive) or (self.shared_sources and (sources.get(forced_archive) or self.shared_sources.get(forced_archive)))))
-        needed=set()
-        if not hash_all:
-            with self.store.db() as db:needed={r[0] for r in db.execute('SELECT DISTINCT size FROM files WHERE deleted=0')}
+        # Every journal needs an independent fingerprint even if the source goes offline.
         def read_ahead(source):
             try:
                 if source.suffix.lower() not in IMAGES or source.is_symlink():raise ValueError('Неподдържан файл.')
                 meta=metadata(source)
                 side=companion_path(source)  # its metadata file, read here on the worker too
                 companion=read_json(side,{}) if side.exists() else {}
-                return dict(meta=meta,fingerprint=digest(source) if hash_all or meta.get('size') in needed else None,companion=companion)
+                return dict(meta=meta,fingerprint=digest(source),companion=companion)
             except Exception as error:return dict(error=str(error))
         with self.store.db() as lookup,contextlib.closing(Ahead(in_order(read_ahead,[Path(p) for p in paths],self.settings.value['workers'],cancel),512)) as ahead:
             try:
                 for index,(source,ready) in enumerate(ahead,1):
                     if cancel.is_set():raise InterruptedError()
-                    if len(planned)>=256 or sum(p['meta'].get('size',0) for p in planned)>=2*1024**3:copy_group()
+                    if len(planned)>=256 or planned_size>=2*1024**3:copy_group()
                     try:
                         if 'error' in ready:raise ValueError(ready['error'])
                         m=ready['meta'];fingerprint=ready['fingerprint']
                         archive=forced_archive or archive_for(self.settings.value['archives'],m['kind'])
                         reached.add(archive)
                         self.check_format(archive,source)
-                        if fingerprint is None and (self.is_reference(archive) or (self.shared_sources and (sources.get(archive) or self.shared_sources.get(archive)))):
-                            fingerprint=digest(source)  # these record the original itself: its hash first
                         if self.shared_sources and (sources.get(archive) or self.shared_sources.get(archive)):
                             remote_ids,duplicate=self.shared_sources.import_file(archive,source,fingerprint,context,sources.get(archive))
                             imported.extend(remote_ids)
@@ -1019,8 +1027,8 @@ class Catalog:
                             if referenced is None:referenced=self.source_cleanup.referenced()  # read once for the batch, not per file
                             self.source_cleanup.refuse(source,referenced)
                         with self.operation_lock:
-                            # Without a hash the size alone proves the file new (see read_ahead).
-                            if fingerprint is not None and (batch.seen(archive,fingerprint) or (archive,fingerprint) in planned_fingerprints or self.duplicate(archive,source,fingerprint,lookup)):duplicates.append(str(source));continue
+                            if batch.seen(archive,fingerprint) or (archive,fingerprint) in planned_fingerprints or self.duplicate(archive,source,fingerprint,lookup):
+                                duplicates.append(str(source));continue
                             for key in ('object','telescope','night'):
                                 if context.get(key):m[key]=context[key]
                             for key in ('sourceNights','sourceFiles','kind','provenanceOverride','sourceStackCount','telescopes','sourceStacks','combination','processing'):
@@ -1043,59 +1051,27 @@ class Catalog:
                                 if kept:m['importContext']=kept
                                 batch.add(archive,(source,m,None,fingerprint,rel),source)
                                 continue
+                            extra=ready['companion']
+                            if not isinstance(extra,dict):raise ValueError('Невалидни придружаващи метаданни.')
+                            if source.suffix.lower() not in FITS:extra.setdefault('created',m.get('created'))
+                            if context:extra.update({k:m[k] for k in ('object','telescope','night','sourceFiles','sourceNights','kind','provenanceOverride','sourceStackCount','telescopes','sourceStacks','combination','processing') if k in m})
+                            if file_tag:extra['tag']=file_tag
+                            if chosen:extra['manual']=chosen;extra['manualSort']=True
                             if not checkpoint:
-                                # Copied by Storage.dll with the next group (copy_group below), which
-                                # also gives its path (place) and refuses a link on the way into the
-                                # archive (within() of runtime.py).
                                 if root not in real_roots:real_roots[root]=root.resolve(strict=True)
-                                extra=ready.get('companion',{})  # read ahead with the header (read_ahead)
-                                if source.suffix.lower() not in FITS:extra.setdefault('created',m.get('created'))
-                                if context:extra.update({k:m[k] for k in ('object','telescope','night','sourceFiles','sourceNights','kind','provenanceOverride','sourceStackCount','telescopes','sourceStacks','combination','processing') if k in m})
-                                if file_tag:extra['tag']=file_tag
-                                if chosen:extra.update(manual=chosen,manualSort=True)
                                 planned.append(dict(archive=archive,root=real_roots[root],source=source,target=None,sha256=fingerprint,meta=m,extra=extra,moving=moving))
-                                if fingerprint is not None:planned_fingerprints.add((archive,fingerprint))
+                                planned_size+=m['size'];planned_fingerprints.add((archive,fingerprint))
                                 continue
                             target=root/destination(self.settings,archive,m,source.name)
-                            target.parent.mkdir(parents=True,exist_ok=True)
-                            target=free_name(target)
                             target=within(root,target.relative_to(root).as_posix(),existing=False)
-                            temporary=target.with_name('.astroarchive-'+uuid.uuid4().hex+'.partial')
-                            owned=False
-                            try:
-                                if checkpoint:
-                                    target=checkpoint(source,target,fingerprint)
-                                else:
-                                    shutil.copy2(source,temporary)
-                                    if digest(temporary)!=fingerprint:raise OSError('Неуспешна проверка на копието.')
-                                    # Link the verified same-volume copy atomically where supported.
-                                    # Existing names are never replaced; other filesystems use an exclusive copy.
-                                    try:os.link(temporary,target);owned=True
-                                    except FileExistsError:raise
-                                    except OSError:
-                                        with target.open('xb') as output:
-                                            owned=True
-                                            with temporary.open('rb') as input_:shutil.copyfileobj(input_,output,4*1024*1024)
-                                m.update(size=target.stat().st_size,mtime=target.stat().st_mtime_ns)
-                                source_side=companion_path(source)
-                                extra=read_json(source_side,{}) if source_side.exists() else {}
-                                if source.suffix.lower() not in FITS:extra.setdefault('created',m.get('created'))
-                                if context:extra.update({k:m[k] for k in ('object','telescope','night','sourceFiles','sourceNights','kind','provenanceOverride','sourceStackCount','telescopes','sourceStacks','combination','processing') if k in m})
-                                if file_tag:extra['tag']=file_tag
-                                if chosen:extra.update(manual=chosen,manualSort=True)
-                                if extra:
-                                    side=companion_path(target);atomic_json(side,extra);m['companionMtime']=side.stat().st_mtime_ns
-                                batch.add(archive,(target,m,None,fingerprint,None),source,target,owned,moving)
-                                copied += m['size']
-                            except BaseException:
-                                if owned:target.unlink(missing_ok=True);companion_path(target).unlink(missing_ok=True)
-                                # Keep a complete temporary copy for disk-full recovery.
-                                if temporary.exists() and temporary.stat().st_size==source.stat().st_size:
-                                    recovery=self.store.folder/'Recovery';recovery.mkdir(exist_ok=True)
-                                    saved=recovery/(uuid.uuid4().hex+'-'+source.name);shutil.copy2(temporary,saved)
-                                    atomic_json(saved.with_suffix(saved.suffix+'.json'),dict(source=str(source),destination=str(target)))
-                                raise
-                            finally:temporary.unlink(missing_ok=True)
+                            target.parent.mkdir(parents=True,exist_ok=True)
+                            target=reserve(target)
+                            target=checkpoint(source,target,fingerprint)
+                            m.update(size=target.stat().st_size,mtime=target.stat().st_mtime_ns)
+                            if extra:
+                                self._import_side(target,extra,m)
+                            batch.add(archive,(target,m,None,fingerprint,None),source,target,moving)
+                            copied+=m['size']
                     except Exception as error:errors.append(dict(path=str(source),problem=str(error)))
                     finally:
                         if report:
@@ -1113,7 +1089,9 @@ class Catalog:
             if report:
                 report(started=started, copied=copied, verifying=verifying, done=0, total=len(originals))
             progress(50,100,'Подготовка за преместване на оригиналите')
-        moved=self.move_originals(originals,errors,copies,progress=move_progress,fresh=fresh)
+        if originals:
+            for ident in copy_roots:self._check_archive(ident,copy_roots[ident])
+        moved=self.move_originals(originals,errors,copies,progress=move_progress)
         self.remember_mode(reached,mode)
         for archive in touched:self.browse.cache.pop(archive,None)
         self.events.emit('archive.changed');self.events.emit('archive.summary.changed')
@@ -1168,7 +1146,7 @@ class Catalog:
                             if referenced is None:referenced=self.source_cleanup.referenced()  # read once for the batch, not per file
                             self.source_cleanup.refuse(source,referenced)
                         with self.operation_lock:
-                            if batch.seen(archive,fingerprint) or lookup.execute('SELECT 1 FROM assets WHERE archive=? AND deleted=0 AND fingerprint=?',(archive,fingerprint)).fetchone():duplicates.append(str(source));continue
+                            if batch.seen(archive,fingerprint) or self.duplicate(archive,source,fingerprint,lookup,'assets'):duplicates.append(str(source));continue
                             image_meta=dict(meta,kind='frame',headers={})
                             if reference:
                                 rel=self.free_relative('assets',archive,(destination(self.settings,archive,image_meta,source.name).parent/'Материали'/component(source.name)).as_posix(),batch.taken(archive))
@@ -1177,45 +1155,39 @@ class Catalog:
                             folder=root/destination(self.settings,archive,image_meta,source.name).parent/'Материали'
                             target=folder/component(source.name)
                             target=free_name(target)
-                            folder.mkdir(parents=True,exist_ok=True)
                             target=within(root,target.relative_to(root).as_posix(),existing=False)
-                            temporary=target.with_name('.astroarchive-'+uuid.uuid4().hex+'.partial')
-                            owned=False
                             if checkpoint:
+                                folder.mkdir(parents=True,exist_ok=True)
                                 target=checkpoint(source,target,fingerprint)
                             else:
-                                try:
-                                    shutil.copy2(source,temporary)
-                                    if digest(temporary)!=fingerprint:raise OSError('Неуспешна проверка на копието.')
-                                    try:os.link(temporary,target);owned=True
-                                    except FileExistsError:raise
-                                    except OSError:
-                                        with target.open('xb') as output,temporary.open('rb') as input_:owned=True;shutil.copyfileobj(input_,output,4*1024*1024)
-                                finally:temporary.unlink(missing_ok=True)
+                                from Core.storage_native import copy_many
+                                results,stopped=copy_many([dict(source=source,target=target,root=root,sha256=fingerprint)],1,cancel)
+                                if stopped and not results[0]:raise InterruptedError()
+                                result=results[0]
+                                if 'error' in result:raise OSError(result['error'])
+                                target=Path(result['target'])
                             stat=target.stat();meta.update(size=stat.st_size,mtime=stat.st_mtime_ns,sourceName=source.name)
-                            batch.add(archive,(target,meta,None,fingerprint,None),source,target,owned,moving)
+                            batch.add(archive,(target,meta,None,fingerprint,None),source,target,moving)
                     except Exception as error:errors.append(dict(path=str(source),problem=str(error)))
                     finally:progress(index,len(items),'Внасяне на материалите')
             finally:batch.flush()  # copies already made keep their records when the import is cancelled
+        if originals:
+            for ident in reached:
+                if not self.is_reference(ident):self.copy_root(ident)
         moved=self.move_originals(originals,errors,copies)
         self.remember_mode(reached,mode)
         if imported:self.events.emit('archive.changed')
         self.store.history('import.assets',imported=imported,duplicates=duplicates,errors=errors,moved=moved)
         return dict(imported=imported,duplicates=duplicates,errors=errors,moved=moved)
-    def archived(self,fingerprint,outside=None,owned=False):
-        """Whether an exact copy (same SHA-256) is listed in any local archive.
-
-        ``outside`` ignores copies inside that folder: a reference archive points at
-        the original itself, which is no separate copy of it. ``owned`` counts only
-        copies the program keeps itself, so reference archives are skipped."""
-        return self.archived_path(fingerprint,outside,owned) is not None
     def archived_path(self,fingerprint,outside=None,owned=False):
         outside=Path(outside).resolve() if outside is not None else None
         with self.store.db() as db:
             for table in ('files','assets'):
                 for row in db.execute(f'SELECT archive,relative,size FROM {table} WHERE deleted=0 AND fingerprint=?',(fingerprint,)):
                     try:
-                        if owned and self.is_reference(row['archive']):continue
+                        if owned:
+                            if self.is_reference(row['archive']):continue
+                            self.copy_root(row['archive'])
                         path=self.resolve(row['archive'],row['relative'])
                         if outside is not None and path.resolve().is_relative_to(outside):continue
                         if path.stat().st_size==row['size']:return path
@@ -1226,14 +1198,25 @@ class Catalog:
         from Backend.Archive.sources.cleanup import SourceCleanup
         return self.__dict__.setdefault('_source_cleanup',SourceCleanup(self))
     def decide(self,ids,decision):
-        """None takes the decision away: the frame is as if never judged."""
         if decision not in ('approved','excluded','review',None):raise ValueError('Невалидно решение.')
-        with self.store.db() as db:
-            for ident in ids:
-                self.record(ident)
-                if decision is None:db.execute('DELETE FROM decisions WHERE file=?',(ident,))
-                else:db.execute('INSERT OR REPLACE INTO decisions VALUES(?,?,?)',(ident,decision,time.time()))
-        return dict(updated=len(ids))
+        ids=list(dict.fromkeys(ids))
+        if any(ident.startswith('shared-') for ident in ids):raise ValueError('Споделените кадри се оценяват от хоста.')
+        keys=json.dumps(ids)
+        with self.operation_lock,self.store.db() as db:
+            count=db.execute('SELECT count(*) FROM files WHERE deleted=0 AND id IN (SELECT value FROM json_each(?))',(keys,)).fetchone()[0]
+            if count!=len(ids):raise FileNotFoundError('Липсва кадър от избора.')
+            if decision is None:
+                db.execute('DELETE FROM decisions WHERE file IN (SELECT value FROM json_each(?))',(keys,))
+            else:
+                db.execute('INSERT OR REPLACE INTO decisions SELECT value,?,? FROM json_each(?)',(decision,time.time(),keys))
+        return dict(updated=count)
+    @contextlib.contextmanager
+    def _pause_scan(self,archive):
+        lock=self.scan_locks.setdefault(archive,threading.Lock())
+        if not lock.acquire(False):raise ValueError('Този архив се обновява. Изчакай проверката.')
+        try:yield
+        finally:lock.release()
+
     def decisions(self,ids):
         with self.store.db() as db:
             return dict(db.execute('SELECT file,decision FROM decisions WHERE file IN (SELECT value FROM json_each(?))',(json.dumps(list(ids)),)).fetchall())
@@ -1265,15 +1248,15 @@ class Catalog:
 
     def material(self,archive,relative):
         """The record of a file that is not an image; for a kind the archive does not record, a new one."""
-        with self.store.db() as db:row=db.execute('SELECT id,meta FROM assets WHERE archive=? AND relative=? AND deleted=0',(archive,relative)).fetchone()
-        return dict(id=row['id'] if row else uuid.uuid4().hex,archive=archive,relative=relative,meta=json.loads(row['meta']) if row else {},material=True)
+        with self.store.db() as db:row=db.execute('SELECT id,meta,fingerprint FROM assets WHERE archive=? AND relative=? AND deleted=0',(archive,relative)).fetchone()
+        return dict(id=row['id'] if row else uuid.uuid4().hex,archive=archive,relative=relative,meta=json.loads(row['meta']) if row else {},material=True,indexed=bool(row),fingerprint=row['fingerprint'] if row else None)
 
     @staticmethod
     def free_places(db,archive,relatives):
         """Deleted records give their places to new files. The id stays, with the decision and the groups
         tied to it, and restore() puts the record back in its place."""
         for table in ('files','assets'):
-            db.executemany(f"UPDATE {table} SET relative='.astroarchive-trash/'||id WHERE archive=? AND relative=? AND deleted=1",[(archive,r) for r in relatives])
+            db.execute(f"UPDATE {table} SET relative='.astroarchive-retired/'||id WHERE archive=? AND relative IN (SELECT value FROM json_each(?)) AND deleted=1",(archive,json.dumps(relatives)))
 
     @staticmethod
     def _set_deleted(db,row,deleted):
@@ -1299,14 +1282,22 @@ class Catalog:
             raise ValueError('Споделените оригинали се преместват в кошчето от хоста.')
         result=[] if result is None else result;folder=self.store.folder/'Trash';folder.mkdir(exist_ok=True)
         total=len(ids)+len(materials)
+        if protection:=getattr(self,'protection',None):
+            protection.guard_selection(ids,materials)
         for index,item in enumerate((*ids,*materials),1):
             if cancel is not None and cancel.is_set():
                 if result:self.events.emit('archive.changed')
                 raise InterruptedError('Преместването в кошчето е спряно.')
-            with self.operation_lock:
-                if isinstance(item,str):self.require_unlocked([item]);row=self.record(item);source=self.path(item)
-                else:row=self.material(*item);source=self.resolve(*item);row['size']=source.stat().st_size
-                original_hash=digest(source);entry=uuid.uuid4().hex
+            with self.operation_lock,contextlib.ExitStack() as locks:
+                if isinstance(item,str):
+                    self.require_unlocked([item]);row=self.record(item)
+                else:row=self.material(*item)
+                locks.enter_context(self._pause_scan(row['archive']))
+                if not self.is_reference(row['archive']):self.copy_root(row['archive'])
+                source=self.resolve(row['archive'],row['relative']);original_hash=digest(source);entry=uuid.uuid4().hex
+                if row.get('material'):row['size']=source.stat().st_size
+                if row.get('fingerprint') and row['fingerprint']!=original_hash:
+                    raise ValueError('Съдържанието на кадъра е променено. Провери архива преди изтриване.')
                 side=companion_path(source)
                 manifest=dict(id=entry,file=row,hash=original_hash,originalName=source.name,created=time.time(),
                               sideHash=digest(side) if side.exists() else None,**(dict(kind='material') if row.get('material') else {}))
@@ -1319,8 +1310,12 @@ class Catalog:
                 with zipfile.ZipFile(temporary,'x',zipfile.ZIP_DEFLATED,compresslevel=3,allowZip64=True) as archive:
                     archive.write(source,'image'+source.suffix)
                     if side.exists():archive.write(side,'metadata.json')
+                with temporary.open('r+b') as stream:os.fsync(stream.fileno())
+                zip_hash=digest(temporary)
                 with zipfile.ZipFile(temporary) as archive:
-                    if archive.testzip() is not None:raise OSError('Повредено копие в кошчето.')
+                    # Reading each member to EOF verifies its ZIP CRC as well.
+                    if archive.namelist()!=['image'+source.suffix]+(['metadata.json'] if manifest['sideHash'] else []):
+                        raise OSError('Списъкът с файлове в кошчето се промени.')
                     if manifest['sideHash']:
                         with archive.open('metadata.json') as metadata:
                             if hashlib.file_digest(metadata,'sha256').hexdigest()!=manifest['sideHash']:
@@ -1328,13 +1323,13 @@ class Catalog:
                     with archive.open(archive.namelist()[0]) as stream:
                         if hashlib.file_digest(stream, 'sha256').hexdigest() != original_hash:
                             raise OSError('Кошчето не съвпада с оригинала.')
-                with temporary.open('r+b') as stream:os.fsync(stream.fileno())
-                os.replace(temporary,target)
+                os.rename(temporary,target)
                 with self.store.db() as db:db.execute('INSERT INTO trash VALUES(?,?,?)',(entry,json.dumps(manifest,ensure_ascii=False),'staged'))
-                if digest(source)!=original_hash or (digest(side) if side.exists() else None)!=manifest['sideHash']:
-                    raise OSError('Кадърът или метаданните са променени. Оригиналът е запазен.')
-                source.unlink()
-                if manifest['sideHash']:side.unlink(missing_ok=True)
+                from Core.storage_native import remove_verified
+                if (digest(side) if side.exists() else None)!=manifest['sideHash']:
+                    raise OSError('Метаданните са променени. Оригиналът е запазен.')
+                remove_verified(source,target,original_hash,zip_sha256=zip_hash)
+                if manifest['sideHash']:remove_verified(side,target,manifest['sideHash'],zip_sha256=zip_hash)
                 with self.store.db() as db:
                     self._set_deleted(db,row,1);db.execute("UPDATE trash SET state='trashed' WHERE id=?",(entry,))
                 result.append(entry)
@@ -1399,7 +1394,7 @@ class Catalog:
         if (not re.fullmatch('[0-9a-f]{32}',ident) or manifest.get('folder')!=self.TRASH_FOLDER+'/'+ident
                 or not archive or archive!=(manifest.get('file') or {}).get('archive')):
             raise ValueError('Невалиден запис в кошчето.')
-        root=self.root(archive);trash=within(root,self.TRASH_FOLDER,existing=False)
+        root=self.copy_root(archive);trash=within(root,self.TRASH_FOLDER,existing=False)
         folder=trash/(('purge-' if purging else '')+ident)
         for path in (trash,folder):
             if path.is_symlink() or path.is_junction():raise ValueError('Невалиден запис в кошчето.')
@@ -1422,19 +1417,21 @@ class Catalog:
         with self.store.db() as db:
             return [dict(row) for row in db.execute("""SELECT id,state,json_extract(manifest,'$.kind') AS kind,
                 json_extract(manifest,'$.originalName') AS name,json_extract(manifest,'$.created') AS created,
-                json_extract(manifest,'$.file.relative') AS path,json_extract(manifest,'$.file.size') AS size FROM trash""")]
+                json_extract(manifest,'$.file.relative') AS path,json_extract(manifest,'$.file.size') AS size,
+                coalesce(json_array_length(manifest,'$.items'),1) AS itemCount FROM trash""")]
     def restore(self,entry):
-        with self.operation_lock:
+        with self.operation_lock,contextlib.ExitStack() as locks:
             if not entry:raise ValueError('Избери запис в кошчето.')
             manifest=next(iter(self.trash_list(entry)),None)
             if not manifest:raise ValueError('Непознат запис в кошчето.')
             if manifest.get('kind')=='source':return self.source_cleanup.restore(manifest)
             row=manifest['file'];reference=self.is_reference(row['archive'])
+            locks.enter_context(self._pause_scan(row['archive']))
             if reference:
                 location=row['meta'].get('location')
                 if not location:raise ValueError('Липсва мястото на оригинала.')
                 target=Path(location)
-            else:root=self.root(row['archive']);target=within(root,row['relative'],existing=False)
+            else:root=self.copy_root(row['archive']);target=within(root,row['relative'],existing=False)
             target.parent.mkdir(parents=True,exist_ok=True)
             in_place=manifest.get('storage')=='folder'
             if manifest['state']=='purging':raise ValueError('Записът се изтрива окончателно. Изпразни кошчето, за да завърши.')
@@ -1471,19 +1468,19 @@ class Catalog:
                         self._restore_member(archive,member,path,sha)
             meta=dict(row['meta'],size=target.stat().st_size,mtime=target.stat().st_mtime_ns)
             side=companion_path(target);meta['companionMtime']=side.stat().st_mtime_ns if side.exists() else 0
-            relative=None
-            if reference:
-                relative=row['relative']
-                with self.store.db() as db:taken=db.execute('SELECT 1 FROM files WHERE archive=? AND relative=? AND id!=? AND deleted=0',(row['archive'],relative,row['id'])).fetchone()
-                if taken:relative=self.free_relative('files',row['archive'],relative)  # never overwrite another active file
-            with self.store.db() as db:  # a record that gave its place to another file takes it back
-                table='assets' if row.get('material') else 'files'
-                if db.execute(f'SELECT 1 FROM {table} WHERE id=? AND relative=?',(row['id'],'.astroarchive-trash/'+row['id'])).fetchone():
-                    self.free_places(db,row['archive'],[row['relative']])
-                    db.execute(f'UPDATE OR IGNORE {table} SET relative=? WHERE id=?',(row['relative'],row['id']))
-            if not row.get('material'):self.put(row['archive'],target,meta,fingerprint=manifest['hash'],relative=relative)
+            relative=row['relative']
+            table='assets' if row.get('material') else 'files'
             with self.store.db() as db:
-                if row.get('material'):self._set_deleted(db,row,0)
+                params=(row['archive'],relative,row['id'])
+                taken=db.execute(f'SELECT 1 FROM {table} WHERE archive=? AND relative=? AND id!=? AND deleted=0',params).fetchone()
+                if taken:
+                    if not reference:raise FileExistsError('Друг запис заема старото място.')
+                    relative=self.free_relative(table,row['archive'],relative)
+                else:
+                    db.execute(f"UPDATE {table} SET relative='.astroarchive-retired/'||id WHERE archive=? AND relative=? AND id!=? AND deleted=1",params)
+                restored=db.execute(f'UPDATE {table} SET relative=?, size=?,mtime=?,meta=?,fingerprint=?,deleted=0 WHERE id=? AND archive=? AND (deleted=1 OR (relative=? AND (fingerprint IS NULL OR fingerprint=?)))',
+                    (relative,meta['size'],meta['mtime'],json.dumps(meta,ensure_ascii=False),manifest['hash'],row['id'],row['archive'],relative,manifest['hash']))
+                if restored.rowcount!=1 and not (row.get('material') and not row.get('indexed',True)):raise ValueError('Липсва оригиналният запис за възстановяване.')
                 db.execute('DELETE FROM trash WHERE id=?',(entry,))
             if in_place:
                 with contextlib.suppress(OSError):archive_path.rmdir()  # empty by now; anything else stays
@@ -1494,7 +1491,16 @@ class Catalog:
         if confirmed is not True:raise ValueError('Необходимо е отделно потвърждение за окончателно изтриване.')
         count=0
         with self.operation_lock:
-            for m in self.trash_list(entry):
+            if isinstance(entry, list):
+                selected = set(entry)
+                entries = [m for m in self.trash_list() if m['id'] in selected]
+                if len(entries) != len(selected):
+                    raise ValueError('Кошчето е променено. Избери файловете отново.')
+            else:
+                entries = self.trash_list(entry)
+            if protection:=getattr(self,'protection',None):
+                protection.guard_purge(entries)
+            for m in entries:
                 # A purge already confirmed and begun ('purging') is finished by the next one.
                 if m['state'] not in ('trashed','purging') and entry is None:continue
                 group_request(self.settings.core,trash=dict(action='purge',state='trashed' if m['state']=='purging' else m['state'],confirmed=confirmed))
@@ -1525,6 +1531,7 @@ class Catalog:
             if purging.exists():raise OSError('Предишното изтриване на записа не е завършило.')
             os.rename(folder,purging)
         if m['state']!='purging':
+            if not purging.is_dir():raise FileNotFoundError('Липсва папката на записа в кошчето.')
             with self.store.db() as db:db.execute("UPDATE trash SET state='purging' WHERE id=?",(m['id'],))
         def writable(function,path,error):
             os.chmod(path,0o666)
@@ -1573,7 +1580,7 @@ class Catalog:
                 os.link(partial,path)
     def rename(self,archive,relative,new_name):
         if component(new_name)!=new_name or not new_name:raise ValueError('Невалидно име.')
-        root=self.root(archive);source=within(root,relative)
+        root=self.copy_root(archive);source=within(root,relative)
         if source==root:raise ValueError('Името на корена се сменя от настройките.')
         # The extension stays: without it the program and Windows no longer know what the file is.
         kinds={source.suffix.lower(),Path(new_name).suffix.lower()}
@@ -1582,21 +1589,26 @@ class Catalog:
         if target.exists() and target!=source:raise FileExistsError('Вече има файл или папка с това име.')  # Windows' paths are equal when only the case differs
         source_side=companion_path(source) if source.is_file() else None
         target_side=companion_path(target)
-        if source_side and source_side.exists() and target_side.exists() and target!=source:raise FileExistsError('Вече има метаданни с това име.')
-        old=source.relative_to(root).as_posix();new=target.relative_to(root).as_posix();rows=self.query(dict(archive=archive,relative=old))
-        with self.operation_lock:
-            self.require_unlocked(row['id'] for row in rows)
+        if source_side and target_side.exists() and target!=source:raise FileExistsError('Вече има метаданни с това име.')
+        old=source.relative_to(root).as_posix();new=target.relative_to(root).as_posix()
+        where='archive=? AND deleted=0 AND (relative=? OR (relative>=? AND relative<?))'
+        args=(archive,old,old+'/',old+'0')
+        with self.operation_lock,self._pause_scan(archive):
+            with self.store.db() as db:
+                if db.execute('SELECT 1 FROM files WHERE '+where+' AND id IN (SELECT ref FROM file_locks) LIMIT 1',args).fetchone():
+                    raise ValueError('Има заключени кадри. Първо ги отключи.')
+            moved_side=False
             source.rename(target)
             try:
-                if source_side and source_side.exists():source_side.rename(target_side)
+                if source_side and source_side.exists():source_side.rename(target_side);moved_side=True
                 with self.store.db() as db:
-                    self.free_places(db,archive,[new,*(new+row['relative'][len(old):] for row in rows)])
-                    for row in rows:db.execute('UPDATE files SET relative=? WHERE id=?',(new+row['relative'][len(old):],row['id']))
-                    db.execute("UPDATE OR REPLACE assets SET relative=?||substr(relative,?) WHERE archive=? AND deleted=0 AND substr(relative||'/',1,?)=?",
-                               (new,len(old)+1,archive,len(old)+1,old+'/'))
+                    for table in ('files','assets'):
+                        db.execute(f"UPDATE {table} SET relative='.astroarchive-retired/'||id WHERE archive=? AND deleted=1 AND relative IN "
+                                   f"(SELECT ?||substr(relative,?) FROM {table} WHERE {where})",(archive,new,len(old)+1,*args))
+                        db.execute(f'UPDATE {table} SET relative=?||substr(relative,?) WHERE '+where,(new,len(old)+1,*args))
             except BaseException:
                 target.rename(source)
-                if source_side and target_side.exists():target_side.rename(source_side)
+                if moved_side:target_side.rename(source_side)
                 raise
         self.browse.cache.pop(archive,None)
         self.store.history('rename',archive=archive,old=old,new=new);self.events.emit('archive.changed');return dict(renamed=True,name=target.name)

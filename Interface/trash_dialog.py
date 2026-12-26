@@ -1,5 +1,6 @@
 """Кошче за локалните групи и архивни оригинали."""
 from datetime import datetime
+from Backend.Foundation.protection_manager import MASS
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QShortcut
 from PySide6.QtWidgets import (QDialog,QHBoxLayout,QLabel,QLineEdit,QMessageBox,
@@ -117,7 +118,7 @@ class TrashDialog(QDialog):
                 kind += ' · изтрива се'
             elif r['state']!='trashed':
                 kind += ' · непълен'
-            rows.append((r['created'],r['name'],kind,r['size'],r['path'],('file',r['id'],r['state'])))
+            rows.append((r['created'],r['name'],kind,r['size'],r['path'],('file',r['id'],r['state'],r.get('itemCount',1))))
         for created,title,kind,size,path,data in rows:
             item = Row([title,kind,datetime.fromtimestamp(created).strftime('%d.%m.%Y %H:%M'),size_text(size),path])
             item.setData(0,Qt.UserRole,data)
@@ -135,18 +136,29 @@ class TrashDialog(QDialog):
         what = f'„{items[0].text(0)}“' if len(items)==1 else f'{len(items)} записа ({size_text(sum(item.data(3,Qt.UserRole) or 0 for item in items))})'
         if purge and not confirm(self,'Окончателно изтриване',f'Да премахна ли {what} от кошчето завинаги? Това действие е необратимо.'):
             return
+        total = sum(data[3] if len(data) > 3 else 1 for data in (i.data(0,Qt.UserRole) for i in items))
+        if purge and total >= MASS:
+            from PySide6.QtWidgets import QInputDialog
+            count, accepted = QInputDialog.getText(self, 'Защита от масово изтриване',
+                                                    f'За окончателно изтриване въведи общия брой елементи ({total}).')
+            if not accepted or count.strip() != str(total):
+                return
         chosen,(plans,catalog) = [item.data(0,Qt.UserRole)[:2] for item in items],(self.app.plans,self.app.catalog)
         self.busy = True
         self.buttons()
         self.info.setText('Изтриване…' if purge else 'Възстановяване…')
         def work():
             problems = []
+            if purge:
+                entries = [entry for kind,entry in chosen if kind == 'file']
+                if entries:
+                    catalog.empty_trash(True, entries)
             for kind,entry in chosen:
                 try:
                     if kind=='plan':
                         plans.purge(entry,True) if purge else plans.restore(entry)
-                    else:
-                        catalog.empty_trash(True,entry) if purge else catalog.restore(entry)
+                    elif not purge:
+                        catalog.restore(entry)
                 except Exception as error:  # a damaged ZIP too
                     problems.append(str(error))
             if problems:
