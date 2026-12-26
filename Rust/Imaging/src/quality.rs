@@ -3,6 +3,7 @@
 //! (radius 4σ, 'reflect' edges, sums in f64) — plus the trail search and the noise map of stacks.
 use crate::pool;
 use serde_json::{Value,json};
+use std::borrow::Cow;
 use std::sync::atomic::AtomicBool;
 
 // scipy.ndimage._gaussian_kernel1d(σ, 0, int(4σ+0.5)) from its centre outwards, bit for bit.
@@ -71,41 +72,30 @@ fn reflect(i:isize,n:isize)->usize {
     (if m>=n { 2*n-1-m } else { m }) as usize
 }
 
-/// scipy.ndimage.gaussian_filter of a float32 image: rows (axis 0) then columns, each pass stored
-/// as float32; every sum is centre·w0 + Σ (left+right)·w from the outermost pair inwards.
-fn gaussian(image:&[f32],height:usize,width:usize,half:&[u64],workers:usize)->Result<Vec<f32>,String> {
-    let w:Vec<f64>=half.iter().map(|&b|f64::from_bits(b)).collect();
+/// scipy.ndimage.gaussian_filter of a float32 image: rows (axis 0) then columns, each pass rounded
+/// to float32; every sum is centre·w0 + Σ (left+right)·w from the outermost pair inwards. `w` is half
+/// of the kernel, from its centre outwards. Whole rows are summed at once, which the processor does
+/// several pixels at a time.
+pub(crate) fn gaussian(image:&[f32],height:usize,width:usize,w:&[f64],edge:fn(isize,isize)->usize,workers:usize)->Result<Vec<f32>,String> {
     let r=w.len()-1;
-    let stop=AtomicBool::new(false);
     let block=height.div_ceil(workers*4).max(1);
-    let mut first=vec![0f32;image.len()];
-    let seeds:Vec<(usize,&mut [f32])>=first.chunks_mut(block*width).enumerate().collect();
-    pool::run(workers,seeds,&stop,|(b,part),_|{
-        let mut sum=vec![0f64;width];
-        for (k,row) in part.chunks_mut(width).enumerate() {
-            let y=(b*block+k) as isize;
-            for (s,&v) in sum.iter_mut().zip(&image[y as usize*width..][..width]) { *s=f64::from(v)*w[0]; }
-            for j in (1..=r).rev() {
-                let up=&image[reflect(y-j as isize,height as isize)*width..][..width];
-                let down=&image[reflect(y+j as isize,height as isize)*width..][..width];
-                for x in 0..width { sum[x]+=(f64::from(up[x])+f64::from(down[x]))*w[j]; }
-            }
-            for (o,&s) in row.iter_mut().zip(&sum) { *o=s as f32; }
-        }
-    })?;
     let mut out=vec![0f32;image.len()];
     let seeds:Vec<(usize,&mut [f32])>=out.chunks_mut(block*width).enumerate().collect();
-    pool::run(workers,seeds,&stop,|(b,part),_|{
-        let mut line=vec![0f64;width+2*r];
+    pool::run(workers,seeds,&AtomicBool::new(false),|(b,part),_|{
+        let (mut sum,mut line)=(vec![0f64;width],vec![0f64;width+2*r]);
         for (k,row) in part.chunks_mut(width).enumerate() {
-            let src=&first[(b*block+k)*width..][..width];
-            for (i,o) in line.iter_mut().enumerate() { *o=f64::from(src[reflect(i as isize-r as isize,width as isize)]); }
-            for (x,o) in row.iter_mut().enumerate() {
-                let c=x+r;
-                let mut s=line[c]*w[0];
-                for j in (1..=r).rev() { s+=(line[c-j]+line[c+j])*w[j]; }
-                *o=s as f32;
+            let source=|d:isize|&image[edge((b*block+k) as isize+d,height as isize)*width..][..width];
+            for (s,&v) in sum.iter_mut().zip(source(0)) { *s=f64::from(v)*w[0]; }
+            for j in (1..=r).rev() {
+                for ((s,&up),&down) in sum.iter_mut().zip(source(-(j as isize))).zip(source(j as isize)) { *s+=(f64::from(up)+f64::from(down))*w[j]; }
             }
+            for (o,&s) in line[r..].iter_mut().zip(&sum) { *o=f64::from(s as f32); }
+            for i in (0..r).chain(width+r..width+2*r) { line[i]=line[r+edge(i as isize-r as isize,width as isize)]; }
+            for (s,&v) in sum.iter_mut().zip(&line[r..]) { *s=v*w[0]; }
+            for j in (1..=r).rev() {
+                for ((s,&left),&right) in sum.iter_mut().zip(&line[r-j..]).zip(&line[r+j..]) { *s+=(left+right)*w[j]; }
+            }
+            for (o,&s) in row.iter_mut().zip(&sum) { *o=s as f32; }
         }
     })?;
     Ok(out)
@@ -186,21 +176,23 @@ fn noise_grid(image:&[f32],height:usize,width:usize,workers:usize)->Result<Value
 }
 
 /// "stats": pixel statistics of a 2-D float32 image, and the noise map when "grid" is true.
-/// "spatial": background variation, dark fraction and a bright trail on a reduced copy, given
-/// the sky "background" and "noise".
+/// "spatial": background variation, dark fraction and a bright trail on a copy reduced to block means
+/// (so a thin trail is not stepped over and stands out of a lower noise), given the sky "background" and "noise".
 pub(crate) fn quality(req:&Value,image:&[f32],workers:usize)->Result<Value,String> {
     let (height,width)=(req["height"].as_u64().unwrap_or(0) as usize,req["width"].as_u64().unwrap_or(0) as usize);
     if height==0 || width==0 || image.len()!=height*width { return Err("Invalid size".into()); }
     match req["op"].as_str() {
         Some("stats")=>{
-            let values:Vec<f32>=image.iter().copied().filter(|v|v.is_finite()).collect();
+            let values:Cow<[f32]>=if image.iter().all(|v|v.is_finite()) { image.into() } else { image.iter().copied().filter(|v|v.is_finite()).collect() };
             let mut found=json!({"validPixels":values.len(),"invalidPixels":image.len()-values.len()});
             if !values.is_empty() {
                 let (mean,std)=mean_std(&values,workers);
                 found["mean"]=json!(f64::from(mean));
                 found["stdDev"]=json!(f64::from(std));
-                found["minimum"]=json!(f64::from(values.iter().copied().fold(f32::INFINITY,f32::min)));
-                found["maximum"]=json!(f64::from(values.iter().copied().fold(f32::NEG_INFINITY,f32::max)));
+                let (mut low,mut high)=([f32::INFINITY;16],[f32::NEG_INFINITY;16]);
+                for part in values.chunks(16) { for ((l,h),&v) in low.iter_mut().zip(&mut high).zip(part) { *l=l.min(v); *h=h.max(v); } }
+                found["minimum"]=json!(f64::from(low.into_iter().fold(f32::INFINITY,f32::min)));
+                found["maximum"]=json!(f64::from(high.into_iter().fold(f32::NEG_INFINITY,f32::max)));
             }
             if req["grid"].as_bool()==Some(true) { found["noiseMap"]=noise_grid(image,height,width,workers)?; }
             Ok(found)
@@ -208,16 +200,17 @@ pub(crate) fn quality(req:&Value,image:&[f32],workers:usize)->Result<Value,Strin
         Some("spatial")=>{
             let (background,noise)=(req["background"].as_f64().ok_or("Missing background")?,req["noise"].as_f64().ok_or("Missing noise")?);
             let sky=background as f32;
-            let (sy,sx)=((height/512).max(1),(width/512).max(1));
-            let (h,w)=(height.div_ceil(sy),width.div_ceil(sx));
-            let mut small=Vec::with_capacity(h*w);
-            for y in (0..height).step_by(sy) { for x in (0..width).step_by(sx) { let v=image[y*width+x]; small.push((if v.is_finite() { v } else { sky })-sky); } }
-            let mut blurred=gaussian(&small,h,w,&GAUSS3,workers)?;
+            let step=(height.min(width)/512).max(1);
+            let (h,w)=(height/step,width/step);
+            let mut small=vec![0f32;h*w];
+            crate::display::reduce(image,(height,width,1),None,step,&mut small,workers)?;
+            for v in small.iter_mut() { *v=if v.is_finite() { *v-sky } else { 0.0 }; }
+            let mut blurred=gaussian(&small,h,w,&GAUSS3.map(f64::from_bits),reflect,workers)?;
             let spread=f64::from(percentile(&mut blurred.clone(),95.0)-percentile(&mut blurred,5.0));  // numpy subtracts the float32 percentiles
             let dark=(-4.0*noise) as f32;
             let dark_fraction=small.iter().filter(|&&v|v<dark).count() as f64/small.len() as f64;
-            let broad=gaussian(&small,h,w,&GAUSS8,workers)?;
-            let bright=(15.0*noise) as f32;
+            let broad=gaussian(&small,h,w,&GAUSS8.map(f64::from_bits),reflect,workers)?;
+            let bright=(15.0*crate::plane::noise(&small,h,w,workers)?.unwrap_or(noise)) as f32;  // of the means
             let mask:Vec<bool>=small.iter().zip(&broad).map(|(v,b)|v-b>bright).collect();
             Ok(json!({"backgroundVariation":spread,"darkFraction":dark_fraction,"track":bright_track(&mask,h,w)}))
         }
@@ -246,6 +239,17 @@ mod tests {
         let mut blob=vec![false;h*w];
         for y in 50..120 { for x in 50..120 { blob[y*w+x]=true; } }
         assert!(!bright_track(&blob,h,w));
+    }
+
+    #[test]
+    fn a_thin_slanted_trail_is_found_in_a_large_frame() {
+        let (h,w)=(1600,2400);
+        let mut seed=7u32;
+        let mut image:Vec<f32>=(0..h*w).map(|_|(0..4).map(|_|{ seed^=seed<<13;seed^=seed>>17;seed^=seed<<5; seed as f32/4294967296.0 }).sum::<f32>()*17.32).collect();  // noise 10
+        let ask=|image:&[f32]|quality(&json!({"op":"spatial","height":h,"width":w,"background":34.6,"noise":10.0}),image,4).unwrap()["track"]==true;
+        assert!(!ask(&image));
+        for y in 0..h { let x=400+y*4/5; for k in 0..2 { image[y*w+x+k]+=300.0; } }
+        assert!(ask(&image));
     }
 
     #[test]

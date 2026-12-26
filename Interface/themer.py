@@ -5,7 +5,6 @@ recoloured one whenever a widget gets a new style sheet or is shown. In the red 
 pictures can be tinted red too, so nothing white reaches the eyes at night.
 """
 from __future__ import annotations
-import numpy as np
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QGraphicsEffect
@@ -34,6 +33,7 @@ def restyle(widget):
 class RedTint(QGraphicsEffect):
     """The picture in red only, as bright as it was: black stays black (a colourise filter lit it up)."""
     def draw(self, painter):
+        import numpy as np
         pix = self.sourcePixmap(Qt.LogicalCoordinates)  # PySide returns only the pixmap
         if pix.isNull():
             return

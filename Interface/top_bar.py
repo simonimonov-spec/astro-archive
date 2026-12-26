@@ -11,7 +11,11 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QToolButton, QVBoxLayo
 from Backend.Foundation.branding import APP_NAME, APP_VERSION
 from Interface import icons
 from Interface.worker import background
-from Interface.tool_window import TOOLS
+
+# The tools: name → module, class and the height the window opens with (it opens narrow; its right part comes with results).
+TOOLS = {'Качество на кадрите': ('quality_tool', 'QualityTool', 600), 'Покритие': ('coverage_tool', 'CoverageTool', 520),
+         'Създаване на GIF': ('gif_tool', 'GifTool', 560), 'Plate solver': ('solver_tool', 'SolverTool', 560),
+         'Пусни програма': ('program_tool', 'ProgramTool', 420)}
 
 
 def button(text, tip='', checkable=False, icon=None):

@@ -3,10 +3,10 @@ from __future__ import annotations
 import json, re, threading, time, uuid
 from pathlib import Path
 from Backend.Foundation.runtime import parallel, atomic_json, read_json
-from Backend.Fits.images import pixels, gray,metadata
+from Backend.Fits.images import pixels, metadata
 from Backend.Analysis.grading import VERSION as STANDARD_VERSION, standard_review
 
-VERSION='quality-5-gaussian-green-1'
+VERSION='quality-6-gaussian-green-1'
 
 NOISE_NOTE='Оценки от наличния стак. Мъглявини, градиенти, разтягане и шумопотискане влияят на резултата; броят входни кадри не се възстановява от пикселите.'
 
@@ -16,12 +16,12 @@ def measure(argument):
     import numpy as np
     from Core.imaging_native import frame_statistics,frame_spatial
     from Backend.Analysis.psf import analysis_plane,background_statistics,detect_stars,detection_settings,angular_scale,saturation_level
-    data,header,shape=pixels(path);image,channel=analysis_plane(data,header)
+    data,header,shape=pixels(path);image,channel,measured=analysis_plane(data,header)
     # Pixel statistics, the noise map, background variation and the trail search run in
     # Imaging.dll (Rust/Imaging/src/quality.rs) with the numbers numpy and SciPy gave.
     pixel=frame_statistics(image,grid=kind=='stacks')
     if pixel['validPixels']<100:raise ValueError('Недостатъчно валидни пиксели.')
-    background,noise=background_statistics(image)
+    background,noise=background_statistics(measured)
     settings=detection_settings(detector);stars,candidates=detect_stars(image,background,noise,settings,saturation=saturation_level(header))
     unsaturated=[star for star in stars if not star.get('saturated')]
     metric=lambda key:float(np.mean([star[key] for star in unsaturated])) if unsaturated else None
@@ -55,8 +55,6 @@ def measure_safe(argument):
     try:return measure(argument)
     except Exception as error:return dict(id=argument[0],error=str(error),warnings=[dict(type='unreadable',severity='high',confidence='confirmed',message=str(error))],starList=[],stars=0,transform=None)
 
-from Backend.Analysis.alignment import similarity,register,displayed_transform
-
 def wcs_alignment(source,target):
     """Use existing celestial WCS; reject fields that need a nonlinear warp."""
     if not all(m.get('headers',{}).get('CTYPE1') and m.get('headers',{}).get('CTYPE2') for m in (source,target)):return None
@@ -67,6 +65,7 @@ def wcs_alignment(source,target):
     # Imaging.dll handles TAN/TAN-SIP (every WCS in the archives); astropy the rest
     if not isinstance(found,dict):return None if found is None else (*found,0)
     import numpy as np
+    from Backend.Analysis.alignment import similarity
     from astropy.wcs import WCS
     from astropy.io import fits
     a=WCS(fits.Header(source.get('headers',{}))).celestial;b=WCS(fits.Header(target.get('headers',{}))).celestial
@@ -79,6 +78,7 @@ def wcs_alignment(source,target):
     return (matrix,rms,0) if rms<=.5 else None
 
 def align_safe(argument):
+    from Backend.Analysis.alignment import register
     ident,source,target=argument
     try:
         aligned=register(source,target)
@@ -174,44 +174,53 @@ class Quality:
         return dict(deleted=True,id=ident)
     def run(self,ids,cancel,progress,force=False,kind='frames',detector=None):
         import numpy as np
+        from Backend.Analysis.alignment import displayed_transform
         from Backend.Analysis.psf import detection_settings
         detector=detection_settings(detector);detector_key=json.dumps(detector,sort_keys=True,separators=(',',':'))
         records=sorted([self.catalog.record(i) for i in dict.fromkeys(ids)],key=lambda row:(row['meta'].get('observed',''),row['relative'],row['id']))
         needed=[];results={};signatures={}
         max_pixels = 0
-        for row in records:
-            if hasattr(cancel, 'checkpoint'):
-                cancel.checkpoint()
-            if cancel.is_set():
-                raise InterruptedError()
-            try:
-                path=self.catalog.path(row['id']);stat=path.stat()
-                if not row.get('shared') and (stat.st_size,stat.st_mtime_ns)!=(row['size'],row['mtime']):
-                    self.catalog.put(row['archive'],path,metadata(path));row.update(self.catalog.record(row['id']))
-            except (OSError,ValueError) as error:
-                results[row['id']]=dict(id=row['id'],error=str(error),warnings=[dict(type='unavailable',severity='high',confidence='confirmed',message=str(error))],starList=[],stars=0,transform=None);continue
-            signature=f"{VERSION}:{kind}:{detector_key}:{row['size']}:{row['mtime']}";signatures[row['id']]=signature
-            with self.store.db() as db:saved=db.execute('SELECT result FROM measurements WHERE file=? AND signature=?',(row['id'],signature)).fetchone()
-            if saved and not force:results[row['id']]=json.loads(saved[0])
-            else:
-                needed.append((row['id'],str(path),kind,{k:v for k,v in detector.items() if k!='profile'}))
-                max_pixels = max(max_pixels, int(row['meta'].get('width') or 1) * int(row['meta'].get('height') or 1))
+        def told(low, high, number, count, text):
+            """Part low–high of the bar, `number` of `count` frames through."""
+            progress(low + (high - low) * number // max(1, count), 100, f'{text} · {number}/{count}')
+        with self.store.db() as db:  # opened once: opening it takes longer than reading a frame's result
+            for number, row in enumerate(records):
+                told(0, 15, number, len(records), 'Преглед на готовите измервания')
+                if hasattr(cancel, 'checkpoint'):
+                    cancel.checkpoint()
+                if cancel.is_set():
+                    raise InterruptedError()
+                try:
+                    path=self.catalog.path(row['id']);stat=path.stat()
+                    if not row.get('shared') and (stat.st_size,stat.st_mtime_ns)!=(row['size'],row['mtime']):
+                        self.catalog.put(row['archive'],path,metadata(path));row.update(self.catalog.record(row['id']))
+                except (OSError,ValueError) as error:
+                    results[row['id']]=dict(id=row['id'],error=str(error),warnings=[dict(type='unavailable',severity='high',confidence='confirmed',message=str(error))],starList=[],stars=0,transform=None);continue
+                signature=f"{VERSION}:{kind}:{detector_key}:{row['size']}:{row['mtime']}";signatures[row['id']]=signature
+                saved=db.execute('SELECT result FROM measurements WHERE file=? AND signature=?',(row['id'],signature)).fetchone()
+                if saved and not force:results[row['id']]=json.loads(saved[0])
+                else:
+                    needed.append((row['id'],str(path),kind,{k:v for k,v in detector.items() if k!='profile'}))
+                    size = int(row['meta'].get('width') or 1) * int(row['meta'].get('height') or 1)
+                    # the budget is 32 bytes a pixel, for a colour picture; one plane needs less than half of it
+                    max_pixels = max(max_pixels, size // 2 if row['meta'].get('headers', {}).get('NAXIS') == 2 else size)
         settings = self.catalog.settings
         memory = getattr(cancel, 'memory_mb', settings.value['memoryMb'])
         limit = getattr(cancel, 'workers', settings.value['workers'])
         workers = settings.core.astro_core_analysis_workers(limit, memory, min(max_pixels, 2**64 - 1))
         if not workers:
             raise ValueError(f'Най-големият кадър надхвърля бюджета от {memory} MiB. Освободи памет или увеличи лимита в настройките.')
-        for argument,result in parallel(measure_safe,needed,workers,cancel,processes=True,source=lambda item:item[1]):
+        middle = 15 + 75 * 20 * len(needed) // max(1, 20 * len(needed) + len(records))  # a frame is measured as long as 20 are aligned
+        for number,(argument,result) in enumerate(parallel(measure_safe,needed,workers,cancel,source=lambda item:item[1]),1):
             ident=argument[0];results[ident]=result
             with self.store.db() as db:db.execute('INSERT OR REPLACE INTO measurements VALUES(?,?,?)',(ident,signatures[ident],json.dumps(result,ensure_ascii=False,allow_nan=False)))
-            progress(len(results),2*len(records),'Измерване на кадри с отделни процеси')
+            told(15, middle, number, len(needed), 'Измерване на кадрите')
         ordered=[dict(results[r['id']],name=Path(r['relative']).name,meta=r['meta'],sourceSize=r['size'],sourceMtime=r['mtime'],decision=r.get('decision') or 'approved') for r in records]
         for index,row in enumerate(ordered,1):row['frameIndex']=index
         good=[r for r in ordered if not r.get('error')]
         groups={}
         for r in good:groups.setdefault((r['meta']['object'],r['meta']['telescope'],r['meta']['filter'],r['width'],r['height']),[]).append(r)
-        aligned_count = len(ordered) - len(good)
+        aligned = 0
         for group in groups.values():
             maximum_stars=max(r['stars'] for r in group)
             eligible=[r for r in group if r.get('fwhm') and r['stars']>=maximum_stars/2 and len(r['starList'])>=6]
@@ -220,7 +229,10 @@ class Quality:
             except (ValueError,ArithmeticError):own_wcs=None
             alignment_by_id={reference['id']:(np.eye(3),0,len(reference['starList']),'stars' if len(reference['starList'])>=10 else 'WCS')} if len(reference['starList'])>=10 or own_wcs else {}
             arguments=[(r['id'],dict(r['meta'],starList=r['starList']),dict(reference['meta'],starList=reference['starList'])) for r in group if r is not reference]
-            for (ident,_,_),alignment in parallel(align_safe,arguments,workers,cancel,processes=True):alignment_by_id[ident]=alignment
+            for (ident,_,_),alignment in parallel(align_safe,arguments,workers,cancel):
+                alignment_by_id[ident]=alignment;aligned+=1
+                told(middle, 90, aligned, len(good), 'Подравняване на кадрите')
+            aligned+=1  # the reference
             for r in group:
                 r['weightedFwhm']=r['fwhm']*(3-2*r['stars']/reference['stars']) if r.get('fwhm') and reference['stars'] else None
                 r['reference']=reference['id'];r['referenceFrame']=reference['frameIndex']
@@ -230,14 +242,13 @@ class Quality:
                     matrix,rms,matched,method=alignment;r.update(transform=matrix.tolist(),registrationRms=rms,matchedStars=matched,alignmentMethod=method,
                         **displayed_transform(matrix,r['width'],r['height']))
                 else:r['alignmentNote']='Няма общо координатно решение. Възможен отделен панел на мозайка; качеството се оценява независимо. Не участва в общото покритие.'
-            aligned_count += len(group)
-            progress(len(records)+aligned_count,2*len(records),'Подравняване и обобщаване на качеството')
         token=uuid.uuid4().hex;result=dict(id=token,kind=kind,frames=ordered,created=time.time(),algorithm=VERSION,detector=detector,
             limitations=['Облаци, следи, препятствия и отражения са евристични предложения, а не сигурна физична класификация.','Независим Gaussian PSF: съпоставяй еднакви входни пиксели, канал, прагове и единици. Отделни фитове и открити звезди могат да се различават.'])
         self._standard_review(result)
+        progress(90, 100, 'Записване на доклада')
         if hasattr(cancel,'before_report_write'):
             cancel.before_report_write()
-        self.results[token]=result;atomic_json(self.store.folder/'Reports'/(token+'.json'),result);self.autosave(result)
+        self.results[token]=result;atomic_json(self.store.folder/'Reports'/(token+'.json'),result,'frames');self.autosave(result)
         return result
     def coverage(self,result_id,cancel,progress,ids=None):
         from Backend.Analysis.coverage_products import CoverageProducts

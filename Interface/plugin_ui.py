@@ -14,7 +14,7 @@ copy, opening an archive folder, the settings, another of its fields, or a refre
 from __future__ import annotations
 import math
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLayout,
                                QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -871,8 +871,8 @@ class PluginPlaces(QObject):
                 events(self.app).event.connect(lambda item, form=form, p=p, c=c: self._redraw(form, item, p, c))
                 w.archive.anchor_host.addWidget(strip)
                 self.anchors.append(strip)
-        if getattr(w, 'quality', None) is not None:
-            w.quality._plugins()
+        if 'Качество на кадрите' in w.tools:
+            w.tools['Качество на кадрите']._plugins()
         self._activate_archive()
 
     @staticmethod

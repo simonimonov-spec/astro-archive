@@ -3,6 +3,7 @@
 //! the fit is our own bounded Levenberg–Marquardt, so the results agree with SciPy's within a small
 //! tolerance, not bit for bit (see Workspace/stars-parity.py).
 use serde_json::{Value,json};
+use std::borrow::Cow;
 use std::sync::atomic::AtomicBool;
 use crate::pool;
 
@@ -16,8 +17,7 @@ fn kernel(sigma:f64)->Vec<f64> {
     all[radius as usize..].iter().map(|v|v/sum).collect()
 }
 
-/// scipy "mirror" edge (d c b | a b c d | c b a) and "reflect" edge (d c b a | a b c d | d c b a).
-fn mirror(i:isize,n:isize)->usize { crate::display::mirror(i,n) }
+/// scipy "reflect" edge (d c b a | a b c d | d c b a).
 fn reflect(i:isize,n:isize)->usize { if i<0 { (-i-1) as usize } else if i>=n { (2*n-1-i) as usize } else { i as usize } }
 
 /// One symmetric correlation tap sum, in SciPy's order: centre, then the farthest pair first.
@@ -26,56 +26,6 @@ fn tap(w:&[f64],at:impl Fn(isize)->f64)->f64 {
     let mut sum=at(0)*w[0];
     for j in (1..w.len()).rev() { sum+=(at(-(j as isize))+at(j as isize))*w[j]; }
     sum
-}
-
-/// gaussian_filter(image, sigma, mode='mirror') of a float32 image: rows, then columns, each pass
-/// computed in float64 and stored as float32.
-fn smooth(image:&[f32],height:usize,width:usize,sigma:f64,workers:usize)->Result<Vec<f32>,String> {
-    let w=kernel(sigma);
-    let (h,wd)=(height as isize,width as isize);
-    let mut first=vec![0f32;image.len()];
-    let block=(height.div_ceil(workers*8)).max(1)*width;
-    let seeds:Vec<(usize,&mut [f32])>=first.chunks_mut(block).enumerate().collect();
-    pool::run(workers,seeds,&AtomicBool::new(false),|(b,out),_|{
-        for (k,o) in out.iter_mut().enumerate() {
-            let i=b*block+k;let (y,x)=((i/width) as isize,i%width);
-            *o=tap(&w,|d|f64::from(image[mirror(y+d,h)*width+x])) as f32;
-        }
-    })?;
-    let mut second=vec![0f32;image.len()];
-    let seeds:Vec<(usize,&mut [f32])>=second.chunks_mut(block).enumerate().collect();
-    let first=&first;
-    pool::run(workers,seeds,&AtomicBool::new(false),|(b,out),_|{
-        for (k,o) in out.iter_mut().enumerate() {
-            let i=b*block+k;let (y,x)=(i/width,(i%width) as isize);
-            *o=tap(&w,|d|f64::from(first[y*width+mirror(x+d,wd)])) as f32;
-        }
-    })?;
-    Ok(second)
-}
-
-/// maximum_filter(values, 2·radius+1, mode='mirror'): columns, then rows.
-fn maximum(values:&[f32],height:usize,width:usize,radius:usize,workers:usize)->Result<Vec<f32>,String> {
-    let (h,wd,r)=(height as isize,width as isize,radius as isize);
-    let block=(height.div_ceil(workers*8)).max(1)*width;
-    let mut first=vec![0f32;values.len()];
-    let seeds:Vec<(usize,&mut [f32])>=first.chunks_mut(block).enumerate().collect();
-    pool::run(workers,seeds,&AtomicBool::new(false),|(b,out),_|{
-        for (k,o) in out.iter_mut().enumerate() {
-            let i=b*block+k;let (y,x)=((i/width) as isize,i%width);
-            *o=(-r..=r).map(|d|values[mirror(y+d,h)*width+x]).fold(f32::NEG_INFINITY,f32::max);
-        }
-    })?;
-    let mut second=vec![0f32;values.len()];
-    let seeds:Vec<(usize,&mut [f32])>=second.chunks_mut(block).enumerate().collect();
-    let first=&first;
-    pool::run(workers,seeds,&AtomicBool::new(false),|(b,out),_|{
-        for (k,o) in out.iter_mut().enumerate() {
-            let i=b*block+k;let (y,x)=(i/width,(i%width) as isize);
-            *o=(-r..=r).map(|d|first[y*width+mirror(x+d,wd)]).fold(f32::NEG_INFINITY,f32::max);
-        }
-    })?;
-    Ok(second)
 }
 
 /// np.gradient of a line: central differences inside, one-sided at the ends.
@@ -144,29 +94,38 @@ fn eigh2(a:f64,b:f64,d:f64)->((f64,f64),(f64,f64)) {
     ((small,large),(vx,vy))
 }
 
-/// The rotated elliptical Gaussian plus constant: residuals and, when asked, the Jacobian (row major, 7 columns).
+/// e^x of x ≤ 0, to 15 digits: 2^k · e^r with |r| ≤ ln2/2 (ln 2 in two parts, as in fdlibm's e_exp.c)
+/// and the Taylor sum of e^r. The library's own takes several times longer, and it is most of a fit.
+#[inline]
+fn exp(x:f64)->f64 {
+    let k=(x*std::f64::consts::LOG2_E).round_ties_even();
+    if k< -1022.0 { return 0.0; }
+    let r=(x-k*6.93147180369123816490e-01)-k*1.90821492927058770002e-10;
+    let sum=[1.0/39916800.0,1.0/3628800.0,1.0/362880.0,1.0/40320.0,1.0/5040.0,1.0/720.0,1.0/120.0,1.0/24.0,1.0/6.0,0.5,1.0,1.0]
+        .iter().fold(1.0/479001600.0,|sum,c|sum*r+c);
+    sum*f64::from_bits(((k as i64+1023) as u64)<<52)
+}
+
+/// The rotated elliptical Gaussian plus constant at the pixels of a star.
 struct Model<'a> { xx:&'a [f64], yy:&'a [f64], values:&'a [f64] }
 
 impl Model<'_> {
-    fn residuals(&self,p:&[f64;7],out:&mut [f64],jacobian:Option<&mut [f64]>) {
-        let [amp,cx,cy,sx,sy,theta,base]=*p;let (c,s)=(theta.cos(),theta.sin());
-        let mut jac=jacobian;
-        for i in 0..self.xx.len() {
-            let (dx,dy)=(self.xx[i]-cx,self.yy[i]-cy);let (u,v)=(c*dx+s*dy,-s*dx+c*dy);
-            let gaussian=(-0.5*((u/sx).powi(2)+(v/sy).powi(2))).exp();let star=amp*gaussian;
-            out[i]=star+base-self.values[i];
-            if let Some(j)=jac.as_deref_mut() {
-                let row=&mut j[i*7..i*7+7];
-                row[0]=gaussian;
-                row[1]=star*(u*c/(sx*sx)-v*s/(sy*sy));
-                row[2]=star*(u*s/(sx*sx)+v*c/(sy*sy));
-                row[3]=star*u*u/sx.powi(3);
-                row[4]=star*v*v/sy.powi(3);
-                row[5]=star*u*v*(1.0/(sy*sy)-1.0/(sx*sx));
-                row[6]=1.0;
-            }
+    /// For each pixel the seven derivatives and, last, the residual.
+    fn rows(&self,p:&[f64;7],out:&mut [[f64;8]]) {
+        let [amp,cx,cy,sx,sy,theta,base]=*p;
+        let (s,c)=theta.sin_cos();let (wx,wy)=(1.0/(sx*sx),1.0/(sy*sy));
+        for (((o,&x),&y),&value) in out.iter_mut().zip(self.xx).zip(self.yy).zip(self.values) {
+            let (dx,dy)=(x-cx,y-cy);let (u,v)=(c*dx+s*dy,c*dy-s*dx);let (a,b)=(u*wx,v*wy);
+            let gaussian=exp(-0.5*(u*a+v*b));let star=amp*gaussian;
+            *o=[gaussian,star*(a*c-b*s),star*(a*s+b*c),star*u*a/sx,star*v*b/sy,star*u*v*(wy-wx),1.0,star+base-value];
         }
     }
+}
+
+/// Half the sum of the squared residuals; infinite when one is not a number.
+fn cost(rows:&[[f64;8]])->f64 {
+    let sum=0.5*rows.iter().map(|r|r[7]*r[7]).sum::<f64>();
+    if sum.is_finite() { sum } else { f64::INFINITY }
 }
 
 /// Solve the 7×7 symmetric positive system a·x = b (Cholesky); None when it is not positive.
@@ -186,39 +145,39 @@ fn cholesky(a:&[[f64;7];7],b:&[f64;7])->Option<[f64;7]> {
 
 /// Bounded least squares (Levenberg–Marquardt with Moré's column scaling, steps kept inside the bounds).
 /// Success means SciPy's tests (ftol, xtol, gtol 1e-7) were met within 100 evaluations, as
-/// least_squares(max_nfev=100) requires; the result is then refined further for accuracy.
-fn least_squares(model:&Model,x0:[f64;7],lower:&[f64;7],upper:&[f64;7])->Option<[f64;7]> {
-    let n=model.xx.len();
+/// least_squares(max_nfev=100) requires; it then goes on until a step moves the result by less than a
+/// millionth (under 0.0001 px of a star, 0.0002 px of a saturated one). Gives the residuals too.
+fn least_squares(model:&Model,x0:[f64;7],lower:&[f64;7],upper:&[f64;7])->Option<([f64;7],Vec<[f64;8]>)> {
     if (0..7).any(|i|x0[i]<lower[i] || x0[i]>upper[i]) { return None; }  // SciPy: x0 is infeasible
     let mut x=x0;
     for i in 0..7 {  // make_strictly_feasible
         let step=1e-10*x[i].abs().max(1.0);
         if x[i]==lower[i] { x[i]=(lower[i]+step).min(upper[i]); } else if x[i]==upper[i] { x[i]=(upper[i]-step).max(lower[i]); }
     }
-    let (mut f,mut jac,mut trial)=(vec![0f64;n],vec![0f64;n*7],vec![0f64;n]);
-    model.residuals(&x,&mut f,Some(&mut jac));
-    if f.iter().any(|v|!v.is_finite()) { return None; }  // SciPy: residuals are not finite in the initial point
-    let cost=|r:&[f64]|0.5*r.iter().map(|v|v*v).sum::<f64>();
-    let mut current=cost(&f);
+    let mut rows=vec![[0f64;8];model.xx.len()];let mut trial=rows.clone();
+    model.rows(&x,&mut rows);
+    let mut current=cost(&rows);
+    if !current.is_finite() { return None; }  // SciPy: residuals are not finite in the initial point
     let (mut evaluations,mut converged)=(1usize,false);
     let mut scale=[0f64;7];
     let (mut mu,mut nu)=(-1.0f64,2.0f64);
     loop {
-        let mut a=[[0f64;7];7];let mut g=[0f64;7];
-        for i in 0..n { let row=&jac[i*7..i*7+7];
-            for p in 0..7 { g[p]+=row[p]*f[i]; for q in 0..=p { a[p][q]+=row[p]*row[q]; } } }
-        for p in 0..7 { for q in 0..p { a[q][p]=a[p][q]; } scale[p]=scale[p].max(a[p][p].sqrt()); }
-        if !g.iter().all(|v|v.is_finite()) { return converged.then_some(x); }
+        let mut sums=[[0f64;8];7];  // JᵀJ and, last, Jᵀ·residuals
+        for row in &rows { for p in 0..7 { for q in 0..8 { sums[p][q]+=row[p]*row[q]; } } }
+        let a:[[f64;7];7]=std::array::from_fn(|p|std::array::from_fn(|q|sums[p][q]));
+        let g:[f64;7]=std::array::from_fn(|p|sums[p][7]);
+        for p in 0..7 { scale[p]=scale[p].max(a[p][p].sqrt()); }
+        if !g.iter().all(|v|v.is_finite()) { return converged.then_some((x,rows)); }
         // variables held at a bound that the descent pushes against stay fixed in this step
         let blocked:[bool;7]=std::array::from_fn(|p|(x[p]<=lower[p] && g[p]>0.0) || (x[p]>=upper[p] && g[p]<0.0));
         // the gradient that can still be followed, in the scaled variables
         let free_gradient=(0..7).map(|p| if blocked[p] { 0.0 } else { (g[p]/scale[p].max(1e-300)).abs() }).fold(0.0,f64::max);
         if free_gradient<1e-7*current.max(1e-300).sqrt() { converged=true; }
-        if free_gradient<1e-14*current.max(1e-300).sqrt() || current==0.0 { return Some(x); }
+        if free_gradient<1e-14*current.max(1e-300).sqrt() || current==0.0 { return Some((x,rows)); }
         if mu<0.0 { mu=1e-3*(0..7).map(|p|a[p][p]).fold(0.0,f64::max); }
         let mut accepted=false;
         while !accepted {
-            if evaluations>=if converged { 200 } else { 100 } { return converged.then_some(x); }
+            if evaluations>=if converged { 200 } else { 100 } { return converged.then_some((x,rows)); }
             let mut damped=a;
             for p in 0..7 { damped[p][p]+=mu*scale[p]*scale[p]; }
             let mut rhs=g.map(|v|-v);
@@ -232,20 +191,19 @@ fn least_squares(model:&Model,x0:[f64;7],lower:&[f64;7],upper:&[f64;7])->Option<
             let step:[f64;7]=std::array::from_fn(|p|next[p]-x[p]);
             let step_norm=step.iter().map(|v|v*v).sum::<f64>().sqrt();
             let x_norm=x.iter().map(|v|v*v).sum::<f64>().sqrt();
-            if step_norm<=1e-15*(1e-15+x_norm) { return converged.then_some(x).or(Some(x)); }
-            model.residuals(&next,&mut trial,None);evaluations+=1;
-            let after=if trial.iter().all(|v|v.is_finite()) { cost(&trial) } else { f64::INFINITY };
+            if step_norm<=1e-15*(1e-15+x_norm) { return Some((x,rows)); }
+            model.rows(&next,&mut trial);evaluations+=1;
+            let after=cost(&trial);
             let mut predicted=0.0;
             for p in 0..7 { predicted-=g[p]*step[p]; for q in 0..7 { predicted-=0.5*step[p]*a[p][q]*step[q]; } }
             let ratio=if predicted>0.0 { (current-after)/predicted } else { -1.0 };
             if ratio>0.0 {
                 let reduction=current-after;
-                x=next;
-                model.residuals(&x,&mut f,Some(&mut jac));
-                current=cost(&f);
+                x=next;current=after;
+                std::mem::swap(&mut rows,&mut trial);
                 mu*=(1.0f64/3.0).max(1.0-(2.0*ratio-1.0).powi(3));nu=2.0;accepted=true;
                 if (reduction<1e-7*current && ratio>0.25) || step_norm<1e-7*(1e-7+x_norm) { converged=true; }
-                if reduction<=1e-15*current.max(1e-300) || step_norm<1e-12*(1e-12+x_norm) { return converged.then_some(x).or(Some(x)); }
+                if reduction<=1e-15*current.max(1e-300) || (converged && step_norm<1e-6*x_norm) { return Some((x,rows)); }
             } else { mu*=nu;nu*=2.0; }
         }
     }
@@ -302,17 +260,16 @@ fn fit_star(image:&[f32],height:usize,width:usize,ix:usize,iy:usize,noise:f64,ra
     let values:Vec<f64>=raw.iter().map(|v|(v-sky)/amplitude).collect();
     let r=radius as f64;let p=probe as f64;
     let model=Model{xx:&xx,yy:&yy,values:&values};
-    let fit=least_squares(&model,[1.0,r+cx-p,r+cy-p,major.max(0.6),minor.max(0.6),angle,0.0],
+    let (fit,rows)=least_squares(&model,[1.0,r+cx-p,r+cy-p,major.max(0.6),minor.max(0.6),angle,0.0],
                           &[0.01,r-3.0,r-3.0,0.3,0.3,-10.0,-2.0],&[5.0,r+3.0,r+3.0,r,r,10.0,2.0])?;
     let [amp,cx,cy,mut sx,mut sy,mut angle,base]=fit;
     if sy>sx { std::mem::swap(&mut sx,&mut sy);angle+=std::f64::consts::FRAC_PI_2; }
     let (fwhm,fwhm_y)=(FWHM_FACTOR*sx,FWHM_FACTOR*sy);
-    let mut residuals=vec![0f64;values.len()];
-    model.residuals(&fit,&mut residuals,None);
-    let rms=(residuals.iter().map(|v|v*v).sum::<f64>()/residuals.len() as f64).sqrt()*amplitude;
+    let rms=(2.0*cost(&rows)/rows.len() as f64).sqrt()*amplitude;
     let peak=amp*amplitude;
     if !(0.9<=fwhm_y && fwhm_y<=fwhm && fwhm<=40.0) || rms/peak.max(1e-15)>0.2 { return None; }
-    let mut rings:Vec<(f64,f64)>=(0..values.len()).map(|i|((xx[i]-cx).hypot(yy[i]-cy),(values[i]-base).max(0.0))).collect();
+    // half-flux radius: noise below the sky counts too, or the empty edge of the box would add light
+    let mut rings:Vec<(f64,f64)>=(0..values.len()).map(|i|((xx[i]-cx).hypot(yy[i]-cy),values[i]-base)).collect();
     rings.sort_by(|a,b|a.0.total_cmp(&b.0));
     let half=rings.iter().map(|r|r.1).sum::<f64>()*0.5;
     let mut running=0.0;
@@ -333,15 +290,17 @@ pub(crate) fn detect(req:&Value,image:&[f32],workers:usize)->Result<Value,String
     let radius=number("radius")? as usize;let roundness=number("roundness")?;let max_stars=number("maxStars")? as usize;
     let saturation=req["saturation"].as_f64();
     let fill=background as f32;
-    let clean:Vec<f32>=image.iter().map(|&v|if v.is_finite() { v } else { fill }).collect();
-    let smooth=smooth(&clean,height,width,2.0,workers)?;
-    let peaks=maximum(&smooth,height,width,radius,workers)?;
+    let clean:Cow<[f32]>=if image.iter().all(|v|v.is_finite()) { image.into() } else { image.iter().map(|&v|if v.is_finite() { v } else { fill }).collect() };
+    let smooth=crate::quality::gaussian(&clean,height,width,&kernel(2.0),crate::display::mirror,workers)?;
     let threshold=(background+sigma*5.0*noise) as f32;
     let mut maxima:Vec<usize>=Vec::new();
     if height>2*radius && width>2*radius {
         for y in radius..height-radius { for x in radius..width-radius {
             let i=y*width+x;
-            if smooth[i]>threshold && smooth[i]==peaks[i] { maxima.push(i); }
+            let value=smooth[i];
+            // few pixels pass the threshold, so only they are compared with all around them
+            if value>threshold && value>=smooth[i-1] && value>=smooth[i+1]
+                && (y-radius..=y+radius).all(|row|smooth[row*width+x-radius..=row*width+x+radius].iter().all(|&v|v<=value)) { maxima.push(i); }
         }}
     }
     // np.argsort(...)[::-1]: brightest first; equal values, the later pixel first
@@ -381,6 +340,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exp_is_the_library_one() {
+        for i in 0..700_000 { let x=-f64::from(i)*0.001; assert!((exp(x)/x.exp()-1.0).abs()<1e-15,"{x}"); }
+        assert_eq!((exp(0.0),exp(-9000.0)),(1.0,0.0));
+        assert!(exp(f64::NAN).is_nan());
+    }
+
+    #[test]
     fn finds_and_measures_synthetic_stars() {
         let (h,w)=(200usize,240usize);
         let mut image=vec![100f32;h*w];
@@ -398,6 +364,23 @@ mod tests {
             let star=list.iter().find(|s|(s["x"].as_f64().unwrap()-sx0).abs()<0.01 && (s["y"].as_f64().unwrap()-sy0).abs()<0.01).unwrap();
             assert!((star["fwhm"].as_f64().unwrap()-a*FWHM_FACTOR).abs()<1e-3);
         }
+    }
+
+    #[test]
+    fn half_flux_radius_of_a_gaussian_is_half_its_fwhm_also_in_noise() {
+        let (h,w,s)=(400usize,400usize,2.0f64);
+        let mut seed=1u32;
+        let mut noise=||{ (0..12).map(|_|{ seed^=seed<<13;seed^=seed>>17;seed^=seed<<5; f64::from(seed)/4294967296.0 }).sum::<f64>()-6.0 };
+        let mut image:Vec<f32>=(0..h*w).map(|_|(1000.0+10.0*noise()) as f32).collect();
+        for cy in (20..h-20).step_by(40) { for cx in (20..w-20).step_by(40) { for y in cy-15..cy+16 { for x in cx-15..cx+16 {
+            let r2=((x as f64-cx as f64).powi(2)+(y as f64-cy as f64).powi(2))/(s*s);
+            image[y*w+x]+=(200.0*(-0.5*r2).exp()) as f32;
+        }}}}
+        let req=json!({"height":h,"width":w,"background":1000.0,"noise":10.0,"sigma":1.0,"radius":5,"roundness":0.5,"maxStars":2000,"saturation":null});
+        let found=detect(&req,&image,4).unwrap();
+        let list=found["stars"].as_array().unwrap();
+        let mean=list.iter().map(|v|v["hfr"].as_f64().unwrap()).sum::<f64>()/list.len() as f64;
+        assert!(list.len()>=80 && (mean/(FWHM_FACTOR*s/2.0)-1.0).abs()<0.1,"{} stars, HFR {mean}",list.len());
     }
 
     #[test]

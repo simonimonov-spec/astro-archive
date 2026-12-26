@@ -10,10 +10,9 @@ It keeps every function of the Beta 1.4 tool:
 The same list is used by the "Пусни програма" block of the automations.
 """
 from __future__ import annotations
-from pathlib import Path
 from PySide6.QtCore import QFileInfo, QSize, Qt, Signal
 from PySide6.QtWidgets import (QFileDialog, QFileIconProvider, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu,
-                               QMessageBox, QPushButton, QVBoxLayout, QWidget)
+                               QMessageBox, QVBoxLayout, QWidget)
 from Interface.frame import ToolHeader
 from Interface.quality_tool import section, small
 

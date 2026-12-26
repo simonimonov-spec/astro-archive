@@ -14,10 +14,10 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QInputDialog, QLabel, QMenu, QMessageBox,
                                QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHeaderView)
+from Interface.top_bar import TOOLS
 from Interface.worker import background
 
 ONE = 'Само за един файл или папка (папката важи за всичко в нея).'
-TOOLS = ['Качество на кадрите', 'Покритие', 'Създаване на GIF', 'Plate solver', 'Пусни програма']
 
 
 def single(action, several):

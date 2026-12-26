@@ -10,16 +10,16 @@ Analyses are saved into the archive made from the "Анализи" template.
 from __future__ import annotations
 import copy, json, math, time
 from pathlib import Path
-from PySide6.QtCore import QSize, QBuffer, QEasingCurve, QEvent, QIODevice, QObject, QPropertyAnimation, Qt, QTimer, Signal
+from PySide6.QtCore import QSize, QBuffer, QEasingCurve, QIODevice, QPropertyAnimation, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+                               QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar, QPushButton, QRadioButton,
-                               QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
+                               QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 from Backend.Analysis import saved
 from Interface.quality_chart import NIGHT_COLOURS, QualityChart, score_colour
 from Interface.worker import background
-from Interface.frame import EdgeResize, NoWheel, ToolHeader, frameless  # noqa: F401 (used by the main window too)
+from Interface.frame import NoWheel, ToolHeader
 from Interface import theme
 
 # key, label, shown without "Разширени показатели" (the Beta 1.4 glossary)
@@ -510,6 +510,7 @@ class QualityTool(QWidget):
         self.task = started['taskId']
         self.phase.show()
         self._states()
+        self.progress.setValue(0)
         self.progress.show()
         self.timer = QTimer(self, interval=250, timeout=self._poll)
         self.timer.start()
@@ -744,11 +745,6 @@ class QualityTool(QWidget):
 
     def row(self, ident):
         return next((r for r in self.frames() if r['id'] == ident), None)
-
-    def frame_lines(self, ident):
-        """The frame's data from the analysis, for the box on the picture."""
-        r = self.row(ident)
-        return lines_for(r) if r else []
 
     def gallery(self):
         d = QDialog(self)

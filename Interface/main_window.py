@@ -1,24 +1,21 @@
 """The main window of Astro Archive Beta 2: top bar, work area, right-hand panel, status."""
 from __future__ import annotations
+import importlib
 from pathlib import Path
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QMessageBox, QStatusBar, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QPainter
+from PySide6.QtWidgets import QHBoxLayout, QMainWindow, QMessageBox, QStatusBar, QToolButton, QVBoxLayout, QWidget
 from Backend.Foundation.branding import APP_NAME, APP_VERSION
 from Interface import theme
 from Interface.archive_list import DropSign, files_text
 from Interface.archive_panel import ArchivePanel
 from Interface.automation import AutomationManager, AutomationMenu
-from Interface.groups_panel import GroupsPanel
-from Interface.image_window import DeleteBar, FrameBar, ImageSync, ImageWindow
-from Interface.quality_tool import QualityTool, SavedAnalysis
 from Interface.side_dock import SideDock
-from Interface.tool_window import Tools
-from Interface.top_bar import TopBar
-from Interface.workspace import Workspace
+from Interface.startup import GRIP, PLACES, Later, fitted, last_place
+from Interface.top_bar import TOOLS, TopBar
+from Interface.workspace import Shelf, Workspace
 
 ASSETS = Path(__file__).with_name('assets')
-GRIP = 8  # px along each edge where the mouse resizes the frameless window (wide enough to catch easily)
 
 
 class DragLine(QWidget):
@@ -33,7 +30,7 @@ class DragLine(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.fillRect(0, 0, 2, self.height(), QColor(*theme.WORK))
+        p.fillRect(0, 0, 2, self.height(), theme.work())
         p.fillRect(3, 0, 2, self.height(), QColor(theme.PANEL))
         p.fillRect(2, 0, 1, self.height(), QColor(theme.DIVIDER))
 
@@ -63,16 +60,17 @@ class MainWindow(QMainWindow):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setContentsMargins(GRIP, GRIP, GRIP, GRIP)  # a thin border that is almost invisible but takes the mouse
         self.setMouseTracking(True)
-        self.sync = ImageSync()
+        self.sync = None  # links the image windows; made with the first of them
         self.archive = ArchivePanel(app, history)
         self.setAcceptDrops(True)
         self.sign = DropSign(self)
-        self.groups = GroupsPanel(app, history)
+        self.groups = Later(self._make_groups)  # built when its tab is first opened
         self.side = SideDock(self.archive, self.groups)
         self.workspace = Workspace()
+        self.shelf = Shelf(self.workspace)
         self.automation_menu = AutomationMenu(app, self)
         self.top = TopBar(app, self.automation_menu)
-        self.tools = Tools(self.side, self)
+        self.tools = {}  # name, or (plugin, contribution) → the tool in its window, one each
         self.manager = None
         self.compact = False  # reduced mode: only the archive, like Explorer
         self.was_maximized = False
@@ -100,6 +98,7 @@ class MainWindow(QMainWindow):
         self.tasks.clicked.connect(self._task_menu)
         for inner in (root, self.status):  # the resize cursor is inherited, so it is cleared on the way in
             inner.installEventFilter(self)
+        self.status.addPermanentWidget(self.shelf)
         self.status.addPermanentWidget(self.tasks)
         from Interface.notifications import Notifications
         self.notifications = Notifications(self,app.events)
@@ -126,26 +125,18 @@ class MainWindow(QMainWindow):
         self.top.close_window.connect(self.close)
         self.top.tool.connect(self.open_tool)
         self.top.plugin_tool.connect(self.open_plugin_tool)
-        self.plugin_tools = {}  # (plugin, contribution) → its tool window, one each
         self.top.settings.connect(self.settings)
         self.side.shown.connect(self.top.set_panel)
         self.side.shown.connect(lambda key: self.set_compact(False) if key not in ('archive', '') else None)  # e.g. a plugin opens Groups
         self.history.listeners.append(self.top.set_history)
         self.top.set_history(self.history.state())
         self.archive.openImage.connect(self.open_image)
-        self.archive.selectionChanged.connect(self.tools.files)
-        self.archive.selectionChanged.connect(self._quality_files)
+        self.archive.selectionChanged.connect(self._tool_files)
         self.archive.openAnalysis.connect(self.open_analysis)
         self.archive.openLink.connect(self.open_link)
         self.archive.toolRequested.connect(self.open_tool)
-        self.quality = None  # the quality tool's window in the work area, one at most
-        self.coverage = None  # the coverage tool's window, one at most
-        self.solver = None  # the plate solver's window, one at most
-        self.gif = None  # the GIF tool's window, one at most
-        self.program = None  # the "run a program" window, one at most
         self.selected_ids = []
         self.archive.selectionChanged.connect(lambda ids: self.status.showMessage(f'Избрани: {len(ids)}'))
-        self.groups.openFiles.connect(self.open_files)
         self.automation_menu.openManager.connect(self.open_manager)
         self.side.show_tab('archive')  # the archive is always shown at start
         from Interface import updater
@@ -200,19 +191,18 @@ class MainWindow(QMainWindow):
     # Full and reduced mode: the same window and archive, with the other parts shown or hidden.
     def _place(self):
         """Put the window where this mode was last used, with the size it had there."""
-        key, size = ('compactRect', QSize(900, 640)) if self.compact else ('fullRect', QSize(1400, 860))
-        rect = self.side.store.value(key)
-        if rect is None and not self.isVisible():  # the very first start: Windows chooses the place
-            self.resize(size.boundedTo(self.screen().availableSize()))
-            return
-        if rect is None:  # first time in this mode: the right edge stays, so the button remains under the mouse
-            rect = QRect(QPoint(self.geometry().right() + 1 - size.width(), self.y()), size)
-        if QGuiApplication.screenAt(rect.center()) is None:  # that monitor is gone, or it would not fit here
-            area = self.screen().availableGeometry()
-            rect.setSize(rect.size().boundedTo(area.size()))
-            rect.moveTo(max(area.left(), min(rect.x(), area.right() + 1 - rect.width())),
-                        max(area.top(), min(rect.y(), area.bottom() + 1 - rect.height())))
+        key, size = PLACES[self.compact]
+        if self.isVisible() and self.side.store.value(key) is None:  # first time in this mode: the right edge stays, so the button remains under the mouse
+            rect = fitted(QRect(QPoint(self.geometry().right() + 1 - size.width(), self.y()), size), self.screen())
+        else:
+            rect = last_place(self.side.store, self.compact, self.screen())
         self.setGeometry(rect)
+
+    def _make_groups(self):
+        from Interface.groups_panel import GroupsPanel
+        panel = GroupsPanel(self.app, self.history)
+        panel.openFiles.connect(self.open_files)
+        return panel
 
     def _keep_mode(self):
         if self.isVisible():
@@ -235,7 +225,7 @@ class MainWindow(QMainWindow):
         side.anim.stop()
         side.setMinimumWidth(0 if on else side.open_width)
         side.setMaximumWidth(16777215 if on else side.open_width)  # Qt's "no limit"
-        for part in (self.workspace, self.drag_line, side.tabs, top.b_tools, top.b_plugins, top.b_auto, top.b_archive):
+        for part in (self.workspace, self.shelf, self.drag_line, side.tabs, top.b_tools, top.b_plugins, top.b_auto, top.b_archive):
             part.setVisible(not on)
         top.b_mode.setText('Цял режим' if on else 'Умален режим')
         top.b_mode.setToolTip('Архивът с работното поле и инструментите' if on else 'Само архивът, като Explorer')
@@ -383,11 +373,14 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self.archive.load()
-        self.groups.refresh()
+        if self.groups.part:
+            self.groups.part.refresh()
         self.status.showMessage('Архивът е обновен.', 3000)
 
-    def open_image(self, path, title, bar='delete', lines=()):
-        """An image in the work area. From the archive it gets a delete button; `bar=None` gets none."""
+    def open_image(self, path, title, deletable=True, lines=()):
+        """An image in the work area. One from the archive can be sent to the trash from its side strip."""
+        from Interface.image_window import ImageSync, ImageWindow
+        self.sync = self.sync or ImageSync()
         try:
             content = ImageWindow(path, title, self.sync)
         except Exception as error:
@@ -395,8 +388,8 @@ class MainWindow(QMainWindow):
             return None
         if lines:
             content.set_lines(lines)
-        if bar == 'delete':
-            content.allow_delete()  # the trash at the bottom of the side strip
+        if deletable:
+            content.b_trash.show()
             content.deleteRequested.connect(lambda: self.delete_image(content))
         content.plugin_app = self.app
         try:  # the archive frame shown, when it was opened from the archive (the plugin is told which one)
@@ -404,22 +397,21 @@ class MainWindow(QMainWindow):
         except Exception:
             ids = []
         self.places.decorate(content, ids)  # the plugins' picture tools in its side strip
-        window = self._add(content, title, (520, 380))
-        from Interface import icons
-        from Interface.frame import frameless
-        frameless(window, content.header, icons.tool_icon('Снимка', 16, '#eeeeee'))  # its own slim top row, not the system title bar
-        self.workspace.setActiveSubWindow(window)  # changing the frame drops the focus; the new image is the active one
-        window.destroyed.connect(lambda *_: self.sync.forget(content))
+        self._add(content, title, 520, 380).destroyed.connect(lambda *_: self.sync.forget(content))
         return content
 
-    def _add(self, content, title, size):
+    def _add(self, content, title, width, height):
+        """A picture or a tool in its own window of the work area, with its own slim top row."""
+        from Interface.frame import frameless
         self.set_compact(False)  # pictures and tools need the work area
         window = self.workspace.addSubWindow(content)
         window.setWindowTitle(title)
         window.setAttribute(Qt.WA_DeleteOnClose)
-        window.resize(*size)
-        window.show()
-        self.workspace.viewport().update()
+        window.resize(width, height)
+        frameless(window, content.header)
+        content.header.minimize.connect(self.shelf.refresh)
+        window.destroyed.connect(lambda *_: QTimer.singleShot(0, self.shelf, self.shelf.refresh))
+        self.workspace.setActiveSubWindow(window)
         return window
 
     def delete_image(self, content):
@@ -459,81 +451,45 @@ class MainWindow(QMainWindow):
         self.archive.load()
         self.status.showMessage(f'„{content.path.name}“ е в кошчето.', 4000)
 
-    # The quality tool and its frames
+    # The tools and their frames
     def open_tool(self, name):
-        self.set_compact(False)
-        if name in self.SINGLE_TOOLS:
-            self.open_single(name)
-            return
-        if name != 'Качество на кадрите':
-            self.tools.open(name)
-            return
-        if self.quality is None:
-            tool = QualityTool(self.app, self.history)
-            tool.set_files(self.selected_ids)
+        """Open (or bring forward) a tool in the work area."""
+        def make():
+            module, cls, height = TOOLS[name]
+            cls = getattr(importlib.import_module('Interface.' + module), cls)
+            if name != 'Качество на кадрите':
+                return cls(self.app), name, height
+            tool = cls(self.app, self.history)
             tool.openFrames.connect(lambda ids, current, label: self.open_frames(tool, ids, current, label))
-            tool.status.connect(lambda text: self.status.showMessage(text, 6000))
-            window = self._add(tool, name, (262, 600))  # opens narrow; the chart side opens when data arrive
-            from Interface.quality_tool import frameless
-            from Interface import icons
-            frameless(window, tool.header, icons.tool_icon(name, 16))  # no title bar: the left column's top row is the window's handle
-            window.destroyed.connect(lambda *_: setattr(self, 'quality', None))
-            self.quality = tool
-        self.quality.parentWidget().showNormal()
-        self.workspace.setActiveSubWindow(self.quality.parentWidget())
-
-    # The tools that live in the work area, one window each: name → (attribute, module, class, start size).
-    SINGLE_TOOLS = {'Покритие': ('coverage', 'coverage_tool', 'CoverageTool', (262, 520)),
-                    'Plate solver': ('solver', 'solver_tool', 'SolverTool', (262, 560)),
-                    'Създаване на GIF': ('gif', 'gif_tool', 'GifTool', (262, 560)),
-                    'Пусни програма': ('program', 'program_tool', 'ProgramTool', (262, 420))}
-
-    def open_single(self, name):
-        """Open (or bring forward) a tool window; it opens narrow and its right part opens with results."""
-        attribute, module, cls, size = self.SINGLE_TOOLS[name]
-        if getattr(self, attribute) is None:
-            import importlib
-            from Interface.frame import frameless
-            from Interface import icons
-            tool = getattr(importlib.import_module('Interface.' + module), cls)(self.app)
-            tool.set_files(self.selected_ids)
-            tool.status.connect(lambda text: self.status.showMessage(text, 6000))
-            window = self._add(tool, name, size)
-            frameless(window, tool.header, icons.tool_icon(name, 16))
-            window.destroyed.connect(lambda *_: setattr(self, attribute, None))
-            setattr(self, attribute, tool)
-        tool = getattr(self, attribute)
-        tool.parentWidget().showNormal()
-        self.workspace.setActiveSubWindow(tool.parentWidget())
+            return tool, name, height
+        self._tool(name, make)
 
     def open_plugin_tool(self, plugin_id, contribution_id):
-        """A plugin's tool as a window in the work area (variant 1), one per tool."""
-        self.set_compact(False)
-        key = (plugin_id, contribution_id)
-        if self.plugin_tools.get(key) is None:
+        """A plugin's tool as a window in the work area (variant 1)."""
+        def make():
             from Interface.plugin_ui import PluginTool
-            from Interface.frame import frameless
-            from Interface import icons
+            tool = PluginTool(self.app, plugin_id, contribution_id)
+            return tool, tool.title, 560
+        self._tool((plugin_id, contribution_id), make)
+
+    def _tool(self, key, make):
+        self.set_compact(False)
+        if key not in self.tools:
             try:
-                tool = PluginTool(self.app, plugin_id, contribution_id)
+                tool, title, height = make()
             except Exception as error:
-                QMessageBox.warning(self, 'Плъгин', str(error))
+                QMessageBox.warning(self, 'Инструмент', str(error))
                 return
             tool.status.connect(lambda text: self.status.showMessage(text, 6000))
-            window = self._add(tool, tool.title, (262, 560))
-            frameless(window, tool.header, icons.tool_icon('Плъгин', 16))
-            window.destroyed.connect(lambda *_: self.plugin_tools.pop(key, None))
-            self.plugin_tools[key] = tool
+            self._add(tool, title, 262, height).destroyed.connect(lambda *_: self.tools.pop(key, None))
+            self.tools[key] = tool
             tool.set_files(self.selected_ids)
-        tool = self.plugin_tools[key]
-        tool.parentWidget().showNormal()
-        self.workspace.setActiveSubWindow(tool.parentWidget())
+        self.shelf.open(self.tools[key].parentWidget())
 
-    def _quality_files(self, ids):
+    def _tool_files(self, ids):
         self.selected_ids = list(ids)
-        for tool in (self.quality, self.coverage, self.solver, self.gif, self.program, *self.plugin_tools.values()):
-            if tool is not None:
-                tool.set_files(ids)
+        for tool in self.tools.values():
+            tool.set_files(ids)
 
     def _frame_path(self, source, ident):
         row = source.row(ident) or {}
@@ -546,9 +502,10 @@ class MainWindow(QMainWindow):
         """Frames from the quality tool (or a saved analysis) in one window that steps through them."""
         at = ids.index(current) if current in ids else 0
         path, row = self._frame_path(source, ids[at])
-        content = self.open_image(path, row.get('name') or Path(path).name, bar=None, lines=self._lines(row))
+        content = self.open_image(path, row.get('name') or Path(path).name, deletable=False, lines=self._lines(row))
         if content is None:
             return
+        from Interface.image_window import FrameBar
         decisions = hasattr(source, 'decide')
         bar = FrameBar(label, len(ids), decisions)
         bar.show_at(at)
@@ -588,19 +545,16 @@ class MainWindow(QMainWindow):
             if not coverage.is_file():
                 QMessageBox.warning(self, 'Запазено покритие', 'Картата на покритието липсва в папка „Карти“.')
                 return
-            self.open_image(str(coverage), coverage.stem, bar=None)
+            self.open_image(str(coverage), coverage.stem, deletable=False)
             return
+        from Interface.quality_tool import SavedAnalysis
         try:
             view = SavedAnalysis(path)
         except Exception as error:
             QMessageBox.warning(self, 'Запазен анализ', str(error))
             return
         view.openFrames.connect(lambda ids, current, label: self.open_frames(view, ids, current, label))
-        window = self._add(view, Path(path).stem, (860, 520))
-        from Interface import icons
-        from Interface.frame import frameless
-        frameless(window, view.header, icons.tool_icon('Качество на кадрите', 16))  # its own slim top row
-        self.workspace.setActiveSubWindow(window)
+        self._add(view, Path(path).stem, 860, 520)
 
     def open_link(self, path):
         """A frame inside a saved analysis: the original file, with its data from the analysis."""
@@ -609,18 +563,14 @@ class MainWindow(QMainWindow):
         if not target or not target.exists():
             QMessageBox.warning(self, 'Връзка', 'Оригиналният кадър не е намерен. Може да е преместен или изтрит.')
             return
-        content = self.open_image(str(target), target.name, bar=None, lines=self._lines(row))
+        content = self.open_image(str(target), target.name, deletable=False, lines=self._lines(row))
         if content and analysis:
-            bar = DeleteBar()  # same bar look; its one button shows the frame in its analysis instead
-            button = bar.findChild(QToolButton)
-            button.setText('Покажи в диаграмата')
-            button.setToolTip('Отвори анализа и отбележи кадъра на диаграмата')
-            button.clicked.disconnect()
-            button.clicked.connect(lambda: self._show_in_chart(path, row))
-            content.set_bar(bar)
+            from Interface.image_window import ButtonBar
+            content.set_bar(ButtonBar('Покажи в диаграмата', 'Отвори анализа и отбележи кадъра на диаграмата', lambda: self._show_in_chart(path, row)))
 
     def _show_in_chart(self, link, row):
         from Backend.Analysis import saved
+        from Interface.quality_tool import SavedAnalysis
         document = saved.analysis_for_link(link)  # Данни/<name>.json beside Кадри/<name>/
         if not document:
             QMessageBox.information(self, 'Връзка', 'Анализът на тази връзка не е намерен.')
@@ -666,7 +616,7 @@ class MainWindow(QMainWindow):
         from Interface import themer
         preferences = self.app.settings.value.get('preferences') or {}
         themer.apply(preferences)
-        self.workspace.set_background(preferences, self.app.settings.value.get('backgroundDataUrl'))
+        self.workspace.set_background(self.app.settings.value.get('backgroundDataUrl'))
         self.top.path.setText(self._archive_path())
         self.archive.refresh() if hasattr(self.archive, 'refresh') else None
 

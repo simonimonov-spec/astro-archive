@@ -34,7 +34,7 @@ def _number(value):
 _SEPARATORS=r'[\s:hdms'+chr(176)+chr(39)+chr(34)+r']+'
 
 def _angle(value,hours=False):
-    """Degrees from a number or a 'h m s' / 'd m s' string; None when invalid."""
+    """Degrees from a number or a 'd m s' string, with hours from 'h m s'; None when invalid."""
     if isinstance(value,(int,float)) and not isinstance(value,bool):number=float(value)
     elif isinstance(value,str) and value.strip():
         parts=re.split(_SEPARATORS,value.strip().replace(',','.'));parts=[p for p in parts if p]
@@ -44,7 +44,7 @@ def _angle(value,hours=False):
         if not numbers:return None
         sign=-1 if parts[0].startswith('-') else 1
         number=sign*sum(abs(n)/60**i for i,n in enumerate(numbers))
-        if hours:number*=15
+        if hours and len(numbers)>1:number*=15
     else:return None
     return number if math.isfinite(number) else None
 
@@ -56,7 +56,7 @@ def _constellation(ra,dec):
 def constellation(values):
     """Full constellation name from RA/DEC (degrees) or OBJCTRA/OBJCTDEC; '' when unknown."""
     try:
-        ra,dec=_angle(values.get('RA')),_angle(values.get('DEC'))
+        ra,dec=_angle(values.get('RA'),True),_angle(values.get('DEC'))
         if ra is None or dec is None:ra,dec=_angle(values.get('OBJCTRA'),True),_angle(values.get('OBJCTDEC'))
         if ra is None or dec is None or not -90<=dec<=90:return ''
         return _constellation(round(ra%360,2),round(dec,2))

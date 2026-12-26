@@ -23,10 +23,14 @@ def demosaic(image,info,step=1):
     from Core.imaging_native import demosaic as native
     return native(image,info['effective'],step)
 
-def mtf(image,midtones):
+def reduced(data,header,step):
+    """The linear picture step times smaller, in colour when the header tells a CFA pattern. Each pixel is
+    the mean of its block, so no star falls between the pixels shown and the noise goes down."""
     import numpy as np
-    x=np.clip(image,0,1);m=max(1e-6,min(1-1e-6,float(midtones)));den=(2*m-1)*x-m
-    return np.divide((m-1)*x,den,out=np.zeros_like(x),where=np.abs(den)>1e-15)
+    from Core.imaging_native import reduce
+    info=bayer_info(header,data.shape) if data.ndim==2 else None
+    if step>1:return reduce(data,step,info and info['effective'])
+    return demosaic(data,info) if info else np.ascontiguousarray(data,dtype=np.float32)
 
 def stretch(data,options=None):
     """0…1 picture and the levels used. Imaging.dll does the work: automatic (median/MAD + MTF),

@@ -1,8 +1,8 @@
-"""The right-hand panel: Archive, Groups and docked tools as tabs. It slides in from the
+"""The right-hand panel: Archive, Groups and the plugins' panels as tabs. It slides in from the
 right and makes the work area narrower; it does not cover it."""
 from __future__ import annotations
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSettings, Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QTabBar, QToolButton, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QTabBar, QStackedWidget, QVBoxLayout, QWidget
 from Interface import theme
 
 WIDTH = 600      # first width; the user changes it by dragging the line beside the panel
@@ -10,37 +10,29 @@ NARROWEST = 320
 
 
 class SideDock(QWidget):
-    undockRequested = Signal(str)
     shown = Signal(str)  # current tab key, '' when closed
 
     def __init__(self, archive, groups, parent=None):
         super().__init__(parent)
         self.setObjectName('side')
         self.setAttribute(Qt.WA_StyledBackground)  # paints its own solid background over the see-through window
-        self.keys, self.docked = ['archive', 'groups'], {}
+        self.keys = ['archive', 'groups']
         self.tabs = QTabBar()
         self.tabs.setExpanding(False)
         self.tabs.addTab('Архив')
         self.tabs.addTab('Групи')
-        self.undock = QToolButton()
-        self.undock.setObjectName('flat')
-        self.undock.setText('⇱')
-        self.undock.setToolTip('Откачи инструмента в отделен прозорец')
-        self.undock.hide()
         self.stack = QStackedWidget()
         self.stack.addWidget(archive)
         self.stack.addWidget(groups)
-        head = QHBoxLayout()
+        head = QVBoxLayout()
         head.setContentsMargins(4, 2, 4, 0)
-        head.addWidget(self.tabs, 1)
-        head.addWidget(self.undock)
+        head.addWidget(self.tabs)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addLayout(head)
         lay.addWidget(self.stack, 1)
         self.tabs.currentChanged.connect(self._tab)
-        self.undock.clicked.connect(self._undock)
         self.anim = QPropertyAnimation(self, b'maximumWidth', self)
         self.anim.setDuration(theme.duration(200))
         self.anim.setEasingCurve(QEasingCurve.OutCubic)
@@ -56,7 +48,6 @@ class SideDock(QWidget):
             return
         self.stack.setCurrentIndex(index)
         key = self.keys[index]
-        self.undock.setVisible(key in self.docked)
         if self.open_key:
             self.open_key = key
             self.shown.emit(key)
@@ -87,16 +78,8 @@ class SideDock(QWidget):
         self.setMaximumWidth(self.open_width)
         self.store.setValue('sidePanelWidth', self.open_width)
 
-    def dock(self, name, body):
-        body.setParent(None)
-        self.docked[name] = body
-        self.keys.append(name)
-        self.stack.addWidget(body)
-        self.tabs.addTab(name)
-        self.show_tab(name)
-
     def add_panel(self, key, title, body):
-        """A plugin's archive tab: a tab like Архив and Групи (it cannot be undocked)."""
+        """A plugin's archive tab: a tab like Архив and Групи."""
         self.keys.append(key)
         self.stack.addWidget(body)
         self.tabs.addTab(title)
@@ -112,12 +95,3 @@ class SideDock(QWidget):
         body = self.stack.widget(index)
         self.stack.removeWidget(body)
         body.deleteLater()
-
-    def _undock(self):
-        name = self.keys[self.tabs.currentIndex()]
-        index = self.keys.index(name)
-        body = self.docked.pop(name)
-        self.keys.pop(index)
-        self.tabs.removeTab(index)
-        self.stack.removeWidget(body)
-        self.undockRequested.emit(name)

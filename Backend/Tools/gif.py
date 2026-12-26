@@ -15,13 +15,33 @@ def _time(header):
     return str(header.get('DATE-OBS') or header.get('DATE') or '')[:19]
 
 
+def _stars(data, header):
+    """The brightest stars of a frame, for aligning it, in full-resolution pixels."""
+    from Backend.Analysis.psf import analysis_plane, background_statistics, detect_stars
+    image, _, measured = analysis_plane(data, header)
+    return detect_stars(image, *background_statistics(measured), dict(maxStars=200))[0]
+
+
+def _aligned(data, step, matrix):
+    """A picture reduced `step` times, moved and turned by a matrix found at full resolution."""
+    import numpy as np
+    from Backend.Analysis.alignment import warp
+    shift = (step - 1) / 2  # the centre of a block
+    full = np.array([[step, 0, shift], [0, step, shift], [0, 0, 1.]])
+    matrix = np.linalg.inv(full) @ matrix @ full
+    layers = [warp(layer, matrix, data.shape[:2], cval=np.nan) for layer in np.atleast_3d(data).transpose(2, 0, 1)]
+    return np.stack(layers, axis=-1) if data.ndim == 3 else layers[0]
+
+
 def render(items, edge=640, align=True, same=True, crop=None, cancel=None, progress=None):
-    """[(key, path)] -> [(key, image, time)] in time order, as 8-bit PIL images."""
+    """[(key, path)] -> [(key, image, time)] in time order, as 8-bit PIL images, and the keys of the
+    frames that could not be aligned (too few stars or another size; they stay as taken)."""
     import numpy as np
     from PIL import Image
+    from Backend.Analysis.alignment import register
     from Backend.Fits.images import pixels, gray
-    from Backend.Imaging.display import bayer_info, demosaic, stretch
-    from Core.imaging_native import phase_offset, shift_pixels, to_bytes
+    from Backend.Imaging.display import reduced, stretch
+    from Core.imaging_native import to_bytes
     if not items:
         raise ValueError('Няма кадри за GIF.')
     if len(items) > LIMIT:
@@ -33,26 +53,32 @@ def render(items, edge=640, align=True, same=True, crop=None, cancel=None, progr
     frames = []
     for index, (key, path) in enumerate(items):
         if progress:
-            progress(index, len(items), 'Четене на кадрите')
+            progress(3 * index, 4 * len(items), 'Четене на кадрите')  # reading a frame takes three times as long as laying it
         if cancel is not None and cancel.is_set():
             raise InterruptedError()
         data, header, _ = pixels(path)
         step = max(1, math.ceil(max(data.shape[1] * w, data.shape[0] * h) / edge))
-        info = bayer_info(header, data.shape) if data.ndim == 2 else None
-        data = demosaic(data, info, step) if info else data[::step, ::step].astype(np.float32)
-        frames.append((_time(header), key, data))
+        stars = dict(starList=_stars(data, header) if align else [], width=data.shape[1], height=data.shape[0])
+        frames.append((_time(header), key, reduced(data, header, step), step, stars))
     frames.sort(key=lambda item: item[0])
     reference = frames[0][2]
-    levels, result = None, []
-    for when, key, data in frames:
-        if data.shape[:2] != reference.shape[:2]:
+    best = max((stars for _, _, data, _, stars in frames if data.shape[:2] == reference.shape[:2]),
+               key=lambda stars: len(stars['starList']))  # the frame the others are laid on
+    levels, result, missed = None, [], []
+    for index, (when, key, data, step, stars) in enumerate(frames):
+        if progress:
+            progress(3 * len(frames) + index, 4 * len(frames), 'Подравняване на кадрите')
+        resized = data.shape[:2] != reference.shape[:2]
+        if resized:
             data = np.asarray(Image.fromarray(np.nan_to_num(gray(data) if data.ndim == 3 else data)).resize(reference.shape[1::-1]))
         if data.ndim != reference.ndim:  # mono and colour mixed: show all as mono
             data = gray(data) if data.ndim == 3 else data
-        elif align and data is not reference:
-            # phase correlation and the whole-pixel move run in Imaging.dll (Rust/Imaging/src/phase.rs)
-            dy, dx = phase_offset(gray(reference) if reference.ndim == 3 else reference, gray(data) if data.ndim == 3 else data)
-            data = shift_pixels(data, dy, dx)
+        if align and stars is not best:
+            found = None if resized else register(stars, best)
+            if found:
+                data = _aligned(data, step, found[0])
+            else:
+                missed.append(key)
         rows, columns = data.shape[:2]
         data = data[int(y * rows):int((y + h) * rows) or 1, int(x * columns):int((x + w) * columns) or 1]
         shown, used = stretch(data, dict(mode=0, fixed=levels) if levels else dict(mode=0))
@@ -62,9 +88,7 @@ def render(items, edge=640, align=True, same=True, crop=None, cancel=None, progr
         if max(image.size) > edge:
             image.thumbnail((edge, edge))
         result.append((key, image, when))
-    if progress:
-        progress(len(items), len(items), 'Готово')
-    return result
+    return result, missed
 
 
 def stamp(image, text):
@@ -100,17 +124,19 @@ class Gif:
         result = []
         items = self._items(ids)
         names = {row['id']: path.name for row, path in items}
-        for row, image, when in render(items, 480, align, same, None, cancel, progress):
+        frames, missed = render(items, 480, align, same, None, cancel, progress)
+        for row, image, when in frames:
             stream = io.BytesIO(); image.convert('RGB').save(stream, format='JPEG', quality=85)
             result.append(dict(id=row['id'], name=names[row['id']], time=label(when),
                                image='data:image/jpeg;base64,' + base64.b64encode(stream.getvalue()).decode()))
-        return dict(frames=result)
+        return dict(frames=result, missed=len(missed))
 
     def save(self, ids, edge=640, fps=8, align=True, same=True, crop=None, timestamp=True,
              pingpong=False, target='frames', plan='', folder=None, cancel=None, progress=None):
         items = self._items(ids)
         fps = max(.5, min(30, float(fps)))
-        frames = render(items, edge, align, same, crop, cancel, progress)
+        part = progress and (lambda done, total, text: progress(2 * done, 3 * total, text))  # the last third is for the file
+        frames, _ = render(items, edge, align, same, crop, cancel, part)
         images = [stamp(image, label(when)) if timestamp and when else image.convert('RGB') for _, image, when in frames]
         if pingpong and len(images) > 2:
             images += images[-2:0:-1]
@@ -121,7 +147,7 @@ class Gif:
             if not plan:
                 raise ValueError('Отвори проекта, в който да се запише GIF-ът.')
             with tempfile.TemporaryDirectory() as folder:
-                path = _write(images, Path(folder) / name, fps)
+                path = _write(images, Path(folder) / name, fps, progress)
                 report = self.plans.import_files(plan, [str(path)], '', threading.Event(), lambda *a: None,
                                                  self.plans.results_group(plan))
             if report['errors']:
@@ -134,7 +160,7 @@ class Gif:
             folder = self.catalog.path(first['id']).parent
         else:
             raise ValueError('Непознато място за запис.')
-        return dict(saved=True, path=str(_write(images, _free(Path(folder) / name), fps)))
+        return dict(saved=True, path=str(_write(images, _free(Path(folder) / name), fps, progress)))
 
 
 def _free(path):
@@ -144,7 +170,12 @@ def _free(path):
     return candidate
 
 
-def _write(images, path, fps):
-    first, *rest = [image.convert('P', palette=1, colors=256) for image in images]  # 1 = Image.Palette.ADAPTIVE
+def _write(images, path, fps, progress=None):
+    ready = []
+    for index, image in enumerate(images):
+        if progress:
+            progress(2 * len(images) + index, 3 * len(images), 'Записване на GIF-а')
+        ready.append(image.convert('P', palette=1, colors=256))  # 1 = Image.Palette.ADAPTIVE
+    first, *rest = ready
     first.save(path, save_all=True, append_images=rest, duration=round(1000 / fps), loop=0)
     return path

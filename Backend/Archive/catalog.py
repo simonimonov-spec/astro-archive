@@ -5,7 +5,7 @@ import contextlib, datetime as dt, hashlib, itertools, json, os, re, shutil, tem
 from pathlib import Path
 from Backend.Foundation.runtime import atomic_json, read_json, within, digest, parallel
 from Backend.Fits.images import metadata, IMAGES, FITS, component, finite, METADATA_VERSION, METADATA_FIELDS
-from Backend.Archive.structure import schema,destination,render,FIELDS,preset
+from Backend.Archive.structure import schema,destination,render,preset
 from Backend.Archive.browse import BrowseIndex, blank, accumulate
 from Backend.Archive import assets as asset_model
 from Backend.Archive.search import Search
@@ -76,13 +76,6 @@ class Ahead:
             yield value
     def close(self):
         self.stop.set();self.thread.join()
-
-def read_frame(source):
-    """Header and SHA-256 of a frame to import, read ahead on a worker thread."""
-    try:
-        if source.suffix.lower() not in IMAGES or source.is_symlink():raise ValueError('Неподдържан файл.')
-        return dict(meta=metadata(source),fingerprint=digest(source))
-    except Exception as error:return dict(error=str(error))
 
 class ImportBatch:
     """Records of an import written together: up to 500 files or 2 s of work in one transaction.
@@ -309,7 +302,6 @@ class Catalog:
         ids=list(dict.fromkeys(ids))
         if not ids:raise ValueError('Няма файлове в избраното.')
         return ids
-    def tag_paths(self,archive,prefixes,tag):return self.set_tag(self.tag_ids(archive,prefixes),tag)
     def put(self,archive,path,meta,added=None,fingerprint=None,*,relative=None):
         return self.put_many(archive,[(path,meta,added,fingerprint,relative)])[0]
     def write_requests(self,archive,items,adjust=None):
@@ -334,9 +326,6 @@ class Catalog:
                 if not meta['framesKnown'] and not any(finite(meta.get('headers',{}).get(k)) is not None for k in ('TOTEXP','TOTALEXP','EXPTOT','TEXPTIME')):meta['totalExposure']=None
         stacks=self.settings.archive(archive).get('type',archive)=='stacks'
         return put_files(self.store.path,archive,self.write_requests(archive,items,adjust if stacks else None))
-    def put_asset(self,archive,path,meta,added=None,fingerprint=None,*,relative=None):
-        """Record a non-image material (video, table, document...) of an archive."""
-        return self.put_assets(archive,[(path,meta,added,fingerprint,relative)])[0]
     def put_assets(self,archive,items):
         """Record materials in one transaction in Archive.dll; a known file keeps its id and date added."""
         return put_files(self.store.path,archive,self.write_requests(archive,items),'putAssets')

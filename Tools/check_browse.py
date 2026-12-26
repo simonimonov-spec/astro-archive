@@ -19,7 +19,6 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from Backend.Foundation.runtime import Store, Settings, Events  # noqa: E402
-from Backend.Archive import archives  # noqa: E402
 from Backend.Archive.catalog import Catalog  # noqa: E402
 
 

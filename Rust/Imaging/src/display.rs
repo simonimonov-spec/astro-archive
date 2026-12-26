@@ -50,6 +50,27 @@ pub(crate) fn demosaic(data:&[f32],height:usize,width:usize,effective:&[u8;4],(s
     })
 }
 
+/// A picture `step` times smaller: each pixel is the mean of the finite values in its step × step block
+/// (NaN when there are none), of each channel; a CFA image (`effective`, its 2×2 pattern) gives three
+/// colours, each the mean of its own photosites. What does not fill a block at the far edges is left out.
+pub(crate) fn reduce(data:&[f32],(height,width,channels):(usize,usize,usize),effective:Option<&[u8;4]>,step:usize,out:&mut [f32],workers:usize)->Result<(),String> {
+    let (rows,columns)=(height/step.max(1),width/step.max(1));
+    let made=if effective.is_some() { 3 } else { channels };
+    if step==0 || (effective.is_some() && (step<2 || channels!=1)) || !(1..=4).contains(&channels) || data.len()!=height*width*channels
+        || out.len()!=rows*columns*made || out.is_empty() { return Err("Невалиден размер на изображението.".into()); }
+    let colours=effective.map(|e|e.map(|letter|match letter { b'R'=>0, b'G'=>1, _=>2 }));
+    // where each value of an even and of an odd row goes in the reduced one
+    let goes=[0,1].map(|odd|(0..columns*step*channels).map(|k|{ let x=k/channels; x/step*made+colours.map_or(k%channels,|e|e[odd*2+x%2]) }).collect::<Vec<_>>());
+    let seeds:Vec<(usize,&mut [f32])>=out.chunks_mut(columns*made).enumerate().collect();
+    pool::run(workers,seeds,&AtomicBool::new(false),|(r,line),_|{
+        let mut sums=vec![(0f64,0u32);line.len()];
+        for y in r*step..(r+1)*step {
+            for (&value,&to) in data[y*width*channels..].iter().zip(&goes[y%2]) { if value.is_finite() { sums[to].0+=f64::from(value); sums[to].1+=1; } }
+        }
+        for (o,(sum,count)) in line.iter_mut().zip(sums) { *o=if count>0 { (sum/f64::from(count)) as f32 } else { f32::NAN }; }
+    })
+}
+
 /// One stretch: black, white and (automatic stretch only) midtones.
 #[derive(Clone,Copy)]
 struct Levels { black:f64, white:f64, midtones:Option<f64> }

@@ -1163,7 +1163,7 @@ class GroupDialog(QDialog):
     """A new group (with a starting template and its options) or the whole editor of one."""
     def __init__(self, app, plan=None, parent=None):
         super().__init__(parent)
-        from PySide6.QtWidgets import QDoubleSpinBox, QPlainTextEdit, QTableWidget, QHeaderView
+        from PySide6.QtWidgets import QPlainTextEdit, QTableWidget, QHeaderView
         self.app, self.plan = app, plan
         self.setWindowTitle('Редактиране на групата' if plan else 'Нова група')
         lay = QVBoxLayout(self)

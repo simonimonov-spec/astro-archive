@@ -25,33 +25,37 @@ def detection_settings(value=None):
 
 
 def angular_scale(header):
-    """Arcseconds per native pixel; WCS first, then physical sensor geometry."""
+    """Arcseconds per native pixel; WCS first (a CD matrix replaces CDELT, which may then hold 1), then
+    the sensor geometry: XPIXSZ already includes the binning (MaxIm DL, SharpCap), PIXSIZE does not."""
     try:
-        if header.get('CDELT1'):
-            value=abs(float(header['CDELT1']))*3600
-            if math.isfinite(value) and value>0:return value
         if header.get('CD1_1') is not None:
             value=math.hypot(float(header['CD1_1']),float(header.get('CD2_1',0)))*3600
             if math.isfinite(value) and value>0:return value
-        pixel=float(header.get('XPIXSZ',header.get('PIXSIZE',0)));focal=float(header.get('FOCALLEN',header.get('FOCAL',0)))
+        if header.get('CDELT1'):
+            value=abs(float(header['CDELT1']))*3600
+            if math.isfinite(value) and value>0:return value
+        pixel=float(header.get('XPIXSZ') or float(header.get('PIXSIZE',0))*max(1,float(header.get('XBINNING',1))))
+        focal=float(header.get('FOCALLEN',header.get('FOCAL',0)))
         if pixel>0 and focal>0:
-            value=206.264806247*pixel*max(1,float(header.get('XBINNING',1)))/focal
+            value=206.264806247*pixel/focal
             if math.isfinite(value) and value>0:return value
     except (ValueError,TypeError,OverflowError):pass
     return None
 
 
 def analysis_plane(data,header):
-    """(float32 plane, channel name): colour images give their green, CFA images their measured green
-    sites with the others interpolated in Imaging.dll (Rust/Imaging/src/plane.rs)."""
+    """(float32 plane, channel name, pixels to take the noise from): colour images give their green, CFA
+    images their measured green sites with the others interpolated in Imaging.dll (Rust/Imaging/src/plane.rs).
+    The noise of a CFA image comes from one of its two green sites: interpolated ones, means of four, show half."""
     import numpy as np
     from Backend.Imaging.display import bayer_info
     if data.ndim==3:
-        return data[...,1 if data.shape[-1]>=3 else 0].astype(np.float32,copy=False),'Green' if data.shape[-1]>=3 else 'Mono'
+        plane=data[...,1 if data.shape[-1]>=3 else 0].astype(np.float32,copy=False)
+        return plane,'Green' if data.shape[-1]>=3 else 'Mono',plane
     info=bayer_info(header,data.shape)
-    if not info:return data.astype(np.float32,copy=False),'Mono'
+    if not info:plane=data.astype(np.float32,copy=False);return plane,'Mono',plane
     from Core.imaging_native import cfa_green
-    return cfa_green(data,info['effective']),'CFA Green'
+    return cfa_green(data,info['effective']),'CFA Green',data[::2,info['effective'].index('G')::2]
 
 
 def background_statistics(image):

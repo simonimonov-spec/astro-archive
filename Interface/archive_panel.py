@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QFrame, QSizePolicy, QHBoxLayo
                                QMessageBox, QProgressBar, QSplitter, QStackedWidget, QTabBar, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 from Interface import icons
 from Interface.archive_list import ASKED, MARK, SIZES, Preview, Rows, drag_picture, modified, natural, type_text
+from Interface.startup import Bars
 from Interface.translate import tr
 from Interface.worker import background, settle
 
@@ -192,6 +193,11 @@ class ArchivePanel(QWidget):
         self.details.header().setContextMenuPolicy(Qt.CustomContextMenu)
         self.details.header().customContextMenuRequested.connect(self._columns_menu)
         self.apply_columns()
+        self.loading = Bars(self.details.viewport(), visible=False)  # while another archive is read, if that takes long enough to be seen
+        self.slow = QTimer(self, singleShot=True, interval=200, timeout=self.loading.show)
+        over = QVBoxLayout(self.details.viewport())
+        over.setContentsMargins(0, 0, 0, 0)
+        over.addWidget(self.loading)
         self.thumbs = QListWidget()
         self.thumbs.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.scrolled = QTimer(self, singleShot=True, interval=100, timeout=self._thumbnails)
@@ -507,6 +513,7 @@ class ArchivePanel(QWidget):
         if other:  # at once: nothing of the old archive may be chosen while the new one is read
             self.entries = []
             self.fill()
+            self.slow.start() if self.isVisible() else self.loading.show()
         name = next((a['name'] for a in self.archives() if a['id'] == archive), archive)
         self.address_text = ' › '.join([name, *[p for p in relative.split('/') if p]])
         self._address()
@@ -527,6 +534,7 @@ class ArchivePanel(QWidget):
         def done(result):
             if self._ticket is ticket:  # a later click wins over an older, slower answer
                 self._ticket = None
+                self._arrived()
                 self.revision, self.entries, self.decisions = result
                 self.look()
                 self.history.visited(archive,relative,self.address_text,history_delta)
@@ -534,6 +542,7 @@ class ArchivePanel(QWidget):
         def failed(error):
             if self._ticket is ticket:
                 self._ticket = None
+                self._arrived()
                 previous = self.history.destination()
                 if history_delta and previous:
                     self.archive, self.relative, self.address_text = previous
@@ -547,6 +556,10 @@ class ArchivePanel(QWidget):
                 self.fill()
                 self.footer.setText(error)
         background(work, done, failed)
+
+    def _arrived(self):
+        self.slow.stop()
+        self.loading.hide()
 
     def _address(self):
         """The path, cut from the left when it does not fit (the current folder stays visible)."""

@@ -16,7 +16,7 @@ import base64
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
-                               QLabel, QListView, QListWidget, QListWidgetItem, QMessageBox, QProgressBar, QPushButton,
+                               QLabel, QListView, QListWidget, QListWidgetItem, QProgressBar, QPushButton,
                                QRadioButton, QSlider, QToolButton, QVBoxLayout, QWidget)
 from Interface.frame import NoWheel, ToolHeader
 from Interface.quality_tool import QualityTool, bulgarian, section, small
@@ -341,6 +341,8 @@ class GifTool(QWidget):
             self.later.start()
             return
         self.frames = task['result']['frames']
+        if missed := task['result']['missed']:
+            self.phase.setText(f'Без подравняване: {missed} от {len(self.frames)}')
         self.images = {f['id']: picture(f['image']) for f in self.frames}
         self.excluded &= {f['id'] for f in self.frames}
         self.position = 0

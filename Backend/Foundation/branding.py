@@ -30,7 +30,3 @@ def marker(folder, kind):
     current = folder / ('.' + DATA_PREFIX + '-' + kind + '.json')
     previous = folder / ('.' + LEGACY_DATA_PREFIX + '-' + kind + '.json')
     return previous if not current.exists() and previous.exists() else current
-
-
-def session_marker_names():
-    return {'.' + prefix + '-session.json' for prefix in (DATA_PREFIX, LEGACY_DATA_PREFIX)}

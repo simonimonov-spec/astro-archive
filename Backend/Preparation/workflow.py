@@ -1,6 +1,6 @@
 """Copy-only export of archive files to a folder (used by projects and plugins)."""
 from __future__ import annotations
-import json, os, shutil
+import json, os
 from pathlib import Path
 from Backend.Foundation.runtime import ROOT, digest, stream_digest
 from Backend.Fits.images import component

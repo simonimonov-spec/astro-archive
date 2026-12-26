@@ -1,8 +1,8 @@
 """Groups (the former "projects"), in the right-hand panel: cards, tree, or a dashboard."""
 from __future__ import annotations
 from PySide6.QtCore import Qt, Signal, QTimer
-from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox, QProgressBar, QPushButton,
-                               QScrollArea, QStackedWidget, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton,
+                               QScrollArea, QStackedWidget, QToolButton, QTreeWidgetItem, QVBoxLayout, QWidget)
 from Interface import theme
 from Interface.archive_panel import flat
 from Interface.worker import background

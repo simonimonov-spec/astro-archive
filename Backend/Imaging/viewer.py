@@ -1,6 +1,6 @@
 """Bounded linear-pixel cache and display rendering for the existing JS viewer."""
 from __future__ import annotations
-import collections, io, json, math, threading, uuid
+import collections, io, math, threading, uuid
 from pathlib import Path
 from Backend.Fits.images import pixels, gray, FITS
 from Backend.Imaging.display import bayer_info,demosaic,stretch

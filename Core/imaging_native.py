@@ -19,7 +19,7 @@ def _load():
     path=Path(__file__).resolve().parents[1]/'Rust'/'Imaging.dll'
     _check_file(path)
     dll=ctypes.CDLL(str(path))
-    if _bind(dll,'astro_imaging_abi',[],ctypes.c_uint32)() != 10:
+    if _bind(dll,'astro_imaging_abi',[],ctypes.c_uint32)() != 11:
         raise CoreError('Несъвместима версия на Imaging.dll.')
     text=[ctypes.c_char_p,SIZE]
     return dict(
@@ -31,8 +31,7 @@ def _load():
         palette=_bind(dll,'astro_imaging_palette',[FLOATS,SIZE,ctypes.c_uint32,ctypes.POINTER(ctypes.c_uint8),Reply],ctypes.c_uint8),
         bytes=_bind(dll,'astro_imaging_bytes',[FLOATS,SIZE,ctypes.POINTER(ctypes.c_uint8),Reply],ctypes.c_uint8),
         stars=_bind(dll,'astro_imaging_stars',text+[FLOATS,SIZE,Reply],ctypes.c_uint8),
-        offset=_bind(dll,'astro_imaging_offset',[FLOATS,FLOATS,SIZE,SIZE,Reply],ctypes.c_uint8),
-        shift=_bind(dll,'astro_imaging_shift',[FLOATS,SIZE,SIZE,SIZE,ctypes.c_int64,ctypes.c_int64,FLOATS,Reply],ctypes.c_uint8),
+        reduce=_bind(dll,'astro_imaging_reduce',[FLOATS,SIZE,SIZE,SIZE,ctypes.c_char_p,SIZE,FLOATS,Reply],ctypes.c_uint8),
         coverage=_bind(dll,'astro_imaging_coverage',text+[FLOATS,SIZE,FLOATS,SIZE,ctypes.POINTER(ctypes.c_uint32),ctypes.POINTER(ctypes.c_double),SIZE,
             ctypes.POINTER(ctypes.c_double),ctypes.POINTER(ctypes.c_uint32),SIZE,Reply],ctypes.c_uint8),
         quality=_bind(dll,'astro_imaging_quality',text+[FLOATS,SIZE,Reply],ctypes.c_uint8),
@@ -144,20 +143,12 @@ def detect_stars(image,background,noise,options,saturation=None):
     return found['stars'],found['candidates']
 
 
-def phase_offset(reference,image):
-    """Whole-pixel (dy, dx) that moves a 2-D image onto a reference of the same size, by phase
-    correlation (see Rust/Imaging/src/phase.rs)."""
-    reference=np.ascontiguousarray(reference,dtype=np.float32);image=np.ascontiguousarray(image,dtype=np.float32)
-    if reference.shape!=image.shape or reference.ndim!=2:raise ValueError('Различни размери на кадрите.')
-    (found,)=_call('offset',_floats(reference),_floats(image),image.shape[0],image.shape[1])
-    return found['dy'],found['dx']
-
-
-def shift_pixels(data,dy,dx):
-    """A 2-D or height × width × channels image moved by whole pixels; NaN and uncovered pixels 0."""
-    data=np.ascontiguousarray(data,dtype=np.float32)
-    out=np.empty_like(data)
-    _call('shift',_floats(data),data.shape[0],data.shape[1],data.shape[2] if data.ndim==3 else 1,int(dy),int(dx),_floats(out))
+def reduce(image,step,effective=None):
+    """A picture step times smaller: the mean of each step × step block, of each channel or, with the
+    2×2 pattern of a CFA image, of each colour (see Rust/Imaging/src/display.rs)."""
+    image=np.ascontiguousarray(image,dtype=np.float32)
+    out=np.empty((image.shape[0]//step,image.shape[1]//step)+((3,) if effective else image.shape[2:]),dtype=np.float32)
+    _call('reduce',_floats(image),*image.shape[:2],image.shape[2] if image.ndim==3 else 1,effective and effective.encode('ascii'),step,_floats(out))
     return out
 
 

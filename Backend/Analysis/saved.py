@@ -207,11 +207,6 @@ def read(path):
     return value
 
 
-def is_link(path):
-    path = Path(path)
-    return path.is_symlink() or path.suffix.lower() == '.lnk'
-
-
 def analysis_for_link(path):
     """The saved analysis (.json) a link belongs to: Данни/<name>.json beside its Кадри/<name>/ folder
     (or, for analyses saved before the format folders, the .json beside the Кадри folder)."""

@@ -76,8 +76,9 @@ class InspectionServices:
             ids=[r['id'] for r in report.get('frames',[])] if p.get('scope')=='report' else value.get('selected') or value.get('picker',{}).get('ids') or [r['id'] for r in report.get('frames',[])]
             return dict(ids=ids,reportId=report.get('id'),kind=value.get('kind','frames'))
         if action=='prepare':
+            from Backend.Analysis.quality import Quality,VERSION
             ids=self.identifiers(p.get('ids'));report=self.service.quality.results.get(p.get('reportId'))
-            if report and report.get('algorithm','').startswith('quality-4') and not p.get('force'):
+            if report and report.get('algorithm')==VERSION and not p.get('force'):
                 by_id={r['id']:r for r in report['frames']}
                 if all(i in by_id for i in ids):
                     reusable=True
@@ -90,7 +91,6 @@ class InspectionServices:
             if self.service.session.active:raise ValueError('Изчакай текущия основен анализ, за да използваме неговите измервания.')
             # Plugin measurements use the same algorithm/cache, but must not replace
             # the user's "last analysis" autosave or delete its active report.
-            from Backend.Analysis.quality import Quality
             class PluginMeasurements(Quality):
                 def autosave(self,result):return None
             engine=PluginMeasurements(self.service.catalog,self.service.jobs)
@@ -140,7 +140,7 @@ class InspectionServices:
             if type(edge) is not int or not 128<=edge<=1536:raise ValueError('Работният размер е между 128 и 1536 пиксела.')
             row=self.service.catalog.record(ident);meta=row['meta'];maximum=self.service.settings.value['memoryMb']*1024**2
             if meta.get('width',0)*meta.get('height',0)*32>maximum:raise ValueError('Кадърът надвишава зададения RAM бюджет.')
-            path=self.service.catalog.path(ident);before=path.stat();data,header,shape=pixels(path);image,channel=analysis_plane(data,header)
+            path=self.service.catalog.path(ident);before=path.stat();data,header,shape=pixels(path);image,channel,_=analysis_plane(data,header)
             step=max(1,math.ceil(max(image.shape)/edge));h,w=image.shape;h1=h//step;w1=w//step
             if min(h1,w1)<32:raise ValueError('Недостатъчен работен размер.')
             with np.errstate(invalid='ignore'):
@@ -211,7 +211,7 @@ class InspectionServices:
                     row.setdefault('inspectionMetrics',{}).setdefault(source,{}).update(coverage=coverage,references=references,matchedStars=matched,reason=reason)
                 row['recommended']='exclude' if any(w.get('severity')=='high' for w in row['warnings']) else 'review' if row['warnings'] else 'approved'
                 row['statusText']='Предложен за изключване — провери' if row['recommended']=='exclude' else 'За преглед' if row['warnings'] else 'Без отклонения'
-            atomic_json(self.service.store.folder/'Reports'/(report_id+'.json'),report)
+            atomic_json(self.service.store.folder/'Reports'/(report_id+'.json'),report,'frames')
             # Only annotation fields change in RAM. Never replace concurrently
             # updated manual decisions with the earlier report snapshot.
             current_rows={}

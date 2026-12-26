@@ -9,8 +9,6 @@ import re
 import shutil
 import tempfile
 import threading
-import urllib.request
-import urllib.parse
 import uuid
 import zipfile
 
@@ -39,6 +37,7 @@ def newer_version(current, offered):
 
 
 def fetch(url, limit):
+    import urllib.request  # with ssl and http: not needed at start
     request = urllib.request.Request(url, headers={'User-Agent': 'AstroArchive', 'Accept': 'application/vnd.github+json'})
     with urllib.request.urlopen(request, timeout=12) as response:
         final = urllib.parse.urlsplit(response.url)

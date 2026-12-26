@@ -1,6 +1,5 @@
 """Revision-aware RAM index. One pass per change, O(1) folder statistics thereafter."""
 import datetime as dt, json, threading, time
-from pathlib import Path
 from Backend.Fits.images import finite
 
 def blank():return dict(files=0,frames=0,exposure=0,bytes=0,exposureUnknown=0,framesUnknown=0,metadataIncomplete=0,stacks=0,knownExposureFrames=0,firstObservation=None,lastObservation=None,created=None,info={},tagKeys={},tag=None)

@@ -131,7 +131,7 @@ fn split_angle(text:&str)->Vec<String> {
     text.split(|c:char|c.is_whitespace() || ":hdms°'\"".contains(c)).filter(|p|!p.is_empty()).map(String::from).collect()
 }
 
-/// _angle(): degrees from a number or an "h m s" / "d m s" text.
+/// _angle(): degrees from a number or an "h m s" / "d m s" text (with `hours` a text of several parts is in hours).
 fn angle(value:Option<&Value>,hours:bool)->R<Option<f64>> {
     let number=match value {
         Some(Value::Number(n))=>match n.to_string().parse::<f64>() { Ok(x)=>x, Err(_)=>return Ok(None) },
@@ -147,7 +147,7 @@ fn angle(value:Option<&Value>,hours:bool)->R<Option<f64>> {
             let mut total=0.0;
             for (i,n) in numbers.iter().enumerate() { total+=n.abs()/60f64.powi(i as i32); }
             let degrees=sign*total;
-            if hours { degrees*15.0 } else { degrees }
+            if hours && numbers.len()>1 { degrees*15.0 } else { degrees }
         },
         _=>return Ok(None),
     };
@@ -159,7 +159,7 @@ fn round2(x:f64)->f64 { format!("{x:.2}").parse().unwrap_or(x) }
 
 /// constellation(): the full name from RA/DEC (degrees) or OBJCTRA/OBJCTDEC, "" when unknown.
 fn constellation(values:&Map<String,Value>)->R<String> {
-    let (mut ra,mut dec)=(angle(values.get("RA"),false)?,angle(values.get("DEC"),false)?);
+    let (mut ra,mut dec)=(angle(values.get("RA"),true)?,angle(values.get("DEC"),false)?);
     if ra.is_none() || dec.is_none() { ra=angle(values.get("OBJCTRA"),true)?; dec=angle(values.get("OBJCTDEC"),false)?; }
     let (Some(ra),Some(dec))=(ra,dec) else { return Ok(String::new()) };
     if !(-90.0..=90.0).contains(&dec) { return Ok(String::new()); }

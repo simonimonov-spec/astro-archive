@@ -3,7 +3,7 @@ from __future__ import annotations
 from Backend.Foundation.branding import marker as archive_marker
 import copy, csv, hashlib, io, json, os, shutil, threading, time, uuid
 from pathlib import Path
-from Backend.Foundation.runtime import ROOT,CACHE,Store,Settings,Events,Jobs,read_json,atomic_json,within
+from Backend.Foundation.runtime import ROOT,Store,Settings,Events,Jobs,read_json,atomic_json,within
 from Backend.Archive import archives as archive_model
 from Backend.Archive.catalog import Catalog
 from Backend.Archive.editing import ArchiveEditor
@@ -22,7 +22,6 @@ from Core.plugins.manager import PluginManager
 from Core.plugins.host_services import HostServices
 from Core.plugins.shared_sources import SharedSources
 from Core.desktop import clipboard
-from Core import imaging_native
 
 class App:
     def __init__(self,store=None,plugin_folder=None,desktop_actions=None,confirm_restore=None):
@@ -33,7 +32,6 @@ class App:
         self.viewer=Viewer(self.catalog,self.events,self.viewer_state.display);self.workflow=Workflow(self.catalog,self.jobs);self.exchange=Exchange(self)
         self.bridge=Router();self.plugins=PluginManager(self,plugin_folder);self.host_services=HostServices(self);self.desktop_actions=desktop_actions or {};self._dialogs=None
         self.shared_sources=SharedSources(self);self.catalog.shared_sources=self.shared_sources
-        imaging_native.set_workers(self.settings.value['workers'])
         self.index_started=set();self.index_tasks={};self.index_guard=threading.RLock();self.audit=read_json(self.store.folder/'archive-check.json',None)
         from Backend.Foundation.resources import Sampler
         self.sampler=Sampler()
@@ -79,6 +77,11 @@ class App:
         except BaseException:
             self.close()
             raise
+
+    def load_imaging(self):
+        """Imaging.dll with its threads, and numpy, which takes as long to load as the rest of the core: called once the window is shown."""
+        from Core import imaging_native
+        imaging_native.set_workers(self.settings.value['workers'])
 
     def close(self):
         """Извиква се след изход от Qt или при неуспешен старт."""
@@ -1199,7 +1202,7 @@ class App:
                 self.settings.value.clear()
                 self.settings.value.update(previous)
                 raise
-        self.jobs.dispatch();imaging_native.set_workers(workers)
+        self.jobs.dispatch();self.load_imaging()
         self.catalog.browse.cache.clear();self.events.emit('archive.changed')
         for a in archives:
             if a.get('path') and not a.get('hidden'):self.start_index(a['id'])
@@ -1219,7 +1222,7 @@ class App:
         result=self.quality.results[p['resultId']];fmt=p.get('format','csv')
         target=self.dialogs.choose('save',title='Запази отчет',defaultextension='.'+fmt,filetypes=[('Отчет','*.'+fmt)])
         if not target:return dict(cancelled=True)
-        if fmt=='json':atomic_json(Path(target),result)
+        if fmt=='json':atomic_json(Path(target),result,'frames')
         elif fmt=='csv':
             from Backend.Analysis.saved import write_csv
             write_csv(result,target)

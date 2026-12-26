@@ -185,3 +185,12 @@ def style():
 def ink(hex_colour):
     """A drawn colour (icons) for the chosen theme."""
     return '#%02x%02x%02x' % recolour_rgb(_rgb(hex_colour))
+
+
+def work():
+    """The work area's colour: the user's own (Settings → Облик), or the theme's."""
+    from PySide6.QtGui import QColor
+    own = QColor(str(current.get('backgroundColor') or '#0c111a')) if current.get('backgroundMode') == 'color' else QColor()
+    if own.isValid():  # a damaged one must not stop the start
+        return own
+    return QColor(*(WORK[:3] if current.get('themeId') == 'builtin.day' else recolour_rgb(WORK[:3])), WORK[3])  # the day theme keeps the place for pictures dark

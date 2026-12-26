@@ -2,8 +2,6 @@
 import hashlib
 from pathlib import Path
 import re
-import urllib.parse
-import urllib.request
 import uuid
 
 REPOSITORY='simonimonov-spec/astro-archive'
@@ -26,6 +24,7 @@ def package_for(release):
 
 
 def download(package,folder,cancel,progress):
+    import urllib.request  # with ssl and http: not needed at start
     folder=Path(folder)
     if folder.is_symlink() or getattr(folder,'is_junction',lambda:False)():raise ValueError('Папката за обновявания не може да е връзка.')
     if cancel.is_set():raise InterruptedError('Изтеглянето е отменено.')

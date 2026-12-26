@@ -9,7 +9,7 @@ Constellations, named stars and objects come from Backend/Tools/data/sky.json
 (d3-celestial, BSD-3-Clause). The archive file changes only when "write to header" is on.
 """
 from __future__ import annotations
-import csv, functools, io, json, math, os, shutil, time, urllib.parse, urllib.request
+import csv, functools, io, json, math, os, shutil, time, urllib.parse
 from pathlib import Path
 
 GAIA = 'https://gea.esac.esa.int/tap-server/tap/sync'
@@ -20,6 +20,7 @@ MINIMUM = 8   # matches needed (the same in Rust/Imaging/src/sky.rs)
 
 
 def fetch(url, data=None):
+    import urllib.request  # with ssl and http: not needed at start
     request = urllib.request.Request(url, urllib.parse.urlencode(data).encode() if data else None,
                                      headers={'User-Agent': 'AstroArchive plate solver'})
     for attempt in (1, 2):   # a busy server (408, 5xx, timeout) gets one more try
@@ -98,7 +99,7 @@ def hints(header, use_header=True):
         if str(header.get('CTYPE1', '')).startswith('RA'):
             centre = _angle(header.get('CRVAL1')), _angle(header.get('CRVAL2'))
         if not centre or None in centre:
-            centre = _angle(header.get('RA')), _angle(header.get('DEC'))
+            centre = _angle(header.get('RA'), True), _angle(header.get('DEC'))
         if None in centre:
             centre = _angle(header.get('OBJCTRA'), True), _angle(header.get('OBJCTDEC'))
         if None in centre or not -90 <= centre[1] <= 90:
@@ -150,8 +151,8 @@ def detect(path):
     from Backend.Fits.images import pixels
     from Backend.Analysis.psf import analysis_plane, background_statistics, detect_stars, saturation_level
     data, header, shape = pixels(path)
-    image, _ = analysis_plane(data, header)
-    background, noise = background_statistics(image)
+    image, _, measured = analysis_plane(data, header)
+    background, noise = background_statistics(measured)
     stars, _ = detect_stars(image, background, noise, dict(maxStars=200), saturation=saturation_level(header))
     return np.array([(s['x'], s['y']) for s in stars], float).reshape(-1, 2), header, (shape[1], shape[0])
 

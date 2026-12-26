@@ -37,6 +37,8 @@ def main():
                         QMessageBox.information(None, qt.applicationName(),
                             'Каталогът вече се използва. Изчакай отварянето или затварянето на другия прозорец.')
                     return 0
+                from Interface.startup import Skeleton
+                cover = Skeleton(folder)  # seen until the window is ready
                 staged = datalocation.check_recovery(folder, state)
                 actions = dict(interface='qt')
                 if staged is not None:
@@ -63,7 +65,7 @@ def main():
             except (OSError, sqlite3.Error, ValueError) as error:
                 raise CoreError(f'Неуспешно отваряне на данните.\n{error}') from error
             try:
-                result = run_window(qt, app, core, session_id)
+                result = run_window(qt, app, core, session_id, cover)
             finally:
                 QThreadPool.globalInstance().waitForDone()
                 app.close()
@@ -71,6 +73,7 @@ def main():
             if result == 0 and not core.astro_core_mark_clean(session_id):
                 raise CoreError('Неуспешен запис на състоянието при изход.')
     except CoreError as error:
+        qt.closeAllWindows()  # the skeleton
         QMessageBox.critical(None, qt.applicationName(), str(error))
         return 1
     # Новият процес може да отвори каталога едва след освобождаване на старата сесия.
@@ -87,7 +90,7 @@ def main():
     return result
 
 
-def run_window(qt, app, core, session_id):
+def run_window(qt, app, core, session_id, cover):
     from Core.history import History
     from Interface.worker import busy
 
@@ -109,14 +112,20 @@ def run_window(qt, app, core, session_id):
 
     from Interface import translate
     translate.install(translate.chosen(app.settings.value.get('preferences')))  # before any window is built
+    from PySide6.QtCore import QEventLoop, Qt, QThreadPool, QTimer
     from Interface.main_window import MainWindow
     from Interface import theme
     qt.setStyleSheet(theme.STYLE)  # every window and dialog gets the same look, not only the main window
+    qt.setEffectEnabled(Qt.UI_General, False)  # Qt fades menus in and unrolls lists in a second window: they blinked
     from Interface import themer
     themer.apply(app.settings.value.get('preferences'))  # the saved theme, on every window
     window = MainWindow(app, History())
     window.prepare_exit = prepare_exit
     window.show()
+    qt.processEvents(QEventLoop.ExcludeUserInputEvents)  # the window is drawn before its skeleton goes
+    cover.close()
+    window.workspace.set_background(app.settings.value.get('backgroundDataUrl'))  # a chosen picture takes up to 0.2 s to read
+    QTimer.singleShot(1000, lambda: QThreadPool.globalInstance().start(app.load_imaging))  # after the archive's first listing
     return qt.exec()
 
 

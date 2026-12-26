@@ -1,7 +1,6 @@
 """Persistent coverage and an arithmetic-mean diagnostic preview, originals read-only."""
 from __future__ import annotations
 import hashlib,json,math,re,threading,uuid
-from pathlib import Path
 import numpy as np
 from PIL import Image
 from Backend.Foundation.runtime import atomic_json
@@ -57,13 +56,14 @@ class CoverageProducts:
             file=q.catalog.path(r['id']);before=file.stat();data,header,_=pixels(file)
             if (before.st_size,before.st_mtime_ns)!=(r['sourceSize'],r['sourceMtime']):raise ValueError('Кадър е променен след анализа; покритието не е запазено.')
             exposure=float(r['meta'].get('exposure') or 0);exposure=exposure if math.isfinite(exposure) and exposure>0 else 0
-            plane,_=analysis_plane(data,header);transform=np.asarray(r['transform'],float)
+            plane,*_=analysis_plane(data,header);transform=np.asarray(r['transform'],float)
             # Frame count, seconds and the mean preview are added in Imaging.dll (Rust/Imaging/src/coverage.rs).
             coverage_add(data,plane,np.linalg.inv(transform),low,np.linalg.inv(scale@transform),low/np.array([xs,ys]),exposure,counts,seconds,total,contributions)
             after=file.stat()
             if (before.st_size,before.st_mtime_ns)!=(after.st_size,after.st_mtime_ns):raise ValueError('Кадър е променен по време на четенето; покритието не е запазено.')
             del data,plane
-            progress(index,len(rows),'Покритие, експозиция и усреднен диагностичен преглед')
+            progress(index,len(rows)+9,'Покритие, експозиция и усреднен диагностичен преглед')  # the files below take as long as 9 frames
+        progress(len(rows),len(rows)+9,'Записване на покритието')
         average=np.divide(total,contributions,out=np.zeros_like(total),where=contributions>0);valid=contributions>0
         values=average[valid]
         lo,hi=np.percentile(values,[.5,99.8]) if len(values) else (0,1)

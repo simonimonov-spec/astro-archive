@@ -1,7 +1,7 @@
 """Shared persistence, cancellation and bounded parallel work. No UI dependencies."""
 from __future__ import annotations
 import contextlib, hashlib, json, os, sqlite3, threading, time, uuid
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, wait, FIRST_COMPLETED
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -285,12 +285,20 @@ def migrate(db,backup=None):
     if free>max(1000,pages//4):db.execute('VACUUM')
     return len(MIGRATIONS)
 
-def atomic_json(path:Path,value):
+def atomic_json(path:Path,value,rows=None):
+    """`value` in a file that is replaced only when all of it is on the disk. `rows` names a long list in
+    it: each of its items is written whole on its own line, many times faster than indented."""
     path.parent.mkdir(parents=True,exist_ok=True)
     temp=path.with_name(path.name+'.'+uuid.uuid4().hex+'.tmp')
     try:
         with temp.open('x',encoding='utf-8') as stream:
-            json.dump(value,stream,ensure_ascii=False,indent=2,allow_nan=False);stream.flush();os.fsync(stream.fileno())
+            if rows is None:json.dump(value,stream,ensure_ascii=False,indent=2,allow_nan=False)
+            else:
+                line=lambda item:json.dumps(item,ensure_ascii=False,allow_nan=False)
+                stream.write(line({k:v for k,v in value.items() if k!=rows})[:-1]+f',"{rows}":[')
+                for n,item in enumerate(value[rows]):stream.write((',\n' if n else '\n')+line(item))
+                stream.write(']}')
+            stream.flush();os.fsync(stream.fileno())
         os.replace(temp,path)
     finally:temp.unlink(missing_ok=True)
 
@@ -506,7 +514,7 @@ class TaskControl(threading.Event):
             if self.pending_workers and task['pauseRequested']:
                 return 0
             maximum = min(self.workers, limit, resources.workers)
-            width = jobs.core.astro_core_parallelism(maximum, resources.system_cpu, resources.available_mb, sample)
+            width = jobs.core.astro_core_parallelism(maximum, jobs.others, resources.available_mb, sample)
             task['parallelism'] = width
             if path is not None:
                 task['disk'] = ('Неизвестен', 'HDD', 'SSD', 'NVMe')[sample & 0xffffffff]
@@ -592,11 +600,12 @@ class Jobs:
             try:
                 sample = self.sampler.read()
                 self.cpu = int(sample['totalCpuPercent'] or 0)
+                self.others = max(0, self.cpu - int(sample['cpuPercent'] or 0))  # a task must not slow down for its own load
                 self.available = max(0, sample['totalRamBytes'] - sample['usedRamBytes']) // 1048576
                 if not sample['totalRamBytes']:
                     self.available = 0xffffffff
             except OSError:
-                self.cpu, self.available = 0, 0xffffffff
+                self.cpu, self.others, self.available = 0, 0, 0xffffffff
             self.next_sample = now + .5
         config = self.settings.value if self.settings is not None else {}
         active = self.running.values()
@@ -714,7 +723,8 @@ class Jobs:
         task=dict(id=ident,section=section,title=title,tier=tier,state='running',progress=0,stepProgress=0,phase='Подготовка',step=1,steps=1,started=time.time(),cancel=cancel,canStop=True)
         def progress(done,total,step):
             cancel.checkpoint()
-            with self.lock:task.update(progress=done/max(1,total),stepProgress=done/max(1,total),phase=step,done=done,total=total)
+            share=min(.99,done/max(1,total))  # 100 % is only for a finished task
+            with self.lock:task.update(progress=share,stepProgress=share,phase=step,done=done,total=total)
             self.publish()
         def execute():
             try:
@@ -839,13 +849,13 @@ class Jobs:
         with self.lock:self.notification=None
         self.publish();return dict(dismissed=True)
 
-def parallel(function,arguments,workers,cancel,processes=False,source=None):
+def parallel(function,arguments,workers,cancel,source=None):
     """Bound submitted work, rather than queuing an entire archive into RAM."""
     workers = min(workers, getattr(cancel, 'workers', workers))
     if hasattr(arguments,'__len__'):
         if not len(arguments):return
         workers=max(1,min(workers,len(arguments)))
-    executor=ProcessPoolExecutor(max_workers=workers) if processes else ThreadPoolExecutor(max_workers=workers)
+    executor=ThreadPoolExecutor(max_workers=workers)
     pending={};iterator=iter(arguments)
     empty = object()
     next_item = empty

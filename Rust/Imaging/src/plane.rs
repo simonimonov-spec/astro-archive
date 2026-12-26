@@ -9,23 +9,24 @@ use std::sync::atomic::AtomicBool;
 /// finite green 4-neighbours (mirrored at the edges; NaN when there is none). `effective` is the 2×2
 /// pattern at the top left.
 pub(crate) fn cfa_green(data:&[f32],height:usize,width:usize,effective:&[u8;4],out:&mut [f32],workers:usize)->Result<(),String> {
-    if data.len()!=height*width || out.len()!=data.len() { return Err("Invalid size".into()); }
-    let green=|y:usize,x:usize| effective[(y%2)*2+x%2]==b'G';
-    let valid=|y:usize,x:usize| green(y,x) && data[y*width+x].is_finite();
+    if data.len()!=height*width || out.len()!=data.len() || height<2 || width<2 { return Err("Invalid size".into()); }
     let (h,w)=(height as isize,width as isize);
-    let block=(height.div_ceil(workers*8)).max(1)*width;
-    let seeds:Vec<(usize,&mut [f32])>=out.chunks_mut(block.max(1)).enumerate().collect();
-    pool::run(workers,seeds,&AtomicBool::new(false),|(b,part),_|{
-        for (k,o) in part.iter_mut().enumerate() {
-            let i=b*block+k;let (y,x)=(i/width,i%width);
-            if valid(y,x) { *o=data[i]; continue; }
+    let block=height.div_ceil(workers*8).max(1);
+    let seeds:Vec<(usize,&mut [f32])>=out.chunks_mut((block*width).max(1)).enumerate().collect();
+    pool::run(workers,seeds,&AtomicBool::new(false),|(b,part),_|for (k,line) in part.chunks_mut(width).enumerate() {
+        let y=b*block+k;
+        let source=|d:isize|&data[mirror(y as isize+d,h)*width..][..width];
+        let (up,row,down)=(source(-1),source(0),source(1));
+        let green=effective[(y%2)*2+1]==b'G';  // are the odd columns of this row the green ones
+        for (x,o) in line.iter_mut().enumerate() {
+            if (x%2==1)==green { *o=if row[x].is_finite() { row[x] } else { f32::NAN }; continue; }
+            let (left,right)=if x>0 && x+1<width { (row[x-1],row[x+1]) } else { (row[mirror(x as isize-1,w)],row[mirror(x as isize+1,w)]) };
             // scipy's convolve: f64 sums of the footprint in C order, stored as float32
-            let (mut sum,mut count)=(0f64,0f32);
-            for (dy,dx) in [(-1,0),(0,-1),(0,1),(1,0)] {
-                let (ny,nx)=(mirror(y as isize+dy,h),mirror(x as isize+dx,w));
-                if valid(ny,nx) { sum+=f64::from(data[ny*width+nx]); count+=1.0; }
-            }
-            *o=if count>0.0 { sum as f32/count } else { f32::NAN };
+            let sum=f64::from(up[x])+f64::from(left)+f64::from(right)+f64::from(down[x]);
+            *o=if sum.is_finite() { sum as f32/4.0 } else {
+                let good:Vec<f64>=[up[x],left,right,down[x]].into_iter().filter(|v|v.is_finite()).map(f64::from).collect();
+                if good.is_empty() { f32::NAN } else { good.iter().sum::<f64>() as f32/good.len() as f32 }
+            };
         }
     })
 }
@@ -61,14 +62,8 @@ fn std(values:&[f64])->f64 {
     (values.iter().map(|v|(v-mean)*(v-mean)).sum::<f64>()/n).sqrt()
 }
 
-/// Sky level (median of an odd-stride sample, which visits every CFA phase) and noise (robust
-/// second differences two pixels apart, row medians then their median); {"median", "noise"}.
-pub(crate) fn background(image:&[f32],height:usize,width:usize,workers:usize)->Result<Value,String> {
-    if image.len()!=height*width { return Err("Invalid size".into()); }
-    let mut step=image.len().div_ceil(700_000).max(1);
-    if step%2==0 { step+=1; }
-    let mut sample:Vec<f32>=image.iter().step_by(step).copied().filter(|v|v.is_finite()).collect();
-    if sample.len()<100 { return Err("Недостатъчно валидни пиксели за измерване.".into()); }
+/// Noise from robust second differences two pixels apart (row medians, then their median); None when flat.
+pub(crate) fn noise(image:&[f32],height:usize,width:usize,workers:usize)->Result<Option<f64>,String> {
     let mut rows=vec![f32::NAN;if width>4 { height } else { 0 }];
     if width>4 {
         let block=height.div_ceil(workers*8).max(1);
@@ -84,8 +79,17 @@ pub(crate) fn background(image:&[f32],height:usize,width:usize,workers:usize)->R
         })?;
     }
     rows.retain(|v|!v.is_nan());
-    let mut sigma=f64::from(median(&mut rows))*(1.482602218505602/6f64.sqrt());
-    if !sigma.is_finite() || sigma<=0.0 { sigma=clipped_std(&sample); }
+    Ok(Some(f64::from(median(&mut rows))*(1.482602218505602/6f64.sqrt())).filter(|v|v.is_finite() && *v>0.0))
+}
+
+/// Sky level (median of an odd-stride sample) and noise; {"median", "noise"}.
+pub(crate) fn background(image:&[f32],height:usize,width:usize,workers:usize)->Result<Value,String> {
+    if image.len()!=height*width { return Err("Invalid size".into()); }
+    let mut step=image.len().div_ceil(700_000).max(1);
+    if step%2==0 { step+=1; }
+    let mut sample:Vec<f32>=image.iter().step_by(step).copied().filter(|v|v.is_finite()).collect();
+    if sample.len()<100 { return Err("Недостатъчно валидни пиксели за измерване.".into()); }
+    let sigma=noise(image,height,width,workers)?.unwrap_or_else(||clipped_std(&sample));
     let level=f64::from(median(&mut sample));
     Ok(json!({"median":level,"noise":sigma.max(f64::from(f32::EPSILON))}))
 }

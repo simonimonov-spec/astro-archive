@@ -7,7 +7,7 @@ Schemes are checked by Backend/Plans/flow.py; running them is Backend/Plans/auto
 """
 from __future__ import annotations
 from PySide6.QtCore import QPointF, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QPainterPath, QPen
+from PySide6.QtGui import QColor, QPainterPath, QPen
 from PySide6.QtWidgets import (QCheckBox, QGraphicsItem, QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene, QGraphicsSimpleTextItem,
                                QGraphicsView, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox,
                                QPushButton, QStackedWidget, QToolButton, QVBoxLayout, QWidget, QWidgetAction)

@@ -5,7 +5,6 @@ mod coverage;
 mod display;
 #[allow(dead_code)]  // the archive-only parts are used by Archive.dll, which compiles the same file
 mod fits;
-mod phase;
 mod pixels;
 mod plane;
 mod pool;
@@ -56,7 +55,7 @@ unsafe fn request(ptr:*const u8,len:usize)->Result<Value,String> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn astro_imaging_abi() -> u32 { 10 }
+pub extern "C" fn astro_imaging_abi() -> u32 { 11 }
 
 /// JSON commands: "describe" (FITS headers and image size).
 /// # Safety
@@ -199,30 +198,19 @@ pub unsafe extern "C" fn astro_imaging_quality(ptr:*const u8,len:usize,data:*con
     })
 }
 
-/// Whole-pixel shift (dy, dx) that moves `image` onto `reference` (both height × width floats) by
-/// phase correlation; replies {"dy", "dx"} (see phase::offset).
+/// A height × width × channels picture `step` times smaller into `out` (⌊height/step⌋ × ⌊width/step⌋, three
+/// colours for a CFA image, whose `pattern` is not null; see display::reduce).
 /// # Safety
-/// `reference` and `image` hold height*width floats.
+/// `data` holds height*width*channels floats, `out` the output size above, `pattern` 4 bytes or null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn astro_imaging_offset(reference:*const f32,image:*const f32,height:usize,width:usize,reply:Reply) -> u8 {
+pub unsafe extern "C" fn astro_imaging_reduce(data:*const f32,height:usize,width:usize,channels:usize,pattern:*const u8,step:usize,out:*mut f32,reply:Reply) -> u8 {
     guarded(reply,||{
-        if reference.is_null() || image.is_null() { return Err("Missing buffer".into()); }
-        let count=height.checked_mul(width).ok_or("Invalid size")?;
-        let (dy,dx)=phase::offset(unsafe { slice::from_raw_parts(reference,count) },unsafe { slice::from_raw_parts(image,count) },height,width,workers())?;
-        deliver(&serde_json::json!({"dy":dy,"dx":dx}),reply)
-    })
-}
-
-/// A height × width × channels image moved by whole pixels into `out` (same size; see phase::shift).
-/// # Safety
-/// `data` and `out` hold height*width*channels floats.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn astro_imaging_shift(data:*const f32,height:usize,width:usize,channels:usize,dy:i64,dx:i64,out:*mut f32,reply:Reply) -> u8 {
-    guarded(reply,||{
-        if data.is_null() || out.is_null() || channels==0 { return Err("Missing buffer".into()); }
+        if data.is_null() || out.is_null() || step==0 { return Err("Missing buffer".into()); }
         let count=height.checked_mul(width).and_then(|n|n.checked_mul(channels)).ok_or("Invalid size")?;
-        phase::shift(unsafe { slice::from_raw_parts(data,count) },height,width,channels,dy,dx,unsafe { slice::from_raw_parts_mut(out,count) });
-        Ok(())
+        let effective:Option<&[u8;4]>=unsafe { (pattern as *const [u8;4]).as_ref() };
+        let made=(height/step)*(width/step)*if effective.is_some() { 3 } else { channels };
+        display::reduce(unsafe { slice::from_raw_parts(data,count) },(height,width,channels),effective,step,
+                        unsafe { slice::from_raw_parts_mut(out,made) },workers())
     })
 }
 

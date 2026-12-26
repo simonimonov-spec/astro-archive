@@ -164,20 +164,7 @@ def search_area(location):
     if _too_wide(parent):return folder,True
     return parent,True
 
-SKIPPED_FOLDERS={'appdata','$recycle.bin','system volume information'}
-HIDDEN=0x2;SYSTEM=0x4
-OFFLINE=0x1000;RECALL_ON_OPEN=0x40000;RECALL_ON_DATA_ACCESS=0x400000  # cloud placeholders
 PLACEHOLDERS='placeholders'  # key in a pool: sizes of cloud placeholders that were not read
-
-def attributes(entry):
-    """Windows file attributes of a directory entry; 0 elsewhere or when unknown."""
-    try:return getattr(entry.stat(follow_symlinks=False),'st_file_attributes',0) or 0
-    except OSError:return 0
-
-def _skipped_folder(entry):
-    """Hidden and system folders are never searched; their errors do not count."""
-    if entry.name.startswith('.') or entry.name.casefold() in SKIPPED_FOLDERS:return True
-    return bool(attributes(entry)&(HIDDEN|SYSTEM))
 
 def _pool(folder,recursive,cancel,budget,errors):
     """Files under a folder grouped by size, and whether every folder could be read.

@@ -3,6 +3,8 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QToolButton, QWidget
 
+OVER = '[over="true"]{background:rgba(24,24,24,110);border:none}'  # a row of a full window floats over the picture
+
 
 class ToolHeader(QWidget):
     """A window's own slim top row, in place of the system title bar: its icon, an optional name and
@@ -13,9 +15,10 @@ class ToolHeader(QWidget):
     def __init__(self, name, title='', extras=(), icon_colour=None):
         super().__init__()
         from Interface import icons
+        self.name, self.icon_colour = name, icon_colour or icons.ARCHIVE_COLOR
         self.setObjectName('toolheader')
         self.setAttribute(Qt.WA_StyledBackground)
-        self.setStyleSheet('QWidget#toolheader{background:#262626;border-bottom:1px solid #333}'
+        self.setStyleSheet('QWidget#toolheader{background:#262626;border-bottom:1px solid #333}QWidget#toolheader' + OVER +
                            'QLabel#headname{color:#cfcfcf}')
         self.setCursor(Qt.SizeAllCursor)
         self.setToolTip((title or name) + ' · влачи, за да преместиш прозореца')
@@ -60,9 +63,7 @@ class ToolHeader(QWidget):
 
     def mouseMoveEvent(self, event):
         holder = self._holder()
-        if self._start and holder is not None and not holder.isMaximized():
-            if getattr(holder, 'filled', None):
-                return  # a window that fills the work area stays put; ☐ gives it back its size
+        if self._start and holder is not None and not holder.filled:  # one that fills the work area stays put
             start, pos = self._start
             holder.move(pos + event.globalPosition().toPoint() - start)
 
@@ -117,7 +118,7 @@ class EdgeResize(QObject):
         if t not in (QEvent.MouseMove, QEvent.MouseButtonPress, QEvent.MouseButtonRelease):
             return False
         try:
-            if not self.window.isVisible() or getattr(self.window, 'filled', None) or self.window.isMinimized():
+            if not self.window.isVisible() or self.window.filled:
                 self._cursor(None)
                 return False
         except RuntimeError:  # the window was closed
@@ -150,37 +151,26 @@ class EdgeResize(QObject):
 
 def fill(window):
     """Fill the work area with this window, or give it back its size. Done by hand, because Qt's own
-    maximized state makes every other window in the work area maximized too."""
-    area = window.parentWidget()
-    if getattr(window, 'filled', None):
-        window.setGeometry(window.filled)
-        window.filled = None
-    elif area is not None:
+    maximized state makes every other window in the work area maximized too. `filled` holds the size to
+    give back, and is set first: the content reads it when it gets its new size."""
+    if window.filled:
+        size, window.filled = window.filled, None
+        window.setGeometry(size)
+    else:
         window.filled = window.geometry()
-        window.setGeometry(area.rect())
+        window.setGeometry(window.parentWidget().rect())
         window.raise_()
 
 
-def frameless(window, header, icon):
+def frameless(window, header):
     """An MDI window without its title bar: the header moves, minimizes, maximizes and closes it,
-    its edges resize it. Minimized, it gets its title bar back with its icon."""
-    window.setWindowIcon(icon)
+    its edges resize it. Minimized, it is only hidden; the shelf in the status bar shows its icon."""
     window.setWindowFlags(Qt.SubWindow | Qt.FramelessWindowHint)
     window.setStyleSheet('QMdiSubWindow{border:1px solid #3a3a3a}')  # without a title bar the edge still shows
-    def minimize():
-        window.setWindowFlags(Qt.SubWindow)  # a minimized window needs its little title bar to be found again
-        window.showMinimized()
     window.filled = None
-    def maximize():
-        fill(window)
-    def state(old, new):
-        if not new & Qt.WindowMinimized and old & Qt.WindowMinimized:
-            window.setWindowFlags(Qt.SubWindow | Qt.FramelessWindowHint)
-            window.show()
-    header.minimize.connect(minimize)
-    header.maximize.connect(maximize)
+    header.minimize.connect(window.hide)
+    header.maximize.connect(lambda: fill(window))
     header.close.connect(window.close)
-    window.windowStateChanged.connect(state)
     from PySide6.QtWidgets import QApplication
     window.resizer = EdgeResize(window)
     QApplication.instance().installEventFilter(window.resizer)  # sees the mouse over the window's content too
