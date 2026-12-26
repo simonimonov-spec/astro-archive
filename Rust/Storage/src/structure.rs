@@ -20,7 +20,7 @@ const FIELDS:&[&str]=&["telescope","realTelescope","object","night","observed","
     "camera","imagetype","gain","binning","year","tag","otype","constellation","plan"];
 const DERIVED:[&str;10]=["camera","imagetype","gain","binning","year","tag","constellation","otype","plan","kind"];
 const GROUPS:&[(&str,&[&str])]=&[
-    ("FITS",&[".fit",".fits",".fts"]),("XISF",&[".xisf"]),
+    ("FITS",&[".fit",".fits",".fts",".fz"]),("XISF",&[".xisf"]),
     ("RAW от фотоапарат",&[".cr2",".cr3",".nef",".arw",".dng",".raf",".orf",".rw2"]),
     ("SER видео",&[".ser"]),("Видео",&[".avi",".mov",".mp4",".mkv"]),("TIFF",&[".tif",".tiff"]),
     ("Photoshop (PSD)",&[".psd"]),("JPG, PNG и други снимки",&[".jpg",".jpeg",".png",".webp",".gif"]),

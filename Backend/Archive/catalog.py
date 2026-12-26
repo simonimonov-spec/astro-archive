@@ -4,7 +4,7 @@ from Backend.Foundation.branding import companion as companion_path, marker as a
 import contextlib, datetime as dt, hashlib, itertools, json, os, re, shutil, tempfile, threading, time, uuid, zipfile
 from pathlib import Path
 from Backend.Foundation.runtime import atomic_json, read_json, within, digest, parallel
-from Backend.Fits.images import metadata, IMAGES, FITS, component, finite, METADATA_VERSION, METADATA_FIELDS
+from Backend.Fits.images import metadata, IMAGES, FITS, numbered, component, finite, METADATA_VERSION, METADATA_FIELDS
 from Backend.Archive.structure import schema,destination,render,preset
 from Backend.Archive.browse import BrowseIndex, blank, accumulate
 from Backend.Archive import assets as asset_model
@@ -36,7 +36,7 @@ def free_name(target):
     """The same name, or "name (1).fit", "name (2).fit"… when a different file already uses it."""
     target=Path(target);number=0;candidate=target
     while candidate.exists():
-        number+=1;candidate=target.with_name(f'{target.stem} ({number}){target.suffix}')
+        number+=1;candidate=numbered(target,number)
     return candidate
 
 def in_order(function,items,workers,cancel,path=str):
@@ -153,7 +153,7 @@ class Catalog:
         candidate=Path(relative);number=0
         with self.store.db() as db:
             while candidate.as_posix() in taken or db.execute(f'SELECT 1 FROM {table} WHERE archive=? AND relative=?',(archive,candidate.as_posix())).fetchone():
-                number+=1;candidate=Path(relative).with_name(f'{Path(relative).stem} ({number}){Path(relative).suffix}')
+                number+=1;candidate=numbered(relative,number)
         return candidate.as_posix()
     def root(self,ident):
         a=self.settings.archive(ident)
@@ -303,6 +303,37 @@ class Catalog:
                 for archive in touched:self.browse.cache.pop(archive,None)
                 if touched:self.events.emit('archive.changed')
         return dict(updated=len(updates))
+    def link_sources(self,ident,ids):
+        """Record which files a stack or a picture was made from; one added by hand does not know them. Kept in
+        the file beside it too, like a tag. No ids: the link is removed. Returns the ids it had before."""
+        ids=[i for i in dict.fromkeys(ids) if i!=ident]
+        with self.operation_lock:
+            self.require_unlocked([ident]);archive=self.record(ident)['archive']
+            if self.settings.archive(archive).get('sharedSource') or ident.startswith('shared-'):raise ValueError('Споделеният архив е само за четене.')
+            with self._pause_scan(archive):
+                row=self.record(ident);meta=row['meta'];before=list(meta.get('sourceFiles') or [])
+                with self.store.db() as db:
+                    found=db.execute('SELECT id,c_night FROM files WHERE deleted=0 AND id IN (SELECT value FROM json_each(?))',(json.dumps(ids),)).fetchall()
+                if len(found)!=len(ids):raise FileNotFoundError('Част от кадрите вече не са в архива.')
+                values=dict(sourceFiles=ids,sourceNights=sorted({r['c_night'] for r in found if r['c_night']})) if ids else {}
+                if self.is_reference(archive):kept=dict(meta.get('importContext') or {})
+                else:
+                    side=companion_path(self.resolve(archive,row['relative']))
+                    kept=read_json(side,{}) if side.exists() else {}
+                    if not isinstance(kept,dict):raise ValueError(f'Повреден придружаващ файл: {side.name}')
+                for target in (kept,meta):
+                    for key in ('sourceFiles','sourceNights'):target.pop(key,None)
+                    target.update(values)
+                if self.is_reference(archive):
+                    if kept:meta['importContext']=kept
+                    else:meta.pop('importContext',None)
+                else:
+                    if kept:atomic_json(side,kept)
+                    else:side.unlink(missing_ok=True)
+                    meta['companionMtime']=side.stat().st_mtime_ns if side.exists() else 0
+                with self.store.db() as db:db.execute('UPDATE files SET meta=? WHERE id=?',(json.dumps(meta,ensure_ascii=False),ident))
+            self.browse.cache.pop(archive,None)
+        self.events.emit('archive.changed');return before
     def tag_ids(self,archive,prefixes):
         ids=[]
         for prefix in prefixes:ids.extend(r['id'] for r in self.query(dict(archive=archive,relative=str(prefix))))
@@ -931,7 +962,7 @@ class Catalog:
             folder was read is still never replaced: Storage.dll then takes the next free one."""
             candidate,number=target,1
             while str(candidate).casefold() in reserved or taken(candidate) or taken(companion_path(candidate)):
-                number+=1;candidate=target.with_name(f'{target.stem} ({number}){target.suffix}')
+                number+=1;candidate=numbered(target,number)
             reserved.add(str(candidate).casefold());return candidate
         def place(group):
             """The paths of a group in its archives, all at once (Storage.dll, structure.rs; Python
@@ -1438,6 +1469,14 @@ class Catalog:
             archive_path=self._trash_folder(manifest) if in_place else within(self.store.folder/'Trash',manifest['zip'])
             state = manifest.pop('state')
             side = companion_path(target)
+            # The original of a compressed frame (Backend/Archive/packing.py) comes back in place of the copy.
+            with self.store.db() as db:packed=None if row.get('material') else db.execute('SELECT relative,size,mtime,fingerprint,meta FROM files WHERE id=? AND deleted=0',(row['id'],)).fetchone()
+            if state=='trashed' and packed and not manifest.get('packed'):raise ValueError('Кадърът вече е в архива.')
+            if not manifest.get('packed') or (packed and packed['relative']==row['relative']):packed=None
+            if packed:  # the file itself is checked: the record learns of a change only with the next scan
+                packed_path=within(root,packed['relative'],existing=False);packed_side=companion_path(packed_path)
+                if packed_path.exists() and digest(packed_path)!=manifest['packed']:
+                    raise ValueError('Компресираното копие е променено. Премести го в кошчето, за да върнеш оригинала.')
             if state=='trashed' and (target.exists() or side.exists()):
                 raise FileExistsError('На старото място вече има файл или метаданни. Няма да ги заменя.')
             if manifest.get('restorePath',str(target))!=str(target):
@@ -1466,7 +1505,8 @@ class Catalog:
                 for path,member,sha in ((target,image,manifest['hash']),(side,'metadata.json',side_hash)):
                     if sha and not path.exists():
                         self._restore_member(archive,member,path,sha)
-            meta=dict(row['meta'],size=target.stat().st_size,mtime=target.stat().st_mtime_ns)
+            meta=dict(json.loads(packed['meta']) if packed else row['meta'],size=target.stat().st_size,mtime=target.stat().st_mtime_ns)
+            if packed and packed_side.exists():os.replace(packed_side,side)  # it began as a copy and may be newer
             side=companion_path(target);meta['companionMtime']=side.stat().st_mtime_ns if side.exists() else 0
             relative=row['relative']
             table='assets' if row.get('material') else 'files'
@@ -1478,10 +1518,14 @@ class Catalog:
                     relative=self.free_relative(table,row['archive'],relative)
                 else:
                     db.execute(f"UPDATE {table} SET relative='.astroarchive-retired/'||id WHERE archive=? AND relative=? AND id!=? AND deleted=1",params)
-                restored=db.execute(f'UPDATE {table} SET relative=?, size=?,mtime=?,meta=?,fingerprint=?,deleted=0 WHERE id=? AND archive=? AND (deleted=1 OR (relative=? AND (fingerprint IS NULL OR fingerprint=?)))',
-                    (relative,meta['size'],meta['mtime'],json.dumps(meta,ensure_ascii=False),manifest['hash'],row['id'],row['archive'],relative,manifest['hash']))
+                restored=db.execute(f'UPDATE {table} SET relative=?, size=?,mtime=?,meta=?,fingerprint=?,deleted=0 WHERE id=? AND archive=? AND (deleted=1 OR (relative=? AND (fingerprint IS NULL OR fingerprint=?)) OR relative=?)',
+                    (relative,meta['size'],meta['mtime'],json.dumps(meta,ensure_ascii=False),manifest['hash'],row['id'],row['archive'],relative,manifest['hash'],packed['relative'] if packed else relative+'/'))
                 if restored.rowcount!=1 and not (row.get('material') and not row.get('indexed',True)):raise ValueError('Липсва оригиналният запис за възстановяване.')
+                if packed:
+                    from Backend.Archive.packing import carry_measurements
+                    carry_measurements(db,row['id'],(packed['size'],packed['mtime']),(meta['size'],meta['mtime']))
                 db.execute('DELETE FROM trash WHERE id=?',(entry,))
+            if packed:packed_path.unlink(missing_ok=True)
             if in_place:
                 with contextlib.suppress(OSError):archive_path.rmdir()  # empty by now; anything else stays
             else:archive_path.unlink()

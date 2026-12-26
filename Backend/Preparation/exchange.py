@@ -32,7 +32,7 @@ class Exchange:
         if action=='choose':
             kind=p.get('kind');exe=kind=='executable'
             if kind not in ('executable','master'):raise ValueError('Невалиден избор.')
-            path=self.service.dialogs.choose('file',title='Siril CLI' if exe else 'Калибрационен master FITS',filetypes=[('Програма' if exe else 'FITS','*.exe' if exe else '*.fit *.fits *.fts')])
+            path=self.service.dialogs.choose('file',title='Siril CLI' if exe else 'Калибрационен master FITS',filetypes=[('Програма' if exe else 'FITS','*.exe' if exe else '*.fit *.fits *.fts *.fz')])
             return dict(path=path or '')
         if action=='graph':return self.service.provenance(p['id'])
         if action=='navigate':

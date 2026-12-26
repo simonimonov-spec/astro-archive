@@ -13,7 +13,7 @@ def _group(label, suffixes, fields):
 
 
 GROUPS: dict[str, dict] = {
-    'fits': _group('FITS', ('.fit', '.fits', '.fts'), _FULL),
+    'fits': _group('FITS', ('.fit', '.fits', '.fts', '.fz'), _FULL),
     'xisf': _group('XISF', ('.xisf',), _FULL),
     'raw': _group('RAW от фотоапарат', ('.cr2', '.cr3', '.nef', '.arw', '.dng', '.raf', '.orf', '.rw2'),
                   _BASIC + ('camera', 'exposure', 'gain')),

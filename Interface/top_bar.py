@@ -15,6 +15,7 @@ from Interface.worker import background
 # The tools: name → module, class and the height the window opens with (it opens narrow; its right part comes with results).
 TOOLS = {'Качество на кадрите': ('quality_tool', 'QualityTool', 600), 'Покритие': ('coverage_tool', 'CoverageTool', 520),
          'Създаване на GIF': ('gif_tool', 'GifTool', 560), 'Plate solver': ('solver_tool', 'SolverTool', 560),
+         'Памет': ('memory_tool', 'MemoryTool', 660), 'Бърз преглед': ('blink_tool', 'BlinkTool', 640), 'Отчет за обект': ('report_tool', 'ReportTool', 620),
          'Пусни програма': ('program_tool', 'ProgramTool', 420)}
 
 

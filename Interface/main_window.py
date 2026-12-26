@@ -465,6 +465,11 @@ class MainWindow(QMainWindow):
         def make():
             module, cls, height = TOOLS[name]
             cls = getattr(importlib.import_module('Interface.' + module), cls)
+            from Interface.side_tool import SideTool
+            if issubclass(cls, SideTool):
+                tool = cls(self.app, self.history)
+                tool.host = self
+                return tool, name, height
             if name != 'Качество на кадрите':
                 return cls(self.app), name, height
             tool = cls(self.app, self.history)
@@ -489,7 +494,11 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, 'Инструмент', str(error))
                 return
             tool.status.connect(lambda text: self.status.showMessage(text, 6000))
-            self._add(tool, title, 262, height).destroyed.connect(lambda *_: self.tools.pop(key, None))
+            width = getattr(tool, 'WIDTH', 262)
+            if width > 262:  # a wide tool opens as big as the work area allows
+                room = self.workspace.viewport().size()
+                width, height = max(600, min(width, room.width() - 24)), max(400, min(height, room.height() - 20))
+            self._add(tool, title, width, height).destroyed.connect(lambda *_: self.tools.pop(key, None))
             self.tools[key] = tool
             tool.set_files(self.selected_ids)
         self.shelf.open(self.tools[key].parentWidget())

@@ -95,8 +95,14 @@ pub(crate) fn handle_hash(file:&mut File,path:&Path,stop:&AtomicBool)->Result<St
 
 /// The name `target` or, when taken, "stem (2).ext", "stem (3).ext"...: the rename never replaces.
 fn publish(temporary:&Path,target:&Path)->Result<PathBuf,String> {
-    let stem=target.file_stem().map(|s|s.to_string_lossy().into_owned()).unwrap_or_default();
-    let suffix=target.extension().map(|e|format!(".{}",e.to_string_lossy())).unwrap_or_default();
+    let mut stem=target.file_stem().map(|s|s.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut suffix=target.extension().map(|e|format!(".{}",e.to_string_lossy())).unwrap_or_default();
+    if suffix.eq_ignore_ascii_case(".fz") {  // "name.fit.fz" becomes "name (2).fit.fz", as numbered of images.py
+        if let Some(at)=stem.rfind('.').filter(|at|["fit","fits","fts"].contains(&stem[at+1..].to_lowercase().as_str())) {
+            suffix=format!("{}{suffix}",&stem[at..]);
+            stem.truncate(at);
+        }
+    }
     let mut candidate=target.to_path_buf();
     for number in 2..100_000 {
         if std::fs::symlink_metadata(&candidate).is_err() {
@@ -286,6 +292,11 @@ mod tests {
         // A hash that does not match is refused, and nothing is left behind.
         assert!(of(1)["error"].as_str().unwrap().contains("промени"));
         assert!(!dir.join("archive/b.fit").exists());
+        // A compressed frame keeps both parts of its extension.
+        let packed=dir.join("archive/M42/c.fit.fz");
+        std::fs::write(&packed,b"old").unwrap();
+        std::fs::write(dir.join("new.tmp"),b"new").unwrap();
+        assert_eq!(publish(&dir.join("new.tmp"),&packed).unwrap(),dir.join("archive/M42/c (2).fit.fz"));
         assert!(of(2)["error"].is_string());
         let left:Vec<_>=walk(&dir.join("archive")).into_iter().filter(|p|p.to_string_lossy().ends_with(".partial")).collect();
         assert!(left.is_empty(),"{left:?}");

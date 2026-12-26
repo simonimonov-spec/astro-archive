@@ -9,6 +9,7 @@ from Backend.Archive.catalog import Catalog
 from Backend.Archive.editing import ArchiveEditor
 from Backend.Archive.structure import schema,validate,FIELDS
 from Backend.Archive import formats, templates
+from Backend.Fits.images import FITS
 from Backend.Analysis.quality import Quality
 from Backend.Imaging.viewer import Viewer
 from Backend.Preparation.workflow import Workflow
@@ -886,7 +887,7 @@ class App:
                     if checked.get('unavailable') or checked.get('needsReview'):
                         errors.append(dict(path=a.get('name') or a['id'],problem='Архивът е недостъпен или липсват файлове.'))
                 import datetime as dt
-                rows=self.catalog.query();result=dict(fits=sum(Path(row['relative']).suffix.lower() in ('.fit','.fits','.fts') for row in rows),photos=sum(Path(row['relative']).suffix.lower() not in ('.fit','.fits','.fts') for row in rows),files=files,verified=verified,skipped=skipped,issues=len(errors),examples=[dict(path=e['path'],reason=e['problem']) for e in errors],problems=[],savedUtc=dt.datetime.now(dt.timezone.utc).isoformat(),reportPath=str(self.store.folder/'archive-check.json'))
+                rows=self.catalog.query();result=dict(fits=sum(Path(row['relative']).suffix.lower() in FITS for row in rows),photos=sum(Path(row['relative']).suffix.lower() not in FITS for row in rows),files=files,verified=verified,skipped=skipped,issues=len(errors),examples=[dict(path=e['path'],reason=e['problem']) for e in errors],problems=[],savedUtc=dt.datetime.now(dt.timezone.utc).isoformat(),reportPath=str(self.store.folder/'archive-check.json'))
                 atomic_json(self.store.folder/'archive-check.json',result);self.audit=result;return result
             return self.wait_task(self.task('archive','Внимателна проверка на целия архив',audit,'important'))
         if method=='archive.audit.status':return self.audit
@@ -966,7 +967,7 @@ class App:
                         progress(0,1,'Откриване на файловете за внасяне')
                         return self.image_files(Path(folder),cancel),Path(folder).name
                 else:
-                    chosen_paths=self.dialogs.choose('files',title='Внеси кадри',filetypes=[('Астрономически изображения','*.fit *.fits *.fts *.png *.jpg *.jpeg *.tif *.tiff')])
+                    chosen_paths=self.dialogs.choose('files',title='Внеси кадри',filetypes=[('Астрономически изображения','*.fit *.fits *.fts *.fz *.png *.jpg *.jpeg *.tif *.tiff')])
                     if not chosen_paths:return dict(cancelled=True)
                     collect=lambda cancel,progress:(list(chosen_paths),Path(chosen_paths[0]).parent.name)
                 def preview(cancel,progress):
@@ -995,7 +996,7 @@ class App:
                         progress(len(paths),max(1,len(paths)),'Откриване на файловете за внасяне')
                     return self.catalog.import_files(paths,cancel,progress,forced_archive=p.get('archiveId'),mode=p.get('mode'))
                 return self.task('archive','Внасяне на папка в архива',import_folder,'important')
-            paths=self.dialogs.choose('files',title='Внеси кадри',filetypes=[('Астрономически изображения','*.fit *.fits *.fts *.png *.jpg *.jpeg *.tif *.tiff')])
+            paths=self.dialogs.choose('files',title='Внеси кадри',filetypes=[('Астрономически изображения','*.fit *.fits *.fts *.fz *.png *.jpg *.jpeg *.tif *.tiff')])
             if not paths:return dict(cancelled=True)
             return self.task('archive','Внасяне в архива',lambda c,r:self.catalog.import_files(list(paths),c,r,forced_archive=p.get('archiveId'),mode=p.get('mode')),'important')
         if method=='python.archive.query':

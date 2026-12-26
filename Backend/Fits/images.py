@@ -3,10 +3,16 @@ from __future__ import annotations
 import datetime as dt, math, re
 from pathlib import Path
 
-FITS={'.fit','.fits','.fts'}
+FITS={'.fit','.fits','.fts','.fz'}  # .fz: tile-compressed, "name.fit.fz" (Backend/Fits/packing.py)
 IMAGES=FITS|{'.png','.jpg','.jpeg','.tif','.tiff'}
 METADATA_VERSION=5
 METADATA_FIELDS=('metadataVersion','object','telescope','night','observed','filter','exposure','totalExposure','frames','framesKnown','frameCountRecorded','kind','width','height','headers','missingFields')
+
+def numbered(path,number):
+    """"name (2).fit" beside "name.fit"; a compressed frame keeps both parts: "name (2).fit.fz"."""
+    path=Path(path);stem,suffix=path.stem,path.suffix
+    if suffix.lower()=='.fz' and Path(stem).suffix.lower() in FITS:stem,suffix=Path(stem).stem,Path(stem).suffix+suffix
+    return path.with_name(f'{stem} ({number}){suffix}')
 
 def finite(value,default=None):
     try:

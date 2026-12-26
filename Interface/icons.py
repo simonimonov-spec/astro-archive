@@ -50,6 +50,14 @@ TOOL_ICONS = {
     # Coverage: three frames laid over one another, the overlap they all share marked.
     'Покритие': ('<rect x="3" y="3" width="12" height="10" rx="1"/><rect x="9" y="7" width="12" height="10" rx="1"/>'
                  '<rect x="5" y="11" width="12" height="10" rx="1"/><rect x="9" y="11" width="6" height="2" fill="{a}" stroke="{a}"/>'),
+    # Memory: blocks of different size, one marked.
+    'Памет': ('<rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M13 3v18M13 11h8M3 15h10"/>'
+              '<rect x="15.5" y="13.5" width="3" height="5" fill="{a}" stroke="{a}"/>'),
+    # Quick look: a pile of frames that plays.
+    'Бърз преглед': ('<rect x="7" y="3" width="14" height="14" rx="1.5"/><path d="M4 7v11.5a1.5 1.5 0 0 0 1.5 1.5H17"/>'
+                     '<path d="M12 7v6l5-3z" fill="{a}" stroke="{a}"/>'),
+    # Report: a sheet with columns.
+    'Отчет за обект': ('<path d="M6 2h9l4 4v16H6z"/><path d="M9 18v-3M12.500 18v-7M16 18v-5" stroke="{a}"/><path d="M9 7h4"/>'),
     # Plate solver: a sky circle with a crosshair, the found place marked.
     'Plate solver': ('<circle cx="12" cy="12" r="8"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>'
                      '<circle cx="12" cy="12" r="2" fill="{a}" stroke="{a}"/>'),

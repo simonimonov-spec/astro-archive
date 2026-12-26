@@ -8,7 +8,7 @@ use crate::{fits,isodate,pictures,pyfmt};
 use pyfmt::{finite,str_of,truthy};
 
 pub(crate) const METADATA_VERSION:i64=5;
-const FITS:[&str;3]=["fit","fits","fts"];
+const FITS:[&str;4]=["fit","fits","fts","fz"];  // .fz: tile-compressed, "name.fit.fz"
 const DATA_PREFIX:&str="astroarchive";
 const LEGACY_DATA_PREFIX:&str="photosorter";
 /// Keys a companion file may set, in the order images.py copies them.

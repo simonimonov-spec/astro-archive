@@ -4,7 +4,7 @@ import base64,contextlib,copy, datetime as dt, itertools, json, os, re, shutil, 
 from collections import Counter
 from pathlib import Path
 from Backend.Foundation.runtime import atomic_json,within,digest,read_json
-from Backend.Fits.images import FITS,IMAGES,metadata,finite,component,edit_header
+from Backend.Fits.images import FITS,IMAGES,numbered,metadata,finite,component,edit_header
 from Backend.Archive.structure import destination,validate,preset,schema,FIELDS,render
 from Backend.Archive.assets import internal
 
@@ -152,7 +152,7 @@ def reference_assets(db,archive,targets):
     for ident,target in planned.items():
         candidate=target;number=0
         while candidate.as_posix().casefold() in taken:
-            number+=1;candidate=target.with_name(f'{target.stem} ({number}){target.suffix}')
+            number+=1;candidate=numbered(target,number)
         taken.add(candidate.as_posix().casefold());moved[ident]=candidate.as_posix()
     return moved
 
@@ -380,7 +380,7 @@ class ArchiveEditor:
                     if item['target'] in still:items[:]=[other for other in items if other['row']['relative']!=item['target']]  # the old one was chosen too
                     replaced.append(target.resolve().relative_to(target_root).as_posix());targets.add(replaced[-1].casefold());continue  # by the name it has on the disk
             free=target;number=1
-            while conflict(free):number+=1;free=target.with_name(f'{target.stem} ({number}){target.suffix}')
+            while conflict(free):number+=1;free=numbered(target,number)
             target=free
             item['target']=target.relative_to(target_root).as_posix()
             targets.add(item['target'].casefold())
