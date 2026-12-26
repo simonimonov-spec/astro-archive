@@ -18,7 +18,7 @@ from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPat
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLayout,
                                QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
                                QTableWidget, QTableWidgetItem, QHeaderView, QToolTip, QVBoxLayout, QWidget)
-from Interface import icons
+from Interface import icons, translate
 from Interface.frame import NoWheel, ToolHeader
 from Interface.worker import background
 
@@ -936,6 +936,7 @@ class PluginPlaces(QObject):
 
     def sync(self):
         w = self.window
+        translate.learn(self.app.plugins.records.values())
         # Archive tabs
         wanted = {f"plugin:{p['id']}:{c['id']}": (p, c) for p, c in approved(self.app, 'archive')}
         for key in [k for k in self.tabs if k not in wanted]:

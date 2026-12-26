@@ -67,11 +67,11 @@
     {
       "id": "iasc-campaigns",
       "name": "IASC кампании",
-      "version": "V-2.0",
+      "version": "V-2.0.1",
       "description": "Кампаниите на IASC от край до край: новите комплекти се теглят сами в собствен архив, отварят се в Astrometrica с един бутон, а отчетите се прибират и пазят. Входът е през браузъра на компютъра; програмата не вижда паролата. Отчетът се изпраща от теб през сайта. Изисква Astro Archive Beta 2 или по-нова.",
       "repository": "simonimonov-spec/astro-archive",
-      "commit": "6d9f09d1103bbd34af6f5c4bdde6f9ec7918be61",
-      "sha256": "67678080f7099cb9d39a18720c2c0d1bc153493e9972d35bc5799dfb328ecea7"
+      "commit": "b79013d19b4a9873f01334056124fbe9110db566",
+      "sha256": "83d1b16dbb441aed4b37bcbd62bd962c771d1f04560d0a367a69c0734ca9b97a"
     }
   ]
 }

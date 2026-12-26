@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox,
                                QRadioButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 from Backend.Foundation.branding import APP_NAME, APP_VERSION
+from Interface import translate
 from Interface.archive_panel import COLUMNS
 from Interface.worker import background
 from Core.native import user_profile
@@ -472,6 +473,7 @@ class SettingsWindow(QDialog):
             item = self.plugin_rows.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
+        translate.learn(self.app.plugins.records.values())  # also of one that was just added
         plugins = self.app.plugins.list()
         if not plugins:
             self.plugin_rows.addWidget(note('Няма намерени плъгини.'))

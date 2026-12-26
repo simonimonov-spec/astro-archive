@@ -6,33 +6,62 @@ builds with are swapped, before any window is made, for thin ones that pass each
 also when a text changes later. `tr()` looks the text up in `lang_en.py`: a whole text, a text
 with numbers or names in it (templates made from the f-strings), "a known start: some detail",
 and line by line. A text without a translation stays as it is. In Bulgarian nothing is swapped.
+The texts of a plugin are looked up in its own plugin.json too (`learn()`).
 """
 from __future__ import annotations
 import re
 
 LANGUAGE = 'bg'
 _exact, _templates, _prefixes, _suffixes = {}, [], [], []
+_learned = set()  # the texts taken from plugins
 CYRILLIC = re.compile('[А-Яа-я]')
 
 
-def load():
-    """The English dictionary: exact texts, templates ({} = a number or a name), known starts and endings."""
-    from Interface import lang_en, lang_en_engine, lang_en_extra
-    for store in (_exact, _templates, _prefixes, _suffixes):
-        store.clear()
-    for bg, en in {**lang_en_engine.TEXTS, **lang_en.TEXTS, **lang_en_extra.TEXTS}.items():
+def _read(texts):
+    """A dictionary as `tr()` uses it: exact texts, templates ({} = a number or a name), known starts and endings."""
+    exact, templates, prefixes, suffixes = {}, [], [], []
+    for bg, en in texts.items():
         if '{}' in bg:
             parts = [re.escape(p) for p in bg.split('{}')]
-            _templates.append((re.compile('^' + '(.+?)'.join(parts) + '$', re.S), en))
+            templates.append((re.compile('^' + '(.+?)'.join(parts) + '$', re.S), en))
             continue
-        _exact[bg] = en
+        exact[bg] = en
         if bg.endswith((': ', ' · ', ' — ', '№', ':\n')):  # a known start followed by a name, a number or a list
-            _prefixes.append((bg, en))
+            prefixes.append((bg, en))
         if bg.startswith((' · ', '  · ', ' (')):  # a known ending after a name
-            _suffixes.append((bg, en))
-    for store in (_prefixes, _suffixes):
+            suffixes.append((bg, en))
+    for store in (prefixes, suffixes):
         store.sort(key=lambda item: -len(item[0]))
-    _templates.sort(key=lambda item: -len(item[0].pattern))
+    templates.sort(key=lambda item: -len(item[0].pattern))
+    return exact, templates, prefixes, suffixes
+
+
+def load():
+    """The English dictionary of the program."""
+    from Interface import lang_en, lang_en_engine, lang_en_extra
+    found = _read({**lang_en_engine.TEXTS, **lang_en.TEXTS, **lang_en_extra.TEXTS})
+    _exact.clear()
+    _exact.update(found[0])
+    for store, items in zip((_templates, _prefixes, _suffixes), found[1:]):
+        store[:] = items
+    _learned.clear()
+
+
+def learn(plugins):
+    """The English that plugins bring in the `translations` of their plugin.json, after the program's own texts."""
+    if LANGUAGE != 'en':
+        return
+    new = {}
+    for plugin in plugins:
+        for bg, en in plugin.get('translations', {}).get('en', {}).items():
+            if bg not in _exact and bg not in _learned:
+                new.setdefault(bg, en)
+    if new:
+        _learned.update(new)
+        found = _read(new)
+        _exact.update(found[0])
+        for store, items in zip((_templates, _prefixes, _suffixes), found[1:]):
+            store.extend(items)
 
 
 def _ways(text):
