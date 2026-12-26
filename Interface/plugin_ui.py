@@ -140,9 +140,10 @@ class Chart(QWidget):
         for index, s in enumerate(series):
             colour = QColor(s.get('color') or ['#70bfff', '#f0b35a', '#5fd39a', '#c77dff', '#ff7a7a'][index % 5])
             if len(series) > 1 and s.get('name'):  # the names of the series, from the right
-                width_ = p.fontMetrics().horizontalAdvance(s['name'])
+                name = translate.tr(s['name'])  # the place is measured by the text that is drawn
+                width_ = p.fontMetrics().horizontalAdvance(name)
                 p.setPen(colour)
-                p.drawText(QRectF(right - width_, 2, width_ + 1, 18), Qt.AlignLeft | Qt.AlignVCenter, s['name'])
+                p.drawText(QRectF(right - width_, 2, width_ + 1, 18), Qt.AlignLeft | Qt.AlignVCenter, name)
                 right -= width_ + 14
             ordered = sorted((q for q in s['points'] if isinstance(q.get('x'), (int, float)) and isinstance(q.get('y'), (int, float))), key=lambda q: q['x'])
             if kind == 'bar':

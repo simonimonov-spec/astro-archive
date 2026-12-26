@@ -28,10 +28,10 @@
       "commit": "7156645928b9d4f2ceb96ad92ec43be6bfb0f447",
       "sha256": "d67f8d0f0d59adf525735385b6e729d1f535a3af469449bd87bb6725da4d0f73",
       "workSessionPackage": {
-        "version": "V-3.0",
+        "version": "V-3.0.1",
         "description": "Стакване със Siril: групи за няколко паралелни Siril, отделни настройки за кадри и за стакове, опити с измерена оценка и връщане в избран архив. Приема одобрените от „Качество на кадрите“; по желание AI филтър.",
-        "commit": "3e41efdfb093fada18616f2309632f7b51d59edd",
-        "sha256": "fa130d7d4a35af86eb49e980cdb3dc502ddb73b73c9a1c32bf82746b97a0f168"
+        "commit": "a68da2f12685def6400c3ee2fc4ffec184d72833",
+        "sha256": "b09bf66012cb8f4a80bced27bf02ca2b925ed4903ddcce8aaf52add7a5810edf"
       }
     },
     {
