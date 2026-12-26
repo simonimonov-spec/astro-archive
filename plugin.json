@@ -1,89 +1,25 @@
 {
   "apiVersion": 1,
   "id": "iasc-campaigns",
-  "name": "IASC Campaigns",
-  "version": "V-1",
-  "description": "Избор на IASC кампании и екипи, известия за нови Image Sets и проверено изтегляне в отделен архив. Самостоятелен плъгин; без автоматично изпращане на отчети.",
+  "name": "IASC кампании",
+  "version": "V-2.0",
+  "description": "Кампаниите на IASC от край до край: новите комплекти се теглят сами в собствен архив, отварят се в Astrometrica с един бутон, а отчетите се прибират и пазят. Входът е през браузъра на компютъра; програмата не вижда паролата. Отчетът се изпраща от теб през сайта.",
   "author": "Astro Archive",
   "entry": "main.py",
   "logo": "logo.png",
   "permissions": [
-    "archive.manage",
     "archive.read",
-    "processing.manage"
+    "archive.manage"
   ],
   "contributions": [
     {
-      "id": "options",
-      "slot": "settings",
-      "title": "IASC · кампании и изтегляне",
-      "activate": "refresh",
-      "clients": [
-        "desktop"
-      ]
-    },
-    {
-      "id": "archive-options",
-      "slot": "customization",
-      "title": "IASC · настройки на плъгин архива",
-      "archiveKey": "campaigns",
-      "activate": "archive-refresh",
-      "clients": [
-        "desktop"
-      ]
-    },
-    {
-      "id": "sets",
-      "slot": "archive",
-      "title": "IASC · Image Sets",
-      "activate": "refresh",
-      "clients": [
-        "desktop"
-      ]
-    },
-    {
-      "id": "status",
-      "slot": "header",
-      "title": "IASC",
-      "clients": [
-        "desktop"
-      ]
-    },
-    {
-      "id": "astrometrica",
+      "id": "work",
       "slot": "tool",
-      "title": "IASC · Astrometrica",
-      "description": "Работни копия → ръчни измервания → проверен MPC/ADES отчет",
-      "activate": "prepare-work",
-      "order": 100,
-      "clients": [
-        "desktop"
-      ],
+      "title": "IASC кампании",
+      "description": "Комплекти, Astrometrica и отчети",
+      "activate": "opened",
+      "clients": ["desktop"],
       "layout": "workbench"
-    },
-    {
-      "id": "work-sessions",
-      "slot": "tool-activity",
-      "title": "IASC · незавършени сесии",
-      "clients": [
-        "desktop"
-      ]
     }
-  ],
-  "capabilities": [
-    {
-      "id": "iasc.status.v1",
-      "command": "status",
-      "name": "Състояние на IASC изтеглянията"
-    }
-  ],
-  "translations": {
-    "en": {
-      "Избор на IASC кампании и екипи, известия за нови Image Sets и проверено изтегляне в отделен архив. Самостоятелен плъгин; без автоматично изпращане на отчети.": "Select IASC campaigns and teams, get alerts for new image sets and download verified data to a separate archive. Reports are submitted manually.",
-      "IASC · кампании и изтегляне": "IASC · Campaigns and downloads",
-      "IASC · настройки на плъгин архива": "IASC · Plugin archive settings",
-      "Работни копия → ръчни измервания → проверен MPC/ADES отчет": "Working copies → manual measurements → verified MPC or ADES report",
-      "IASC · незавършени сесии": "IASC · Unfinished sessions"
-    }
-  }
+  ]
 }
