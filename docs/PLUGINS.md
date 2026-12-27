@@ -39,21 +39,22 @@
 | Плъгин | Версия | Изходен код |
 | --- | --- | --- |
 | Справка по обекти | V-1 | [archive-overview](https://github.com/simonimonov-spec/astro-archive/tree/plugin-archive-overview) |
-| AI оценител | Beta-1 | [frame-inspector-ai](https://github.com/simonimonov-spec/astro-archive/tree/plugin-frame-inspector-ai) |
-| Автоматично стакване чрез Siril | V-2.2 | [siril-auto](https://github.com/simonimonov-spec/astro-archive/tree/plugin-siril-auto) |
+| AI оценител | V-3.0 / Beta-2 | [frame-inspector-ai](https://github.com/simonimonov-spec/astro-archive/tree/plugin-frame-inspector-ai) |
+| Автоматично стакване чрез Siril | V-3.0.1 / V-2.3 | [siril-auto](https://github.com/simonimonov-spec/astro-archive/tree/plugin-siril-auto) |
 | Remote Operation | V-1 | [remote-operation](https://github.com/simonimonov-spec/astro-archive/tree/plugin-remote-operation) |
 | Shared Archives · LAN | V-2.3 / V-2.2 / V-2 | [shared-archives](https://github.com/simonimonov-spec/astro-archive/tree/plugin-shared-archives) |
-| IASC Campaigns | V-1 | [iasc-campaigns](https://github.com/simonimonov-spec/astro-archive/tree/plugin-iasc-campaigns) |
+| IASC кампании | V-2.0.1 | [iasc-campaigns](https://github.com/simonimonov-spec/astro-archive/tree/plugin-iasc-campaigns) |
 
 V-2.3 се предлага в Astro Archive с поддръжка на табове за плъгини и включена зависимост `cryptography`. Изданието добавя LAN/VPN свързване с еднократен код и ключ за откачане на получателя. V-2.2 на Shared Archives се предлага в Astro Archive с поддръжка на споделени източници. За дисковата справка и измереното време за отговор в „Диск и връзка“ използвай Beta 1.2.3 и Shared Archives V-2.2 и в двете копия. По-старите копия без поддръжка на споделен източник получават V-2 от същия каталог.
 
 AI Trainer и частният плъгин за етикетиране `ai-training` не се публикуват.
-AI оценителят работи без Trainer. Без активен обучен модел използва евристики;
-лични модели, FITS, учебни набори и настройки не са включени.
+AI оценителят V-3.0 идва с обучен модел, работи без Trainer и се предлага в Astro Archive
+след Beta 2.0.1. По-старите програми получават Beta-2, която използва евристики.
+Лични модели, FITS, учебни набори и настройки не са включени.
 
 ## Допълнителни изисквания
 
-Основните зависимости са достатъчни за евристичния AI режим. За ResNet
+Основните зависимости са достатъчни за AI оценителя V-3.0. Само за ResNet в Beta-2
 инсталирай отделно `requirements-ai.txt` или `requirements-gpu.txt` от папката
 на оценителя в Python средата на приложението. Това не става автоматично.
 Siril изисква собствена инсталация на Siril CLI. IASC изисква разрешен достъп

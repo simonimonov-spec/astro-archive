@@ -7,9 +7,9 @@ from Core.protocol import Caller,data_only
 from Core.plugins.contracts import ANCHORS,OLD_SLOTS,PluginGateway,Request,SLOTS,automation_block,contribution_layout,theme_tokens,ui_actions,ui_document,ui_values
 
 IDENTIFIER=re.compile(r'^[a-z][a-z0-9_-]{0,63}$')
-PERMISSIONS={'analysis.inspect','archive.manage','archive.read','analysis.read','preparation.read','capabilities.invoke','processing.manage','remote.host'}
+PERMISSIONS={'analysis.decide','analysis.inspect','archive.manage','archive.read','analysis.read','preparation.read','capabilities.invoke','processing.manage','remote.host'}
 CALL_CHAIN=contextvars.ContextVar('astroarchive_plugin_chain',default=())
-PERMISSION_LABELS={'analysis.inspect':'Четене на избрани кадри и измервания за инспекция и публикуване на предупреждения без промяна на подбора','archive.manage':'Добавяне и обновяване на допълнителни архивни папки чрез архивния SDK; мрежовото споделяне е в плъгина','remote.host':'Локален уеб сървър с удостоверени сесии и ограничени дистанционни команди','archive.read':'Четене на индексите и статистиката на архивите','analysis.read':'Четене на създадени отчети за анализ','preparation.read':'Четене на състоянието на опашката','capabilities.invoke':'Използване на разрешени възможности на други плъгини','processing.manage':'Работни копия, избрани външни програми и потвърдено прибиране на резултати'}
+PERMISSION_LABELS={'analysis.decide':'Изключване и връщане на кадри в подбора; файловете не се местят и не се трият','analysis.inspect':'Четене на избрани кадри и измервания за инспекция и публикуване на предупреждения без промяна на подбора','archive.manage':'Добавяне и обновяване на допълнителни архивни папки чрез архивния SDK; мрежовото споделяне е в плъгина','remote.host':'Локален уеб сървър с удостоверени сесии и ограничени дистанционни команди','archive.read':'Четене на индексите и статистиката на архивите','analysis.read':'Четене на създадени отчети за анализ','preparation.read':'Четене на състоянието на опашката','capabilities.invoke':'Използване на разрешени възможности на други плъгини','processing.manage':'Работни копия, избрани външни програми и потвърдено прибиране на резултати'}
 
 def validate_translations(value):
     """Display-only dictionaries, keyed by locale and original text."""
@@ -64,6 +64,7 @@ class PluginContext:
     def inspection(self,action,parameters=None,cancel=None,progress=None):
         record=self._check()
         if 'analysis.inspect' not in record['permissions']:raise PermissionError('Липсва разрешение за инспекционния SDK.')
+        if action=='decide' and 'analysis.decide' not in record['permissions']:raise PermissionError('Липсва разрешение за промяна на подбора.')
         return self.manager.inspection_services.invoke(self.id,action,parameters or {},cancel,progress)
     def task(self,title,work,section='analysis',tier='important'):
         return self._submit_task(title,work,section,tier)

@@ -96,7 +96,8 @@
       "warp",
       "limits",
       "show",
-      "annotate"
+      "annotate",
+      "decide"
     ]
   },
   "viewerContext": {

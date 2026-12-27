@@ -795,6 +795,8 @@ TEXTS = {
     'Четене на избрани кадри и измервания за инспекция и публикуване на предупреждения без промяна на подбора': 'Reading chosen frames and measurements for inspection and posting warnings without changing the selection',
     'Добавяне и обновяване на допълнителни архивни папки чрез архивния SDK; мрежовото споделяне е в плъгина': 'Adding and refreshing extra archive folders through the archive SDK; network sharing is in the plugin',
     'Локален уеб сървър с удостоверени сесии и ограничени дистанционни команди': 'Local web server with authenticated sessions and limited remote commands',
+    'Изключване и връщане на кадри в подбора; файловете не се местят и не се трият': 'Excluding frames from the selection and returning them; the files are not moved or deleted',
+    'Липсва разрешение за промяна на подбора.': 'No permission for changing the selection.',
     'Четене на индексите и статистиката на архивите': "Reading the archives' indexes and statistics",
     'Четене на създадени отчети за анализ': 'Reading created analysis reports',
     'Четене на състоянието на опашката': 'Reading the queue state',

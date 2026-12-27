@@ -159,7 +159,17 @@ class InspectionServices:
         if action=='annotate':return self.annotate(owner,p)
         if action=='capabilities':return dict(warningTypes=list(WARNING_TYPES),scopes=list(WARNING_SCOPES),mark=True)
         if action=='mark':return self.mark(p)
+        if action=='decide':return self.decide(p)
         raise ValueError('Непозната операция на инспекционния SDK.')
+
+    def decide(self,p):
+        # The same decision as the user's own; needs the permission analysis.decide. Returns what stood before, to undo it.
+        wanted=p.get('decisions')
+        if not isinstance(wanted,dict) or any(v not in ('approved','excluded',None) for v in wanted.values()):raise ValueError('Невалидно решение.')
+        ids=self.identifiers(list(wanted));before=self.service.catalog.decisions(ids);groups={}
+        for ident in ids:groups.setdefault(wanted[ident],[]).append(ident)
+        for decision,members in groups.items():self.service.shared_decision(dict(ids=members,decision=decision))
+        return dict(changed=len(ids),before={ident:before.get(ident) for ident in ids})
 
     def mark(self,p):
         # Selection only: never changes warnings, recommendations or decisions.
