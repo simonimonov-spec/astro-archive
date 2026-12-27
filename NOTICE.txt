@@ -1,0 +1,8 @@
+model.json was taught in part with numbers measured on
+
+  StreaksYoloDataset: labeled raw astronomical images for streaks detection, version 1.0.0
+  Olivier Parisot, Luxembourg Institute of Science and Technology, 2024
+  https://doi.org/10.5281/zenodo.14047944
+  Creative Commons Attribution 4.0 International, https://creativecommons.org/licenses/by/4.0/
+
+Changes: the pictures were reduced to half size and turned into measurements. No picture of the set is included here.

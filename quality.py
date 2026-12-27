@@ -1,118 +1,66 @@
-"""Trainable, local quality index. Scores are not calibrated probabilities."""
+"""inspector.quality.v1: the index 0-100 of each frame for other plugins, and the "AI оценка" block of the plan automation.
+The same look as in the window, without a picture, without warnings and without a decision. One job at a time, by ticket."""
 from __future__ import annotations
-import hashlib, json, math
-from pathlib import Path
-import numpy as np
-from scipy.optimize import minimize
-from scipy.special import expit
+import math,threading,uuid
+from .engine import Look
 
-LEGACY_FEATURES=('transparency_loss', 'flux_scatter', 'star_loss', 'positive_area', 'negative_area', 'diffuse_peak', 'dark_area', 'dark_edge', 'edge_contact', 'line_length', 'line_snr', 'line_fill', 'reference_count', 'overlap', 'noise_ratio', 'fwhm_ratio', 'stars_ratio', 'elongation')
-EXTRA_FEATURES=('analysis_fwhm_y_ratio', 'analysis_weighted_fwhm_ratio', 'analysis_hfr_ratio', 'analysis_background_ratio', 'analysis_noise_ratio', 'analysis_snr_ratio', 'analysis_roundness', 'analysis_eccentricity', 'analysis_shift_x', 'analysis_shift_y', 'analysis_gradient_ratio', 'analysis_dark_fraction', 'analysis_saturated_fraction', 'analysis_measured_fraction', 'analysis_invalid_fraction')
-FEATURES=LEGACY_FEATURES+EXTRA_FEATURES+tuple(k+"_missing" for k in EXTRA_FEATURES)
-FORMAT='frame-inspector-user-quality-v2'
+MOST=5000
+def worst(scores,nights,percent):
+    """The worst ``percent`` of each night; frames without an index stay."""
+    by_night={}
+    for ident,value in scores.items():
+        if value is not None:by_night.setdefault(nights.get(ident,''),[]).append((value,ident))
+    return [ident for rated in by_night.values() for _,ident in sorted(rated)[:math.floor(len(rated)*percent/100)]]
 
-def vector(value,keys=None):
-    if not isinstance(value,dict) or set(value) not in (set(LEGACY_FEATURES),set(FEATURES)):raise ValueError('Несъвместими признаци на кадъра.')
-    keys=FEATURES if keys is None else keys
-    x=np.asarray([value.get(k,1. if k.endswith('_missing') else 0.) for k in keys],float)
-    if x.shape!=(len(keys),) or not np.isfinite(x).all() or (np.abs(x)>100).any():raise ValueError('Невалидни числови признаци.')
-    return x
-
-def measurements(outputs,source_rows):
-    """Compare FWHM and star counts only within the same telescope, field and night."""
-    from collections import defaultdict
-    groups=defaultdict(list)
-    def key(r):
-        m=r.get('meta',{});return tuple(str(m.get(x,'')) for x in ('telescope','object','filter','night','exposure'))+(r.get('width'),r.get('height'),str(m.get('headers',{}).get('INSTRUME','')),str(m.get('headers',{}).get('GAIN','')))
-    for r in source_rows:groups[key(r)].append(r)
-    source={r['id']:r for r in source_rows}
-    for result in outputs:
-        row=source.get(result.get('id'),{});feature=result.get('features');group=groups[key(row)]
-        local=[source[i] for i in result.get('referenceIds',[]) if i in source and key(source[i])==key(row)]
-        if len(local)>=3:group=local
-        width=row.get('fwhm');stars=row.get('stars');roundness=row.get('roundness')
-        if not result.get('reliable') or not isinstance(feature,dict) or not isinstance(width,(int,float)) or not math.isfinite(width) or width<=0 or not isinstance(stars,(int,float)) or stars<=0:
-            result['qualityFeatures']=None
-            if not result.get('qualityReason'):result['qualityReason']='Няма надеждно сравнение или липсват измерени FWHM/звезди; не означава лош кадър.'
-            continue
-        widths=[r['fwhm'] for r in group if isinstance(r.get('fwhm'),(int,float)) and math.isfinite(r['fwhm']) and r['fwhm']>0]
-        counts=[r['stars'] for r in group if isinstance(r.get('stars'),(int,float)) and math.isfinite(r['stars']) and r['stars']>0]
-        if not widths or not counts:
-            result['qualityFeatures']=None;result['qualityReason']='Липсват сравними измервания за FWHM или брой звезди.';continue
-        values={k:feature[k] for k in FEATURES[:15]}
-        values.update(fwhm_ratio=min(10.,width/float(np.median(widths))),stars_ratio=min(10.,stars/float(np.median(counts))),elongation=min(5.,abs(1-float(roundness))) if isinstance(roundness,(int,float)) and math.isfinite(roundness) else 0.)
-        # Reuse every chart metric and the existing spatial diagnostics. Missing
-        # measurements get an explicit flag, never a fake perfect measurement.
-        from .analysis_features import extend
-        values.update(extend(row,group))
-        try:vector(values);result['qualityFeatures']=values
-        except (ValueError,KeyError,TypeError):result['qualityFeatures']=None;result['qualityReason']='Невалидни или несъвместими числови признаци; индексът не е изчислен.'
-
-def _head(head,keys=None):
-    if not isinstance(head,dict) or set(head)!={'mean','scale','weights'}:raise ValueError('Невалиден модел.')
-    mean,scale,weights=(np.asarray(head[k],float) for k in ('mean','scale','weights'))
-    keys=keys or (LEGACY_FEATURES if len(mean)==len(LEGACY_FEATURES) else FEATURES)
-    if mean.shape!=(len(keys),) or scale.shape!=mean.shape or weights.shape!=(len(keys)+1,) or not all(np.isfinite(a).all() for a in (mean,scale,weights)) or (scale<.001).any() or (np.abs(weights)>1000).any():raise ValueError('Невалидни параметри на модела.')
-    return mean,scale,weights
-
-def probability(head,features):
-    mean,scale,w=_head(head);keys=LEGACY_FEATURES if len(mean)==len(LEGACY_FEATURES) else FEATURES;z=np.clip((vector(features,keys)-mean)/scale,-15,15)
-    return float(expit(z@w[:-1]+w[-1]))
-
-def load(path):
-    path=Path(path)
-    if not path.exists():return None
-    if path.is_symlink() or path.stat().st_size>200000:raise ValueError('Невалиден файл на обучения модел.')
-    data=json.loads(path.read_text(encoding='utf-8-sig'))
-    keys=LEGACY_FEATURES if data.get('features')==list(LEGACY_FEATURES) else FEATURES
-    if data.get('format') not in (FORMAT,'frame-inspector-user-quality-v1') or data.get('features')!=list(keys):raise ValueError('Несъвместим обучен модел.')
-    _head(data.get('quality'),keys);cloud=data.get('cloud')
-    if cloud is not None:_head(cloud,keys)
-    defects=data.get('defects',{})
-    if not isinstance(defects,dict) or set(defects)-{'cloud','satellite','light','elongation'}:raise ValueError('Невалидни класове на модела.')
-    for head in defects.values():_head(head,keys)
-    data['digest']=hashlib.sha256(path.read_bytes()).hexdigest();return data
-
-def estimate(row,user_model=None):
-    f=row.get('qualityFeatures')
-    if not f:return None
-    if user_model:return round(100*probability(user_model['quality'],f),1)
-    # A transparent heuristic until the user supplies both good and bad examples.
-    scores=row.get('scores',{});defect=max([float(scores.get(c,0)) for c in ('cloud','satellite','obstruction')]+[0.])
-    width=max(0.,f['fwhm_ratio']-1.)*.45;star_loss=max(0.,1.-f['stars_ratio'])*.6;elongation=f['elongation']*.5
-    return round(100*(1-min(1.,max(defect,width,star_loss,elongation))),1)
-
-def fit(features,labels):
-    x=np.asarray([vector(f) for f in features]);y=np.asarray(labels,float)
-    if len(y)<8 or int(y.sum())<4 or int((1-y).sum())<4:raise ValueError('За обучение са нужни поне 4 добри и 4 проблемни надеждно измерени кадъра.')
-    mean=x.mean(axis=0);scale=np.maximum(x.std(axis=0),.025);z=np.column_stack((np.clip((x-mean)/scale,-15,15),np.ones(len(x))))
-    weights=np.where(y>.5,len(y)/(2*y.sum()),len(y)/(2*(len(y)-y.sum())))
-    def objective(w):
-        logits=z@w;loss=np.mean(weights*(np.logaddexp(0,logits)-y*logits))+.03*np.sum(w[:-1]**2)
-        grad=z.T@(weights*(expit(logits)-y))/len(y);grad[:-1]+=.06*w[:-1]
-        return loss,grad
-    result=minimize(objective,np.zeros(z.shape[1]),jac=True,method='L-BFGS-B',options={'maxiter':400})
-    if not result.success:raise ValueError('Обучението не се сближи: '+str(result.message))
-    return dict(mean=mean.tolist(),scale=scale.tolist(),weights=result.x.tolist())
-
-def train(examples):
-    if not isinstance(examples,list) or len(examples)>10000:raise ValueError('Невалидна обучаваща извадка.')
-    rows=[r for r in examples if r.get('label') in ('perfect','bad','cloud') and r.get('qualityFeatures')]
-    labels=[1 if r['label']=='perfect' else 0 for r in rows]
-    quality=fit([r['qualityFeatures'] for r in rows],labels)
-    clouds=[r for r in rows if r['label'] in ('perfect','cloud')]
-    cloud=None
-    if sum(r['label']=='cloud' for r in clouds)>=4 and sum(r['label']=='perfect' for r in clouds)>=4:
-        cloud=fit([r['qualityFeatures'] for r in clouds],[1 if r['label']=='cloud' else 0 for r in clouds])
-    # Test a full observation group only if both classes remain in train and test.
-    groups=sorted({str(r.get('group','')) for r in rows});evaluation=None
-    for group in groups:
-        test=[r for r in rows if str(r.get('group',''))==group];training=[r for r in rows if str(r.get('group',''))!=group]
-        if len(groups)<2 or {r['label']=='perfect' for r in test}!={True,False}:continue
-        try:head=fit([r['qualityFeatures'] for r in training],[1 if r['label']=='perfect' else 0 for r in training])
-        except ValueError:continue
-        hits=sum((probability(head,r['qualityFeatures'])>=.5)==(r['label']=='perfect') for r in test)
-        evaluation=dict(method='held-out-observation-group',testFrames=len(test),correct=hits,accuracy=round(hits/len(test),4),groups=len(groups));break
-    return dict(format=FORMAT,features=list(FEATURES),quality=quality,cloud=cloud,counts=dict(perfect=labels.count(1),bad=labels.count(0),cloud=sum(r['label']=='cloud' for r in rows),uncertain=sum(r.get('label')=='uncertain' for r in examples)),evaluation=evaluation,
-      limitations='Резултатите са ориентировъчни; малки и еднотипни извадки не доказват надеждност за други нощи или телескопи.')
-
+class Service:
+    def __init__(self,controller):self.c=controller;self.jobs={};self.lock=threading.RLock()
+    def job(self,p):
+        job=self.jobs.get(p.get('ticket'))
+        if job is None:raise ValueError('Непозната или изтекла AI задача.')
+        return job
+    def close(self):
+        with self.lock:
+            for job in self.jobs.values():job['stop'].set()
+    def __call__(self,p):
+        op=p.get('operation')
+        if op=='available':return dict(ok=True)
+        if op and op.startswith('block-'):return self.block(op,p)
+        with self.lock:
+            if op=='score-start':return self.start(p.get('ids'))
+            job=self.job(p) if op in('score-status','score-result','score-cancel') else None
+            if op=='score-status':return dict(state=job['state'],fraction=job['fraction'],message=job['message'])
+            if op=='score-cancel':job['stop'].set();return dict(stopping=job['state']=='running')
+            if op=='score-result':
+                if job['state']!='completed':raise ValueError(job['message'] or 'AI индексът още не е готов.')
+                job['state']='delivered';return dict(scores=job.pop('scores'))
+        raise ValueError('Непозната операция за AI качество.')
+    def start(self,ids,**extra):
+        if not isinstance(ids,list) or not 1<=len(ids)<=MOST or any(not isinstance(i,str) or not 1<=len(i)<=80 for i in ids):raise ValueError(f'Подай от 1 до {MOST} кадъра.')
+        ids=list(dict.fromkeys(ids));ticket=uuid.uuid4().hex;stop=threading.Event();job=dict(state='running',message='AI оценка на кадрите…',fraction=0.,stop=stop,**extra)
+        def work(cancel,progress):
+            def told(done,total,text):job.update(fraction=min(1.,done/max(1,total)),message=text);progress(done,total,text)
+            try:
+                found=Look(self.c.ctx,self.c.net).run(ids,None,self.c.stopper(cancel,stop),told);mine=set(ids)
+                scores={f['id']:f['quality'] for f in found['frames'] if f['id'] in mine};job.update(state='completed',fraction=1.,scores=scores,message='AI индексът е готов.');return dict(rated=sum(v is not None for v in scores.values()))
+            except InterruptedError as error:job.update(state='cancelled',message=str(error) or 'AI оценката е спряна.');raise
+            except Exception as error:job.update(state='failed',message=str(error) or 'AI оценката не завърши.');raise
+        self.c.begin('AI оценка за друг инструмент…')
+        try:task=self.c.submit('AI оценка на кадрите',work,'ambient')
+        except Exception:self.c.end();raise
+        self.jobs={ticket:job};return dict(ticket=ticket,**task)
+    def block(self,op,p):
+        """Astro Archive starts the block, asks how far it is and takes the frames that leave the run."""
+        if op=='block-start':
+            percent=(p.get('settings') or {}).get('dropPercent',10)
+            if type(percent) not in(int,float) or not 0<=percent<=60:raise ValueError('„Махни най-лошите“ е от 0 до 60 %.')
+            if not percent:return dict(ticket='none',message='Нищо не се отхвърля (0 %).')
+            nights=p.get('nights') if isinstance(p.get('nights'),dict) else {}
+            with self.lock:return dict(ticket=self.start(p.get('ids'),drop=percent,nights={str(k):str(v) for k,v in nights.items()})['ticket'],message=f'AI оценка на {len(p["ids"])} кадъра…')
+        if p.get('ticket')=='none':return {} if op=='block-cancel' else dict(state='done',exclude=[],message='Нищо не се отхвърля (0 %).')
+        with self.lock:
+            job=self.job(p)
+            if op=='block-cancel':job['stop'].set();return dict(stopping=True)
+            if op!='block-status':raise ValueError('Непозната операция за AI качество.')
+            if job['state']=='running':return dict(state='running',message=f'AI оценка · {100*job["fraction"]:.0f} %')
+            if job['state']!='completed':return dict(state='error',message='AI оценката не завърши: '+job['message'])
+            out=worst(job['scores'],job['nights'],job['drop']);return dict(state='done',exclude=out,message=f'отхвърлени {len(out)}')

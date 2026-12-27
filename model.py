@@ -1,50 +1,48 @@
-"""Small regularized multilabel classifier; model files contain data, never code."""
-from pathlib import Path
-import json,hashlib
+"""A small neural network on NumPy: one hidden layer, an independent answer for each kind of trouble, several networks vote.
+It runs on the processor, needs nothing installed and its file is a few dozen kilobytes.
+
+Learning from the user keeps the taught network as the starting point and pays for every step away from it (L2-SP, Li,
+Grandvalet & Davoine 2018, arXiv:1802.01483), so a few dozen examples correct it and do not erase it."""
+from __future__ import annotations
+import math
 import numpy as np
-from scipy.optimize import minimize
-from scipy.special import expit
-from .engine import FEATURES
+from .look import NAMES,SCHEMA
 
-CLASSES=('cloud','satellite','obstruction')
+KINDS=['cloud','trail','trailing','blur']
+FORMAT='frame-inspector-look'
+INPUTS=len(NAMES)+2   # and the halo and the number of stars against the series
 
-def load(path):
-    path=Path(path)
-    if path.stat().st_size>200000:raise ValueError('Прекалено голям AI модел.')
-    data=json.loads(path.read_text(encoding='utf-8'))
-    if data.get('format')!='frame-inspector-linear-v1' or data.get('features')!=list(FEATURES) or set(data.get('weights',{}))!=set(CLASSES):raise ValueError('Несъвместим AI модел.')
-    for values in [data['mean'],data['scale'],*[data['weights'][c] for c in CLASSES]]:
-        a=np.asarray(values,float)
-        if not np.isfinite(a).all() or a.ndim!=1:raise ValueError('Невалидни тегла на AI модела.')
-    if len(data['mean'])!=len(FEATURES) or len(data['scale'])!=len(FEATURES) or min(data['scale'])<=0 or any(len(data['weights'][c])!=len(FEATURES)+1 for c in CLASSES):raise ValueError('Невалидни размери на AI модела.')
-    data['digest']=hashlib.sha256(path.read_bytes()).hexdigest();return data
+def sigmoid(v):return 1/(1+np.exp(-np.clip(v,-40,40)))
+class Net:
+    def __init__(self,document):
+        if not isinstance(document,dict) or document.get('format')!=FORMAT or document.get('schema')!=SCHEMA or document.get('kinds')!=KINDS:raise ValueError('Моделът е за друга версия на оценителя.')
+        self.document=document;self.mid,self.scale,self.usual=(self.array(document[k],(n,)) for k,n in(('mid',INPUTS),('scale',INPUTS),('usual',INPUTS-1)));self.cuts=self.array(document['cuts'],(len(KINDS),))
+        if (self.scale<=0).any() or not ((self.cuts>0)&(self.cuts<1)).all() or not 1<=len(document['nets'])<=16:raise ValueError('Повреден модел.')
+        self.nets=[tuple(self.array(n[k],s) for k,s in zip('AaBb',((INPUTS,len(n['a'])),(len(n['a']),),(len(n['a']),len(KINDS)),(len(KINDS),)))) for n in document['nets']]
+    @staticmethod
+    def array(value,shape):
+        a=np.array(value,float)
+        if a.shape!=shape or not np.isfinite(a).all():raise ValueError('Повреден модел.')
+        return a
+    def standard(self,x):x=np.atleast_2d(np.asarray(x,float));return np.clip((np.where(np.isfinite(x),x,self.mid)-self.mid)/self.scale,-6,6)
+    def __call__(self,x):z=self.standard(x);return np.mean([sigmoid(np.tanh(z@A+a)@B+b) for A,a,B,b in self.nets],0)
+    def learned(self,x,y,weight,pull=.02,steps=120):
+        """A new model from the examples ``x`` with answers ``y``. ``weight`` 0: nothing is known about that answer."""
+        z=self.standard(x);nets=[]
+        for net in self.nets:nets.append(descend(net,z,np.asarray(y,float),np.asarray(weight,float),pull,steps))
+        return dict(self.document,nets=[dict(zip('AaBb',(np.round(p,5).tolist() for p in n))) for n in nets])
 
-def score(data,features):
-    x=(np.asarray([features[k] for k in FEATURES])-np.asarray(data['mean']))/np.asarray(data['scale']);x=np.clip(x,-15,15)
-    return {c:float(expit(np.dot(data['weights'][c][:-1],x)+data['weights'][c][-1])) for c in CLASSES}
+def descend(start,z,y,weight,pull,steps):
+    """Minimises the weighted cross-entropy plus pull/2 * |p - start|^2."""
+    from scipy.optimize import minimize
+    shapes=[p.shape for p in start];ends=np.cumsum([p.size for p in start])[:-1];first=np.concatenate([p.ravel() for p in start])
+    split=lambda p:[v.reshape(s) for v,s in zip(np.split(p,ends),shapes)]
+    plus=(y*weight).sum(0);minus=((1-y)*weight).sum(0);v=weight*np.where(y>0,.5*(plus+minus)/np.maximum(plus,1),.5*(plus+minus)/np.maximum(minus,1));v=v/max(v.sum(),1e-9)
+    def loss(p):
+        A,a,B,b=split(p);h=np.tanh(z@A+a);o=h@B+b;g=v*(sigmoid(o)-y);back=(g@B.T)*(1-h*h);d=p-first
+        return float((v*(np.logaddexp(0,o)-y*o)).sum()+pull/2*(d@d)),np.concatenate([(z.T@back).ravel(),back.sum(0),(h.T@g).ravel(),g.sum(0)])+pull*d
+    return split(minimize(loss,first,jac=True,method='L-BFGS-B',options=dict(maxiter=steps)).x)
 
-def train(rows,labels,*,anchor=None,strength=.06):
-    x=np.asarray([[r[k] for k in FEATURES] for r in rows],float);y=np.asarray(labels,float)
-    mean=x.mean(axis=0);scale=np.maximum(x.std(axis=0),.025);z=np.column_stack(((x-mean)/scale,np.ones(len(x))))
-    weights={}
-    for i,c in enumerate(CLASSES):
-        target=y[:,i];balance=np.where(target>.5,len(target)/(2*max(1,target.sum())),len(target)/(2*max(1,len(target)-target.sum())))
-        def objective(w):
-            logits=z@w;loss=np.mean(balance*(np.logaddexp(0,logits)-target*logits))+strength*np.sum(w[:-1]**2)/2
-            gradient=z.T@(balance*(expit(logits)-target))/len(target);gradient[:-1]+=strength*w[:-1]
-            return loss,gradient
-        result=minimize(objective,np.zeros(z.shape[1]),jac=True,method='L-BFGS-B',options={'maxiter':300})
-        if not result.success:raise ValueError('Обучението не се сближи: '+result.message)
-        weights[c]=result.x.tolist()
-    return dict(format='frame-inspector-linear-v1',features=list(FEATURES),mean=mean.tolist(),scale=scale.tolist(),weights=weights)
-
-def findings(analysis,scores,threshold=.72):
-    f=analysis['features'];reliable=analysis['reliable'];result=[]
-    # Statistical evidence is mandatory even if an ML extrapolation is strong.
-    gates=dict(cloud=reliable and (f['transparency_loss']>.16 or (f['positive_area']>.018 and f['flux_scatter']>.10)),
-               satellite=reliable and f['line_length']>.14 and f['line_fill']>.32 and f['line_snr']>.35,
-               obstruction=reliable and f['dark_area']>.025 and f['dark_edge']>.12 and (f['star_loss']>.12 or f['edge_contact']>.02))
-    names=dict(cloud='Възможна облачност',satellite='Възможна сателитна/самолетна следа',obstruction='Възможно препятствие — дърво, сграда или подобен обект')
-    for kind in CLASSES:
-        if gates[kind] and scores[kind]>=threshold:result.append(dict(type=kind,origin='ai',score=scores[kind],message=names[kind]+'; провери ръчно.',severity='high' if scores[kind]>.90 and kind!='cloud' else 'medium'))
-    return result
+def entropy(p,y,weight):
+    """The mean cost of the answers: smaller is better."""
+    p=np.clip(p,1e-4,1-1e-4);v=np.asarray(weight,float);return float((-(y*np.log(p)+(1-y)*np.log(1-p))*v).sum()/max(v.sum(),1e-9))
