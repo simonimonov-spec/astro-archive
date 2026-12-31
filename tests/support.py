@@ -33,7 +33,7 @@ class Sky:
 class Context:
     """What the program offers a plugin, as far as this one uses it."""
     def __init__(self,sky=None,folder=None):
-        self.sky=sky or Sky();self.folder=pathlib.Path(folder or tempfile.mkdtemp(prefix='ai-test-'));self.commands={};self.documents={};self.saved={};self.decisions={};self.said=[];self.tasks=[];self.annotated=None;self.reads=0;self.report={}
+        self.sky=sky or Sky();self.folder=pathlib.Path(folder or tempfile.mkdtemp(prefix='ai-test-'));self.commands={};self.documents={};self.saved={};self.decisions={};self.said=[];self.tasks=[];self.annotated=None;self.reads=0;self.report={};self.frames=True
     def storage(self):return self.folder
     def settings(self):return self.saved
     def save_settings(self,values):self.saved=values
@@ -54,6 +54,8 @@ class Context:
     def inspection(self,action,p=None,cancel=None,progress=None):
         from Backend.Analysis import alignment
         p=p or {}
+        if action=='capabilities':return dict(frames=self.frames,rail=self.frames)
+        if action=='decisions':return dict(decisions={i:self.decisions.get(i) for i in p['ids']})
         if action=='limits':return dict(memoryMb=2000,workers=2)
         if action=='selection':return dict(ids=[],reportId=None,kind='frames')
         if action=='prepare':
@@ -69,5 +71,4 @@ class Context:
         if action=='decide':
             before={i:self.decisions.get(i) for i in p['decisions']};self.decisions.update(p['decisions']);return dict(changed=len(before),before=before)
         if action=='annotate':self.annotated=p['annotations'];return dict(annotated=len(self.annotated))
-        if action=='show':self.said.append('show '+p['id']);return dict(displayed=True)
         raise AssertionError(action)

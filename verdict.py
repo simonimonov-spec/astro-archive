@@ -61,9 +61,9 @@ def surely(frame,options,cuts):
 
 def clock(frame,form='%H:%M'):return datetime.datetime.fromtimestamp(frame['when']).strftime(form) if frame['when']>1e8 else ''
 def amount(n):return f'{n} кадър' if n==1 else f'{n} кадъра'
-def events(frames,options,cuts):
+def events(frames,options,cuts,kinds=None):
     """Neighbouring frames with the same finding are one event; one frame between them does not break it."""
-    kinds=[choose(f,options,cuts) for f in frames];same=lambda a,b:(a['night'],a['object'],a['telescope'],a['filter'])==(b['night'],b['object'],b['telescope'],b['filter']);out=[];used=set()
+    kinds=kinds or [choose(f,options,cuts) for f in frames];same=lambda a,b:(a['night'],a['object'],a['telescope'],a['filter'])==(b['night'],b['object'],b['telescope'],b['filter']);out=[];used=set()
     for i in range(len(frames)):
         kind=kinds[i][0]
         if not kind or i in used:continue

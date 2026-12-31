@@ -11,7 +11,7 @@ def words(element):
     if isinstance(element,dict):
         for key,value in element.items():
             if isinstance(value,str) and (key in SHOWN or key=='value' and element.get('type') in ('text','metric') or key=='name' and 'points' in element):yield value
-            elif key=='rows':yield from (cell for row in value for name,cell in row.items() if name!='id' and isinstance(cell,str))
+            elif key=='rows':yield from (cell for row in value for name,cell in row.items() if name not in('id','name','color','group') and isinstance(cell,str))
             else:yield from words(value)
     elif isinstance(element,(list,tuple)):
         for part in element:yield from words(part)
@@ -75,10 +75,11 @@ class English(Case):
         def press(command,**p):
             out=self.press(command,**p);found.extend(words(out));return out
         self.ctx.publish=seen;press('prepare',context=dict(ids=['f001']));press('prepare',context=dict(ids=list(self.ctx.sky.frames)));press('start');self.ctx.wait()
-        for kind in dict.fromkeys(FAULTS.values()):press('event',selected=dict(id=self.event(kind)['id']))
+        for kind in ('good',*dict.fromkeys(FAULTS.values())):self.see(kind);found.extend(words(self.ctx.documents['inspect']))
         for truth in('clear','cloud','blocked'):press('remember',values=dict(truth=truth))
-        press('exclude');press('exclude');press('leave');press('event',selected=dict(id=self.event('cloud')['id']));press('exclude-event');press('restore');press('give');press('take');self.field('o-strict','own')
-        for _ in range(3):press('next')
-        found+=self.ctx.said+[w['message'] for r in self.ctx.annotated for w in r['warnings']];self.english([t for t in found if not t.startswith('show ')]);self.assertGreater(len({t for t in found if CYRILLIC.search(t)}),90)
+        press('exclude');press('exclude');press('leave');self.see('cloud');press('exclude-event');press('restore');press('give');press('take');self.field('o-strict','own')
+        for y in('quality','sky','noise','round'):self.field('w-y',y)
+        self.field('w-x','n');self.field('w-tint','quality')
+        found+=self.ctx.said+[w['message'] for r in self.ctx.annotated for w in r['warnings']];self.english(found);self.assertGreater(len({t for t in found if CYRILLIC.search(t)}),90)
 
 if __name__=='__main__':unittest.main()
