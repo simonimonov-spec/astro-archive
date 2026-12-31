@@ -1,23 +1,24 @@
-# Astro Archive Beta 2.0.1
+# Astro Archive Beta 2.1
 
 Astro Archive подрежда и пази астрономическите снимки: кадри, стакове и материали от телескопа или от програмите за обработка. Работи като файлов мениджър за астрономи — с архиви, групи, проверка на качеството на кадрите и автоматизации.
 
-## Еднократна поправка за Beta 2 и Beta 2.0.1
+## Инсталиране и обновяване
 
-В тези два Windows пакета програмата може да се затвори след изтеглянето, без да инсталира обновяването. За всяка засегната инсталация изпълнете следните стъпки веднъж.
+1. Изтегли `AstroArchiveSetup.exe` от [Releases](https://github.com/simonimonov-spec/astro-archive/releases) и го стартирай.
+2. Инсталаторът проверява компютъра и дали програмата вече е на него. После предлага да я инсталира, обнови, поправи или изтрие.
+3. Избери папка или остави предложената.
 
-1. Затворете Astro Archive. Запазете резервно копие на важните си данни.
-2. [Изтеглете Repair-AstroArchive.cmd](https://github.com/simonimonov-spec/astro-archive/raw/refs/heads/main/Tools/Repair-AstroArchive.cmd) и го поставете до `Astro Archive Beta 2.cmd` в папката на инсталацията.
-3. Стартирайте `Repair-AstroArchive.cmd`, проверете показаната папка и потвърдете с латинско **Y** и **Enter**.
-4. Отворете програмата. При предложение за нова версия изберете **Изтегли и обнови** и след проверката потвърдете затварянето. Изчакайте автоматичния рестарт. Можете да проверите версията и от **Настройки → За програмата → Провери за нова версия**.
+При обновяване се изтеглят само различните файлове. Каталогът, архивите, настройките и плъгините остават, нищо не се внася наново. Програмата се маха от инсталатора или от Windows „Настройки → Приложения“.
 
-Поправката работи офлайн с вградения Python. Тя проверява програмните файлове преди промяна и запазва оригиналите в папка `UpdateBackup-…` до стартовия файл. Не променя каталога, кадрите, настройките или плъгините. Ако вече имате последната версия, ще получите предложение при следващо издание. При преход от Beta 2 към Beta 2.0.1 поправката се запазва.
+**От Beta 2 или Beta 2.0.1:** затвори програмата, запази резервно копие на важните си данни и пусни инсталатора. Той намира разопакованата папка и я обновява на място. `Repair-AstroArchive.cmd` вече не е нужен за това.
 
-## Спешна поправка в Beta 2.0.1
+**Предупреждение от Windows или антивирусна.** Файлът няма платен подпис, затова Windows може да покаже „Неизвестен издател“, а антивирусната програма да го спре. Изтегляй го само от тази страница и сравни сумата му с `SHA256SUMS.txt`.
 
-Добавете кадри от „Създай → Добави кадри“ или плъзнете файлове и папки в прозореца. Преди внасяне можете да промените подредбата и етикетите. При прехвърлянето виждате скоростта и приблизителното оставащо време. Лентата достига 100% след проверката и приключването на избраната операция.
+**Без инсталатор:** изтегли `AstroArchive2_Beta2.1_Windows_x64.zip`, разархивирай го в папка, в която можеш да пишеш, и стартирай `Astro Archive Beta 2.cmd`.
 
-## Новото в кода след Beta 2.0.1 (още не е издание)
+Python и библиотеките са вътре в пакета (`.runtime`). Изисква Windows 10 (1809) или 11, 64 бита. Плъгините се добавят отделно от „Настройки › Плъгини“.
+
+## Новото в Beta 2.1
 
 - **Инсталатор.** Един файл инсталира, обновява, поправя и изтрива програмата. Намира я сам на компютъра, изтегля само различните файлове и не пипа каталога, архивите, настройките и плъгините. Програмата пуска същия файл, когато има нова версия.
 - **Памет** (Инструменти). Карта на заетото място по архив, обект и нощ: кои кадри вече са в стак или анализ и какво може да се освободи.
@@ -27,6 +28,10 @@ Astro Archive подрежда и пази астрономическите сн
 - **Архивът познава какво има в него.** Всеки тип файл и всеки вид обект има свой знак: light, dark, flat, стак, снимка, видео; галактика, мъглявина, куп, комета, планета. Нощта показва Луната си. Видът се вижда още при внасянето и нищо не се праща навън.
 - **Изгледи на архива** (бутонът „Преглед“ или Ctrl и колелцето). „Колони“ е по подразбиране: за обект – нощи, кадри и време, за нощ – Луната и подборът, за кадър – часът и оценката. „Редове с картинка“ и „Албум“ показват последния стак на обекта и кадрите нощ по нощ. „Променен“, „Тип“ и „Размер“ се включват с десен бутон върху заглавията.
 - **Път, „Назад“ и „Напред“.** Всяка папка в пътя е бутон, а дървото следва отворената папка.
+- **Архив „Калибрация“.** Dark, flat и bias стоят по камера, вид и условия на снимане, а нощта показва кои са за нея.
+- **Натискане върху обект** (Plate Solver). Звезда, комета или сателит показва какво е и данните си от каталозите.
+- **Прозорците се прилепват** като в Windows: половина, четвърт или цяло поле, с меню за подредба върху ☐.
+- **По-безопасно внасяне.** При „Премести“ без резервно копие програмата предупреждава, че остава един екземпляр.
 
 ## Какво е новото в Beta 2
 
@@ -36,25 +41,11 @@ Astro Archive подрежда и пази астрономическите сн
 - **Обновяване от програмата.** След стартиране програмата проверява за нова версия. При „Изтегли и обнови“ тя изтегля пакета, проверява го, затваря се, обновява се и стартира отново. Архивите, настройките и плъгините остават.
 - Beta 2 е отделна програма със свои данни (папка `Data`). Тя не променя инсталация на Beta 1.x.
 
-## Инсталиране
-
-1. Изтегли `AstroArchive2_Beta2.0.1_Windows_x64.zip` от [Releases](https://github.com/simonimonov-spec/astro-archive/releases).
-2. Разархивирай го в папка, в която можеш да пишеш (например `Документи`).
-3. Стартирай `Astro Archive Beta 2.cmd`.
-
-При стартиране се създава пряк път с логото на работния плот, ако там още няма пряк път с това име. Съществуващ пряк път не се променя. Ако преместиш папката на програмата, изтрий стария пряк път и стартирай скрипта от новото място, за да се създаде отново.
-
-Python и библиотеките са вътре в пакета (`.runtime`), нищо друго не се инсталира. Изисква Windows 10/11, 64 бита.
-
-Плъгините се добавят отделно от „Настройки › Плъгини“.
-
 ## English
 
-Astro Archive Beta 2 is a file manager for astronomical images, now with its own Qt window and a Rust engine. Download the Windows ZIP from Releases, unpack it and start `Astro Archive Beta 2.cmd`. The program checks for new versions after start and can update and restart itself.
+Astro Archive is a file manager for astronomical images with its own Qt window and a Rust engine. Download `AstroArchiveSetup.exe` from Releases and start it: it installs, updates, repairs and removes the program, downloads only the files that differ and leaves the catalogue, the archives, the settings and the plugins alone. Beta 2 and 2.0.1 are found and updated in place. The file has no paid signature, so Windows or an antivirus may warn about it; compare it with `SHA256SUMS.txt`. Without the installer: unpack the Windows ZIP and start `Astro Archive Beta 2.cmd`.
 
-Starting the script creates a desktop shortcut with the application icon if one with that name does not already exist. Existing shortcuts are left unchanged. If you move the application folder, delete the old shortcut and start the script from its new location to create a new one.
-
-In the code since Beta 2.0.1, not released yet: an **installer**, one file that installs, updates, repairs and removes the program, downloads only the files that differ and leaves the catalogue, the archives, the settings and the plugins alone; **Storage** (a map of the used space, with links to stacks and analyses), lossless compression to `.fit.fz`, **Blink**, an **Object report** with text for AstroBin, and an archive that knows what it holds: a sign for every kind of file and object, the Moon of every night, and three views (columns, rows with a picture, an album).
+New in Beta 2.1: **Storage** (a map of the used space), lossless compression to `.fit.fz`, **Blink**, an **Object report** with text for AstroBin, a calibration archive, click on an object in the plate solver, window snapping, and an archive that knows what it holds: a sign for every kind of file and object, the Moon of every night, and three views (columns, rows with a picture, an album).
 
 ## Лиценз
 
