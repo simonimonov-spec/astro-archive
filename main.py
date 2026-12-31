@@ -1,279 +1,481 @@
-"""Independent encrypted Windows archive sharing. UI is declarative only."""
+"""Споделяне на архиви: this program gives chosen archives to allowed computers, and uses theirs as its own.
+
+The controller joins the program with the parts: engine (Share.dll: encrypted connections and files), keys (who this
+program is), net (on which network it listens) and view (the panel). The records of a foreign archive and the copies of its
+files are kept by the program itself (Backend/Archive/foreign.py). No window is needed: sharing works without the panel."""
 from __future__ import annotations
-import copy, hashlib, json, os, re, threading, time, uuid
+import hashlib, platform, shutil, threading, time
 from pathlib import Path
-from . import windows
-from .local_panel import LocalPanel
-from .validation import SHARE_MARKER, ARCHIVE_MARKER, KINDS, label, child_name, share_name, lan, unc, metadata, atomic
+from . import keys, net, view
+from .engine import AWAY, Engine, Trouble
 
-def field(kind, ident, **properties):return dict(type=kind,id=ident,**properties)
+PORT, PORTS = 47811, 20
+LOOK, CHECK, QUIET = 30, 5, 30  # seconds: between two looks at the others; at the own archives; the longest wait for an import to end
+LINES = 6                       # connections with files to one computer, for everything that reads at once
+REST = 10                       # seconds without a new try after a computer did not answer
+INVITE = 600
+ROOMS = (5, 10, 20, 50, 100, 200)
+FIELDS = ('object', 'telescope', 'night', 'filter')  # what a file from outside may say about itself
 
-class SharedArchives:
-    def __init__(self,context):
-        self.ctx=context;self.folder=Path(context.storage());self.closed=threading.Event();self.lock=threading.RLock();self.controller=windows.Controller(self.folder,Path(__file__).with_name('host.ps1'))
-        self.environment={};self.problem='';self.remote=[];self.selected=0;self.plan_text='';self.last_header=None
-        self.reviewed=None;self.consent_id='host-approved'
-        self.archives=self.ctx.archives('list')['archives']
-        try:self.environment=windows.environment()
-        except Exception as error:self.problem=str(error)
-        local=[a for a in self.archives if a.get('path') and re.match(r'^[A-Za-z]:\\',a['path'])]
-        first=next((a for a in local if a['id']=='frames'),local[0] if local else None)
-        network=(self.environment.get('networks') or [{}])[0]
-        defaults=dict(version=1,hostId=uuid.uuid4().hex,address=network.get('address',''),account=self.environment.get('account',''),maxClients=8,
-                      exports=[dict(archiveId=first['id'],share='AstroArchive-frames',access='change')] if first else [],
-                      workspaceEnabled=True,workspace=str(Path(first['path']).parent/'Astro Archive Shared') if first else '',
-                      clientRoot='',clientName='',clientKind='frames',newName='',newKind='frames',connections=[])
-        self.options={**defaults,**context.settings()};self.ctx.save_settings(self.options)
-        for name,handler in [('refresh',self.refresh),('save',self.save),('add-export',self.add_export),('remove-export',self.remove_export),('select-export',self.select_export),('plan',self.review),('start',self.start),('stop',self.stop),('copy',self.copy),('connect',self.connect),('select-remote',self.select_remote),('attach',self.attach),('create',self.create),('refresh-index',self.refresh_index),('status',self.status)]:context.command(name,handler)
-        self.smb_starting = False
-        self.local = LocalPanel(context, self.folder, smb_active=self.smb_active)
-        self.publish_header();self.thread=threading.Thread(target=self.watch,daemon=True,name='SharedArchives-status');self.thread.start()
 
-    def values(self,p):return p.get('values',p)
-    def save(self,p):
-        v=self.values(p);o=copy.deepcopy(self.options)
-        mapping={'host-address':'address','host-account':'account','workspace':'workspace','workspace-enabled':'workspaceEnabled','max-clients':'maxClients','client-root':'clientRoot','client-name':'clientName','client-kind':'clientKind','new-name':'newName','new-kind':'newKind'}
-        for key,target in mapping.items():
-            if key in v:o[target]=v[key]
-        if type(o['workspaceEnabled']) is not bool or type(o['maxClients']) is not int or not 1<=o['maxClients']<=16:raise ValueError('Невалидни настройки за споделяне.')
-        if o['clientKind'] not in KINDS or o['newKind'] not in KINDS:raise ValueError('Непознат вид архив.')
-        for key in ('workspace','clientRoot'):
-            if not isinstance(o[key],str) or len(o[key])>1000 or '\x00' in o[key]:raise ValueError('Невалиден път.')
-        for key in ('account','clientName','newName'):
-            if not isinstance(o[key],str) or len(o[key])>120 or any(ord(c)<32 for c in o[key]):raise ValueError('Невалиден текст.')
-        if self.controller.status()['state'] in ('running','starting','stopping'):
-            for key in ('address','account','workspace','workspaceEnabled','maxClients'):
-                if o[key]!=self.options[key]:raise ValueError('Спри хоста преди промяна на мрежовите му настройки.')
-        self.options=o;self.ctx.save_settings(o)
-        return dict(saved=True)
+def clean(saved):
+    saved = saved if isinstance(saved, dict) else {}
+    o = dict(on=saved.get('on') is True, writable=saved.get('writable') is True)
+    o['via'] = saved['via'] if isinstance(saved.get('via'), str) and saved['via'].split(' ')[0] in net.NAMES else ''
+    o['port'] = saved['port'] if type(saved.get('port')) is int and 1024 <= saved['port'] < 65500 else PORT
+    o['room'] = saved['room'] if saved.get('room') in ROOMS else 20
+    o['archives'] = [a for a in saved['archives'] if isinstance(a, str)] if isinstance(saved.get('archives'), list) else []
+    o['name'] = str(saved.get('name') or platform.node() or 'Astro Archive').strip()[:60]
+    return o
 
-    def refresh(self,p):
-        self.archives=self.ctx.archives('list')['archives']
-        try:self.environment=windows.environment();self.problem=''
-        except Exception as error:self.problem=str(error)
-        self.publish_header();return self.status({})
-
-    def add_export(self,p):
-        self.save(p)
-        if self.controller.status()['state'] not in ('off','stopped','error'):raise ValueError('Спри хоста преди добавяне на дял.')
-        v=self.values(p);ident=v.get('host-archive');row=next((a for a in self.archives if a['id']==ident and a.get('path')),None)
-        if not row or not re.match(r'^[A-Za-z]:\\',row['path']):raise ValueError('Избери локален архив на този компютър.')
-        share=share_name(v.get('share-name',''))
-        if any(e['share'].casefold()==share.casefold() or e['archiveId']==ident for e in self.options['exports']):raise ValueError('Архивът или името вече е добавено.')
-        access=v.get('share-access','change')
-        if access not in ('read','change'):raise ValueError('Невалидни права.')
-        if len(self.options['exports'])>=15:raise ValueError('Допускат се до 15 архивни дяла.')
-        self.options['exports'].append(dict(archiveId=ident,share=share,access=access));self.ctx.save_settings(self.options);self.publish_header();return dict(message='Архивът е добавен към плана. Хостът още не е включен.')
-
-    def select_export(self,p):self.selected=p.get('row',0);return dict(selected=self.selected)
-    def remove_export(self,p):
-        if self.controller.status()['state'] not in ('off','stopped','error'):raise ValueError('Първо спри хоста.')
-        if not 0<=self.selected<len(self.options['exports']):raise ValueError('Избери ред от дяловете.')
-        self.options['exports'].pop(self.selected);self.selected=0;self.ctx.save_settings(self.options);self.publish_header();return dict(message='Дялът е премахнат от плана. Файловете са запазени.')
-
-    def plan(self):
-        self.archives=self.ctx.archives('list')['archives'];environment=windows.environment();self.environment=environment
-        network=next((n for n in environment['networks'] if n['address']==self.options['address']),None)
-        if not network:raise ValueError('Избери активен LAN интерфейс с домашен IPv4 адрес.')
-        address,subnet=lan(network['address'],network['prefix'])
-        account=label(self.options['account'])
-        if not re.fullmatch(r'[^\\/:*?"<>|\r\n]+\\[^\\/:*?"<>|\r\n]+',account):raise ValueError('Въведи потребител като КОМПЮТЪР\\потребител.')
-        if environment.get('smb1') or not environment.get('smb2') or not environment.get('rejectPlaintext') or environment.get('service')!='Running':raise ValueError('SMB 3 не е готов за задължително шифроване. Глобалните настройки не се променят автоматично.')
-        exports=[]
-        for item in self.options['exports']:
-            row=next((a for a in self.archives if a['id']==item['archiveId']),None)
-            if not row or not row.get('path'):raise ValueError('Папката на избран архив не е зададена.')
-            path=Path(row['path']).resolve(strict=True)
-            if not re.match(r'^[A-Za-z]:\\',str(path)) or not path.is_dir() or path==Path(path.anchor):raise ValueError('Споделяй локална архивна папка, а не мрежов дял или целия диск.')
-            exports.append(dict(path=str(path),share=share_name(item['share']),access=item['access'],kind='archive',type=row.get('type') or (row['id'] if row['id'] in KINDS else 'frames'),name=row['name'],id=row.get('identity') or uuid.uuid5(uuid.NAMESPACE_URL,str(path)).hex))
-        if self.options['workspaceEnabled']:
-            path=Path(self.options['workspace']).resolve()
-            if not re.match(r'^[A-Za-z]:\\',str(path)) or path==Path(path.anchor):raise ValueError('Избери отделна локална папка за новите архиви.')
-            for row in self.archives:
-                if row.get('path'):
-                    other=Path(row['path']).resolve()
-                    if path.is_relative_to(other) or other.is_relative_to(path):raise ValueError('Папката за нови архиви трябва да е извън съществуващите архиви.')
-            if path.exists():
-                if not path.is_dir():raise ValueError('Мястото за нови архиви не е папка.')
-                existing=path/SHARE_MARKER
-                if existing.exists():
-                    document=metadata(existing,'workspace')
-                    if document.get('hostId')!=self.options['hostId']:raise ValueError('Папката за нови архиви е заявена от друг хост.')
-                elif any(path.iterdir()):raise ValueError('Избери нова или празна папка за новите архиви.')
-            exports.append(dict(path=str(path),share='AstroArchive-Workspace',access='change',kind='workspace',name='Нови споделени архиви',id=self.options['hostId']))
-        if not exports:raise ValueError('Добави поне един архив или папка за нови архиви.')
-        if len({e['share'].casefold() for e in exports})!=len(exports):raise ValueError('Повторено име на дял.')
-        root=Path(__file__).resolve().parents[2]
-        for item in exports:
-            path=Path(item['path'])
-            if path.is_relative_to(root) or root.is_relative_to(path):raise ValueError('Програмната папка не се споделя като архив.')
-            for parent in [path,*path.parents]:
-                if parent.exists() and (parent.is_symlink() or getattr(parent,'is_junction',lambda:False)()):raise ValueError('Връзки към други папки не се споделят.')
-        return dict(version=1,hostId=self.options['hostId'],account=account,address=address,network=subnet,prefix=network['prefix'],interface=network['interface'],maxClients=self.options['maxClients'],exports=exports)
-
-    def review(self,p):
-        self.save(p)
-        if self.controller.status()['state'] not in ('off','stopped','error'):raise ValueError('Спри хоста преди промяна на плана.')
-        plan=self.plan();self.reviewed=hashlib.sha256(json.dumps(plan,sort_keys=True).encode()).hexdigest();self.consent_id='host-approved-'+uuid.uuid4().hex[:12]
-        self.plan_text=json.dumps(plan,ensure_ascii=False,indent=2);atomic(self.folder/'last-plan.json',plan);self.publish_header()
-        return dict(message='Планът е готов за преглед. Не са създавани дялове или правила във Firewall.')
-
-    def smb_active(self):
-        return self.smb_starting or self.controller.status()['state'] not in ('off','stopped','error')
-
-    def start(self,p):
-        if self.local.host or self.smb_active():
-            raise ValueError('Първо спри активното споделяне.')
-        self.save(p)
-        if self.values(p).get(self.consent_id) is not True:raise ValueError('Прегледай плана и потвърди точно описаните Windows дялове и LAN правило.')
-        plan=self.plan();self.plan_text=json.dumps(plan,ensure_ascii=False,indent=2);atomic(self.folder/'last-plan.json',plan)
-        if self.reviewed!=hashlib.sha256(json.dumps(plan,sort_keys=True).encode()).hexdigest():raise ValueError('Планът е променен. Прегледай и потвърди актуалните папки, права и мрежа.')
-        self.reviewed=None;self.consent_id='host-approved-'+uuid.uuid4().hex[:12]
-        with self.local.lock:
-            if self.local.host or self.smb_active():
-                raise ValueError('Първо спри активното споделяне.')
-            self.smb_starting = True
-        def work(cancel,progress):
-            try:
-                if cancel.is_set():raise InterruptedError('Включването е отменено.')
-                for item in plan['exports']:
-                    path=Path(item['path'])
-                    if item['kind']=='workspace':path.mkdir(parents=False,exist_ok=True)
-                    target=path/SHARE_MARKER
-                    if target.exists():
-                        previous=metadata(target)
-                        if previous.get('hostId')!=plan['hostId']:raise ValueError('Папката има описание от друг хост; няма да бъде заменено.')
-                    atomic(target,{k:item[k] for k in ('kind','name','id','type') if k in item}|dict(version=1,hostId=plan['hostId']))
-                result=self.controller.start(plan,cancel,progress);self.ctx.archives('hold',dict(active=True));self.publish_header();return result
-            except Exception as error:self.problem=str(error);self.publish_header();raise
-            finally:self.smb_starting = False
-        try:
-            return self.ctx.task('Включване на шифровани LAN архиви',work,'archive')
-        except BaseException:
-            self.smb_starting = False
-            raise
-
-    def stop(self,p):
-        self.controller.stop()
-        def work(cancel,progress):
-            deadline=time.monotonic()+20
-            while time.monotonic()<deadline:
-                result=self.controller.status()
-                if result['state'] in ('off','stopped','error'):
-                    with self.local.lock:
-                        if not self.local.host and not self.smb_active():
-                            self.ctx.archives('hold',dict(active=False))
-                    self.publish_header();return result
-                progress(0,1,'Windows затваря собствените мрежови дялове и връзките към тях');cancel.wait(.3)
-            raise ValueError('Windows още не потвърждава спирането. Провери състоянието.')
-        return self.ctx.task('Спиране на споделените архиви',work,'archive')
-
-    def copy(self,p):
-        exports=self.plan()['exports'];host=self.environment.get('computer') or self.options['address']
-        return dict(copyText='\n'.join('\\\\'+host+'\\'+e['share'] for e in exports),message='Адресите са готови за другата инстанция на Astro Archive.')
-
-    def browse(self,root,interactive=False):
-        secure=windows.connection(root,interactive=interactive);document=metadata(Path(secure['path'])/SHARE_MARKER);rows=[]
-        if document['kind']=='archive':rows.append(dict(path=secure['path'],**document))
-        else:
-            for path in sorted(Path(secure['path']).iterdir()):
-                if len(rows)>=1000:raise ValueError('Твърде много архиви в споделената папка.')
-                if not path.is_dir() or path.is_symlink() or getattr(path,'is_junction',lambda:False)():continue
-                target=path/ARCHIVE_MARKER
-                if target.exists():
-                    data=metadata(target,'archive');rows.append(dict(path=str(path),**data))
-        self.remote=rows;self.remote_kind=document['kind'];return secure
-
-    def connect(self,p):
-        self.save(p)
-        def work(cancel,progress):
-            progress(0,1,'Windows проверява LAN връзката, потребителя и шифроването')
-            result=self.browse(self.options['clientRoot'],interactive=True)
-            if self.options['clientRoot'] not in self.options['connections']:self.options['connections'].append(self.options['clientRoot']);self.ctx.save_settings(self.options)
-            self.problem='';self.publish_header();return dict(**result,archives=len(self.remote))
-        return self.ctx.task('Свързване към споделен архив',work,'archive')
-
-    def select_remote(self,p):self.remote_selected=p.get('row',0);return dict(selected=getattr(self,'remote_selected',0))
-    def attach(self,p):
-        index=getattr(self,'remote_selected',0)
-        if not 0<=index<len(self.remote):raise ValueError('Свържи папката и избери архив от таблицата.')
-        row=self.remote[index];windows.connection(row['path']);result=self.ctx.archives('attach',dict(path=row['path'],name=row['name'],kind=row['type'],identity=row['id']))
-        self.ctx.archives('refresh',dict(id=result['id']));self.archives=self.ctx.archives('list')['archives'];self.publish_header();return dict(message='Споделеният архив е добавен до локалните. Индексът се обновява.',navigation=dict(archiveId=result['id'],relativePath=''))
-
-    def create(self,p):
-        self.save(p);name=child_name(self.options['newName']);kind=self.options['newKind'];root=self.options['clientRoot']
-        def work(cancel,progress):
-            secure=windows.connection(root);parent=Path(secure['path']);metadata(parent/SHARE_MARKER,'workspace');path=parent/name
-            path.mkdir(exist_ok=False);document=dict(version=1,kind='archive',id=uuid.uuid4().hex,name=name,type=kind)
-            try:
-                atomic(path/ARCHIVE_MARKER,document)
-                # A new archive can also be exported independently in the future.
-                atomic(path/SHARE_MARKER,document)
-                result=self.ctx.archives('attach',dict(path=str(path),name=name,kind=kind,identity=document['id'],initialize=True))
-            except BaseException:
-                for filename in (ARCHIVE_MARKER,SHARE_MARKER):(path/filename).unlink(missing_ok=True)
-                try:path.rmdir()
-                except OSError:pass
-                raise
-            self.browse(root);self.archives=self.ctx.archives('list')['archives'];self.publish_header();progress(1,1,'Новият архив е създаден в споделената папка')
-            return dict(**result,message='Новият архив е създаден на хоста; локалните архиви са запазени.')
-        return self.ctx.task('Нов архив в споделената папка',work,'archive')
-
-    def refresh_index(self,p):
-        self.archives=self.ctx.archives('list')['archives'];started=[]
-        for row in self.archives:
-            if row.get('ownerPlugin')=='shared-archives' and row.get('path'):
-                if row['path'].startswith('\\\\'):windows.connection(row['path'])
-                started.append(self.ctx.archives('refresh',dict(id=row['id'])))
-        return dict(message=f'Обновяване на {len(started)} споделени архива.',tasks=started)
-
-    def status(self,p):return dict(**self.controller.status(),configuredExports=len(self.options['exports']),transport='SMB 3',account=self.options['account'])
-
-    def publish_header(self):
-        status = self.controller.status()
-        state = status['state']
-        local = self.local.header_status()
-        smb_visible = state not in ('off', 'stopped')
-        elements = []
-        if local or not smb_visible:
-            elements.append(field('metric', 'sharing-state', label='Връзка за споделен архив',
-                                  **(local or dict(value='Няма активна връзка'))))
-        if smb_visible:
-            running = state == 'running'
-            text = 'Включен · шифрован' if running else status.get('problem') or state
-            elements.append(field('metric', 'smb-state', label='Споделяне през SMB 3', value=text,
-                                  tone='success' if running else 'normal',
-                                  help=f"Отворени мрежови файлове: {status.get('openFiles',0)}"))
-        if elements != self.last_header:
-            self.ctx.publish('state', elements)
-            self.last_header = elements
-
-    def watch(self):
-        while not self.closed.wait(4):
-            try:
-                self.local.tick(background=True)
-                with self.local.lock:
-                    state=self.status({})
-                    if not self.local.host and not self.smb_starting and state['state'] in ('off','stopped','error'):
-                        self.ctx.archives('hold',dict(active=False))
-                self.publish_header()
-                if state['state']!='running' or not self.options['workspaceEnabled']:continue
-                root=Path(self.options['workspace']);descriptor=metadata(root/SHARE_MARKER,'workspace')
-                if descriptor.get('hostId')!=self.options['hostId']:continue
-                known={a.get('path') for a in self.ctx.archives('list')['archives']}
-                for path in root.iterdir():
-                    if not path.is_dir() or path.is_symlink() or getattr(path,'is_junction',lambda:False)() or str(path) in known:continue
-                    target=path/ARCHIVE_MARKER
-                    if target.exists():
-                        data=metadata(target,'archive');self.ctx.archives('attach',dict(path=str(path),name=data['name'],kind=data['type'],identity=data['id']));self.archives=self.ctx.archives('list')['archives']
-            except Exception:pass
-
-    def close(self):
-        self.closed.set();self.local.close();self.controller.stop()
-        if self.thread.is_alive():self.thread.join(2)
 
 def setup(context):
-    if not callable(getattr(context,'archives',None)):
-        raise RuntimeError('Shared Archives изисква обновен Astro Archive с архивния Bridge SDK context.archives. Обнови програмата и на двата компютъра.')
-    plugin=SharedArchives(context)
-    return plugin.close
+    if not hasattr(context, 'archives'):
+        raise RuntimeError('Нужна е по-нова версия на Astro Archive.')
+    c = Controller(context)
+    c.start()
+    return c.close
+
+
+def offered(hello):
+    """What the other computer shares, in the form this program counts on, whatever it said."""
+    count = lambda v: v if type(v) is int and 0 <= v < 2**60 else 0
+    word = lambda v, other: str(v).strip()[:64] if isinstance(v, str) and v.strip() else other
+    rows = hello.get('archives') if isinstance(hello.get('archives'), list) else []
+    good = [a for a in rows[:50] if isinstance(a, dict) and all(isinstance(a.get(k), str) and 0 < len(a[k]) <= 200 for k in ('id', 'kind', 'revision'))]
+    return dict(name=word(hello.get('name'), 'Компютър'), writable=hello.get('writable') is True, ms=hello['ms'] if isinstance(hello.get('ms'), (int, float)) else 0,
+                archives=[dict(id=a['id'], kind=a['kind'], revision=a['revision'], name=word(a.get('name'), a['id'][:64]), **{k: count(a.get(k)) for k in ('files', 'bytes', 'packed')}) for a in good])
+
+
+class Lines:
+    """How many connections are free for files. Twenty readers of one file each must not open twenty times six."""
+    def __init__(self, count):
+        self.free, self.wake = count, threading.Condition()
+
+    def take(self, wanted, cancel):
+        with self.wake:
+            while not self.free:
+                self.wake.wait(.2)
+                if cancel is not None and cancel.is_set():
+                    raise InterruptedError('Свалянето е спряно.')
+            taken = min(max(1, wanted), self.free)
+            self.free -= taken
+            return taken
+
+    def give(self, taken):
+        with self.wake:
+            self.free += taken
+            self.wake.notify_all()
+
+
+class Controller:
+    ROOMS = ROOMS
+
+    def __init__(self, ctx):
+        self.ctx, self.folder = ctx, Path(ctx.storage())
+        self.options = clean(ctx.settings())
+        self.peers = keys.read(self.folder / 'peers.json', {})      # computers allowed here: {id: name}
+        self.sources = keys.read(self.folder / 'sources.json', {})  # computers whose archives are used here
+        self.lock, self.drawing, self.closed = threading.RLock(), threading.Lock(), threading.Event()
+        self.moving = threading.Lock()  # the door is being opened or closed
+        self.host_wake, self.guest_wake = threading.Event(), threading.Event()
+        self.engine, self.hosting, self.shared, self.settling = None, '', {}, {}
+        self.states, self.lines, self.looking = {}, {}, {}
+        self.invited, self.problem, self.note = None, '', ''
+        self.status = dict(peers=[])
+
+    def start(self):
+        for name, action in dict(show=self.show, change=self.change, invite=self.invite, connect=self.connect, look=self.look_now,
+                                 allowed=self.remove_peer, source=self.remove_source, renew=self.renew).items():
+            self.ctx.command(name, action)
+        self.ctx.archives('share-connect', dict(fetch=self.fetch, refresh=self.refresh, send=self.send))
+        self.ctx.archives('share-room', dict(limit=self.options['room'] * 10**9))
+        self.threads = [threading.Thread(target=self.loop, args=(work, wake), daemon=True, name='sharing')
+                        for work, wake in ((self.serve, self.host_wake), (self.visit, self.guest_wake))]
+        for thread in self.threads:
+            thread.start()
+        self.draw()
+
+    def close(self):
+        self.closed.set()
+        self.host_wake.set(), self.guest_wake.set()
+        for thread in self.threads:
+            thread.join(3)
+        with self.lock:
+            if self.engine:
+                self.engine.close()
+                self.engine = None
+
+    def loop(self, work, wake):
+        """Whatever happens, the thread stays: the next round may succeed."""
+        while not self.closed.is_set():
+            try:
+                pause = work()
+            except Exception as error:
+                self.tell(str(error))
+                pause = CHECK
+            if pause:
+                wake.wait(pause)
+                wake.clear()
+
+    def tell(self, problem):
+        if problem != self.problem and not self.closed.is_set():
+            self.problem = problem
+            self.draw()
+
+    def draw(self):
+        with self.drawing:
+            if not self.closed.is_set():
+                self.ctx.publish('panel', view.panel(self))
+
+    def request(self, do, cancel=None, progress=None, **p):
+        """The library starts with the first need: a program that shares nothing does not load it."""
+        with self.lock:
+            if self.closed.is_set():
+                raise Trouble('Споделянето е изключено.', 'stopped')
+            if self.engine is None:
+                saved = keys.load(self.folder / 'identity.json')
+                engine = Engine(self.folder, saved)
+                if engine.made:
+                    keys.save(self.folder / 'identity.json', **engine.made)
+                self.engine = engine
+            engine = self.engine
+        return engine.request(do, cancel, progress, **p)
+
+    def save(self):
+        with self.lock:
+            self.ctx.save_settings(self.options)
+            keys.write(self.folder / 'peers.json', self.peers)
+            keys.write(self.folder / 'sources.json', self.sources)
+
+    # This program gives ------------------------------------------------------
+    def serve(self):
+        """One round of the sharing side: open or close the door, tell what is new, answer what came."""
+        wanted = net.address(self.options['via']) if self.options['on'] and self.options['via'] else None
+        if self.hosting and self.hosting.rpartition(':')[0] != wanted:
+            self.shut()
+            self.draw()
+        if not self.options['on']:
+            self.tell('')
+            return 3600
+        if not wanted:
+            self.tell('Избери мрежа за споделянето.' if not self.options['via'] else f'{net.NAMES[self.options["via"].split(" ")[0]]} не е включен на този компютър.')
+            return CHECK
+        if not self.hosting:
+            with self.moving:
+                self.open(wanted)
+        until = time.monotonic() + CHECK
+        self.tell(self.offer())
+        self.status = self.request('host.status')
+        self.draw()
+        while time.monotonic() < until and not self.closed.is_set() and not self.host_wake.is_set():
+            for event in self.request('host.events', wait=300)['events']:
+                self.happened(event)
+        self.host_wake.clear()
+        return 0
+
+    def shut(self):
+        with self.moving:
+            self.hosting, self.shared = '', {}
+            self.request('host.stop')
+
+    def open(self, ip):
+        first = self.options['port']
+        for port in range(first, first + PORTS):
+            try:
+                self.request('host.start', name=self.options['name'], address=f'{ip}:{port}', incoming=str(self.folder / 'Incoming'),
+                             peers=[dict(id=i, name=n) for i, n in self.peers.items()], writable=self.options['writable'])
+            except Trouble as error:
+                if error.code == 'port' and port < first + PORTS - 1:
+                    continue
+                raise
+            self.hosting, self.shared, self.settling = f'{ip}:{port}', {}, {}
+            self.tidy()
+            if port != first:
+                self.options['port'] = port
+                self.save()
+            return
+
+    def ready(self):
+        """Listening on the network that is chosen now: right after a change the old address is still open."""
+        return bool(self.hosting) and self.hosting.rpartition(':')[0] == net.address(self.options['via'])
+
+    def tidy(self):
+        """Uploads that never ended. They could go on after a break, but not a week later."""
+        for folder in (self.folder / 'Incoming').glob('*'):
+            if time.time() - max((p.stat().st_mtime for p in folder.glob('*')), default=0) > 7 * 86400:
+                shutil.rmtree(folder, ignore_errors=True)
+
+    def offer(self):
+        """The chosen archives as they are now. While files are being added the catalogue waits for a quiet moment.
+        Returns what could not be offered, in words."""
+        trouble = ''
+        listed = {a['id']: a for a in self.ctx.archives('share-list')['archives']}
+        chosen = [i for i in self.options['archives'] if i in listed]
+        for ident in set(self.shared) - set(chosen):
+            self.request('host.withdraw', archive=ident)
+            del self.shared[ident]
+        for ident in chosen:
+            stamp, now = (listed[ident]['revision'], listed[ident]['name']), time.monotonic()
+            if self.shared.get(ident) == stamp:
+                self.settling.pop(ident, None)
+                continue
+            if ident in self.shared:
+                last, since = self.settling.get(ident, (None, now))
+                if last != stamp and now - since < QUIET:
+                    self.settling[ident] = stamp, since
+                    continue
+            self.settling.pop(ident, None)
+            blob = self.folder / 'catalog.gz'
+            try:
+                out = self.ctx.archives('share-export', dict(archiveId=ident, target=str(blob)))
+            except (OSError, ValueError) as error:  # its disk is away: what was offered before stays
+                trouble = f'{listed[ident]["name"]}: {error}'
+                continue
+            self.request('host.publish', archive=ident, name=listed[ident]['name'], kind=listed[ident]['kind'], catalog=str(blob), root=out['root'] or '', files=out['files'])
+            blob.unlink(missing_ok=True)
+            self.shared[ident] = stamp
+        return trouble
+
+    def happened(self, event):
+        if event['event'] == 'paired':
+            self.peers[event['id']] = event['name']
+            self.invited = None
+            self.save()
+            self.note = f'„{event["name"]}“ е свързан.'
+            self.draw()
+        elif event['event'] == 'incoming':
+            file, context = Path(event['file']), event.get('context')
+            context = {k: str(context[k])[:200] for k in FIELDS if isinstance(context.get(k), (str, int, float))} if isinstance(context, dict) else {}
+            try:
+                if not self.options['writable'] or event['archive'] not in self.options['archives']:
+                    raise ValueError('Този компютър не приема файлове в архива.')
+                result = self.ctx.archives('share-ingest', dict(archiveId=event['archive'], path=str(file), context=context))
+            except Exception as error:  # the other side waits for an answer, whatever it is
+                result = dict(error=str(error) or 'Файлът не е приет.')
+            self.request('host.answer', ticket=event['ticket'], result=result)
+            shutil.rmtree(file.parent, ignore_errors=True)  # its own folder in Incoming
+
+    # This program takes ------------------------------------------------------
+    def visit(self):
+        """One round over the computers whose archives are used here."""
+        for ident in list(self.sources):
+            if self.closed.is_set():
+                break
+            try:
+                self.look(ident)
+            except OSError:
+                pass  # said in its row of the panel
+        return LOOK if self.sources else 3600
+
+    def look(self, ident):
+        """Is it there, what does it share, and what is new in it."""
+        with self.lock:
+            guard = self.looking.setdefault(ident, threading.Lock())
+        with guard:
+            source = self.sources.get(ident)
+            if source is None:
+                raise Trouble('Компютърът с този архив вече не е свързан.', 'gone')
+            peer = dict(id=ident, address=source['address'])
+            try:
+                hello = offered(self.request('hello', peer=peer))
+                state = dict(ms=hello['ms'], speed=self.states.get(ident, {}).get('speed'))
+                self.states[ident] = state
+                source.update(name=hello['name'], writable=hello['writable'])
+                for a in hello['archives']:
+                    here = self.ctx.archives('share-attach', dict(source=f'{ident}/{a["id"]}', name=f'{hello["name"]} · {a["name"]}', kind=a['kind'], writable=hello['writable']))
+                    with self.lock:
+                        kept = source['archives'].setdefault(a['id'], dict(revision=''))
+                        kept['id'] = here['id']
+                    if kept['revision'] != a['revision'] or here['files'] is None:
+                        self.states[ident] = dict(state, busy=True)
+                        self.draw()
+                        file = self.folder / f'{kept["id"]}.gz'
+                        self.request('catalog', peer=peer, archive=a['id'], revision=a['revision'], size=a['packed'], target=str(file))
+                        self.ctx.archives('share-sync', dict(id=kept['id'], file=str(file)))
+                        file.unlink(missing_ok=True)
+                        kept['revision'] = a['revision']
+                    kept.update(name=a['name'], files=a['files'], bytes=a['bytes'])
+                shared = {a['id'] for a in hello['archives']}
+                for key, kept in source['archives'].items():
+                    kept['offered'] = key in shared
+                self.states[ident] = dict(self.states[ident], busy=False)
+                self.save()
+            except (OSError, ValueError) as error:
+                self.states[ident] = dict(problem=str(error), until=time.monotonic() + REST if getattr(error, 'code', '') in AWAY else 0)
+                raise error if isinstance(error, OSError) else OSError(str(error)) from error
+            finally:
+                self.draw()
+
+    def owner(self, archive):
+        for ident, source in list(self.sources.items()):
+            for key, kept in source['archives'].items():
+                if kept.get('id') == archive:
+                    state = self.states.get(ident, {})
+                    if state.get('until', 0) > time.monotonic():
+                        raise Trouble(state['problem'], 'offline')  # it did not answer a moment ago
+                    return ident, key, dict(id=ident, address=source['address'])
+        raise Trouble('Компютърът с този архив вече не е свързан.', 'gone')
+
+    def move(self, ident, files, cancel, told, do, **p):
+        """Files over a few connections at once; the answer for each file."""
+        with self.lock:
+            lines = self.lines.setdefault(ident, Lines(LINES))
+        taken = lines.take(1 + sum(size for *_, size, _ in files) // (2 << 20), cancel)
+        try:
+            answer = self.request(do, cancel, lambda s: told(s['done'], s['seconds']), files=files, workers=taken, **p)
+        finally:
+            lines.give(taken)
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError('Прехвърлянето е спряно.')
+        lost = next((r for r in answer['results'] if r.get('code') in AWAY), None)
+        if lost:
+            self.states[ident] = dict(problem=lost['error'], until=time.monotonic() + REST)
+            self.draw()
+        elif answer['seconds'] > .5 and answer['done'] > 20e6:
+            self.states[ident] = dict(self.states.get(ident, {}), speed=answer['done'] / answer['seconds'])
+        return answer['results']
+
+    def fetch(self, archive, files, cancel, told):
+        ident, key, peer = self.owner(archive)
+        bad = next((r for r in self.move(ident, files, cancel, told, 'fetch', peer=peer) if r.get('code')), None)
+        if bad:
+            if bad['code'] in ('gone', 'changed'):
+                self.guest_wake.set()  # its catalogue here is old
+            raise Trouble(bad['error'] or 'Файлът не пристигна.', bad['code'])
+
+    def refresh(self, archive, cancel):
+        ident = self.owner(archive)[0]
+        self.look(ident)
+
+    def send(self, archive, files, context, cancel, told):
+        ident, key, peer = self.owner(archive)
+        if not self.sources[ident].get('writable'):
+            raise Trouble('Другият компютър не приема файлове в архива си.', 'denied')
+        named = [[hashlib.sha256(f'{path}|{size}|{mtime}'.encode()).hexdigest()[:32], path, size, mtime] for path, size, mtime in files]
+        return self.move(ident, named, cancel, told, 'send', peer=peer, archive=key, context=context or {})
+
+    # The panel ---------------------------------------------------------------
+    def show(self, p):
+        self.note = ''
+        self.guest_wake.set()
+        self.draw()
+        return dict(shown=True)
+
+    def look_now(self, p):
+        for state in self.states.values():
+            state.pop('until', None)
+        self.guest_wake.set()
+        return dict(looking=True)
+
+    def change(self, p):
+        """A switch or a choice of the panel."""
+        name, values = p.get('element', ''), p.get('values') or {}
+        value, before = values.get(name), dict(self.options)
+        o = dict(self.options)
+        if name in ('on', 'writable'):
+            o[name] = value is True
+        elif name == 'via':
+            o['via'] = value
+        elif name == 'room':
+            o['room'] = int(value)
+        elif name == 'name':
+            o['name'] = str(value or '')
+        elif name.startswith('archive-'):
+            listed = self.ctx.archives('share-list')['archives']
+            ident = listed[int(name[8:])]['id'] if int(name[8:]) < len(listed) else None
+            o['archives'] = [a for a in o['archives'] if a != ident] + ([ident] if ident and value is True else [])
+        if name == 'on' and o['on'] and not o['via']:
+            kind, ip = net.networks()[0]  # the tunnel, when there is one
+            o['via'] = f'{kind} {ip}'
+        self.options = clean(o)
+        self.save()
+        if self.options['room'] != before['room']:
+            self.ctx.archives('share-room', dict(limit=self.options['room'] * 10**9))
+        if self.hosting and self.options['writable'] != before['writable']:
+            self.request('host.allow', writable=self.options['writable'])
+        if self.hosting and self.options['name'] != before['name']:
+            self.shut()
+        self.note = ''
+        self.host_wake.set()
+        self.draw()
+        return dict(saved=True)
+
+    def invite(self, p):
+        if not self.options['on']:
+            raise ValueError('Първо включи споделянето.')
+        if not self.ready():
+            raise ValueError('Споделянето тръгва. Опитай пак след секунда.')
+        if not self.options['archives']:
+            raise ValueError('Избери поне един архив за споделяне.')
+        with self.moving:  # the address does not change between the check and the code
+            if not self.ready():
+                raise ValueError('Споделянето тръгва. Опитай пак след секунда.')
+            code = self.request('host.invite', seconds=INVITE)['code']
+        self.invited = time.monotonic() + INVITE
+        self.note = 'Кодът е копиран. Постави го в другия компютър до 10 минути. Важи за едно свързване.'
+        self.draw()
+        return dict(uiActions=[dict(type='copy', text=code)])
+
+    def connect(self, p):
+        code = str((p.get('values') or {}).get('code') or '').strip()
+        if not code:
+            raise ValueError('Постави кода от другия компютър.')
+        def work():
+            self.note = 'Свързване…'
+            self.draw()
+            try:
+                found = self.request('pair', code=code, name=self.options['name'])
+                old = self.sources.get(found['id'], {})
+                self.sources[found['id']] = dict(name=found['name'], address=found['address'], archives=old.get('archives', {}))
+                self.save()
+                self.note = f'Свързан с „{found["name"]}“.'
+                self.look(found['id'])
+            except (OSError, ValueError) as error:
+                self.note = str(error)
+            self.draw()
+        threading.Thread(target=work, daemon=True, name='sharing').start()
+        return dict(started=True)
+
+    def remove_peer(self, p):
+        """This computer no longer gets anything; what it already copied stays with it."""
+        ident = (p.get('selected') or {}).get('id', '')
+        name = self.peers.pop(ident, '')
+        self.save()
+        if self.hosting:
+            self.request('host.remove', id=ident)
+            self.status = self.request('host.status')
+        self.note = f'„{name}“ вече няма достъп.' if name else ''
+        self.draw()
+        return dict(removed=True)
+
+    def remove_source(self, p):
+        """Its archives leave the program here; the files on the other computer are not touched."""
+        ident = (p.get('selected') or {}).get('id', '')
+        with self.lock:
+            guard = self.looking.setdefault(ident, threading.Lock())
+        with guard:  # not in the middle of a look, which would bring its archives back
+            source = self.sources.pop(ident, None)
+        if source:
+            for kept in source['archives'].values():
+                try:
+                    self.ctx.archives('share-detach', dict(id=kept.get('id')))
+                except ValueError:
+                    pass  # removed already
+            self.save()
+            self.request('forget', peer=dict(id=ident, address=source['address']))
+            self.states.pop(ident, None)
+            self.note = f'Архивите на „{source["name"]}“ са махнати оттук.'
+        self.draw()
+        return dict(removed=True)
+
+    def renew(self, p):
+        """The key belongs to another Windows user or is damaged: a new one, and every computer is connected again."""
+        with self.lock:
+            (self.folder / 'identity.json').replace(self.folder / 'identity-old.json')
+            self.peers = {}
+        self.save()
+        self.problem = ''
+        self.host_wake.set()
+        self.draw()
+        return dict(renewed=True)
