@@ -184,7 +184,7 @@ def sign_in(folder, cancel, progress, wait=WAIT):
                     pass
                 return rows
             cancel.wait(1.5)
-        raise ValueError('Времето за вход изтече. Натисни „Вход в IASC“ отново.')
+        raise ValueError('Времето за вход изтече. Натисни „Вход“ отново.')
     finally:
         if window:
             window.socket.close()

@@ -5,20 +5,27 @@ the servers longer. So its settings name this small server, which listens on 127
 same question over https beforehand and keeps the answer; a second question about the field is answered at once.
 """
 from __future__ import annotations
-import hashlib, http.server, math, re, threading, urllib.parse, urllib.request
+import hashlib, http.client, http.server, math, re, threading, time, urllib.parse, urllib.request
 from pathlib import Path
 from .site import trusted_context
 
-SOURCES = ('vizier.cfa.harvard.edu', 'vizier.cds.unistra.fr')  # mirrors that hold the whole Gaia catalogue
+ESA = 'gea.esac.esa.int'
+SOURCES = ('vizier.cfa.harvard.edu', 'vizier.cds.unistra.fr', ESA)  # two of VizieR, then the archive that the catalogue comes from
+JOBS = f'https://{ESA}/tap-server/tap/async'  # the queue of ESA; its direct way (sync) is refused whenever many ask
+COLUMNS = 'ra,dec,pmra,pmdec,phot_g_mean_mag'
+MOST = 40000      # stars asked for at once: ESA cuts an answer at 50 000 without a word
+LONGEST = 240     # seconds for a field at ESA: 7 to 17 as a rule, 86 for 46 504 stars in the Milky Way
 PATH = '/viz-bin/VizieR'
 # The question as Astrometrica 4.10.6.453 asks it with the PS1 and PS2 settings of IASC (Gaia DR1). It asks for a square
 # of 20.8 to 24.8 arcminutes, by the rotation of the frames; the prepared one holds them all.
 QUESTION = (PATH + '?-out.max=unlimited&-out.form=ascii%20table&-c={place}&-c.eq=J2000&-c.geom=b&-c.r=25.0&-c.u=arcmin'
             '&-out=RA_ICRS&-out=DE_ICRS&-out=pmRA&-out=pmDE&-out=<Gmag>&<Gmag>=<25.1&-source=I/337/')
-FEWEST = 30       # fewer stars than this in 24 arcminutes means a mirror without the whole catalogue
+FEWEST = 30       # fewer faint stars than this in 24 arcminutes means a mirror without the whole catalogue
 PART = 16384      # bytes: a megabyte written to this computer at once stalls in Windows before its end, three times out of four
 NEAR = 1 / 60     # degrees: the frames of one set are never exactly on one another
-_ROW = re.compile(rb'\d{2,3}\.\d{5,}\s+[+-]?\d{1,2}\.\d{5,}')
+# A star of magnitude 14 or fainter. The brighter ones come also from the small Tycho tables of I/337, which the mirrors in
+# South Africa and China answer with while their main table is empty: 88 rows near the Milky Way, none fainter than 13.
+_FAINT = re.compile(rb'\d{2,3}\.\d{5,}[ ]+[+-]?\d{1,2}\.\d{5,}[ ][^\r\n]*[ ](?:1[4-9]|2\d)\.\d+[ ]*(?=[\r\n]|$)')
 
 
 def place(ra, dec):
@@ -42,6 +49,42 @@ def _split(path):
     h, m, s, d, am, sec = parts
     dec = abs(int(d)) + int(am) / 60 + float(sec) / 3600
     return (int(h) + int(m) / 60 + float(s) / 3600) * 15, -dec if d.startswith('-') else dec, float(asked['-c.r']), sorted(f for f in fields if f[0] not in ('-c', '-c.r'))
+
+
+_REST = _split(question(0, 0))[3]
+
+
+def _from_esa(get, ra, dec, size):
+    """The same stars (Gaia DR1) from the archive of ESA, in the table that VizieR would write."""
+    half, end = size / 120, time.monotonic() + LONGEST
+
+    def ask(low, high):
+        job, _ = get(JOBS, urllib.parse.urlencode(dict(REQUEST='doQuery', LANG='ADQL', FORMAT='csv', PHASE='RUN', QUERY=(
+            f"SELECT TOP {MOST} {COLUMNS} FROM gaiadr1.gaia_source WHERE phot_g_mean_mag<25.1 AND dec>={low:.6f} AND dec<{high:.6f} "
+            f"AND 1=CONTAINS(POINT('ICRS',ra,dec),CIRCLE('ICRS',{ra:.6f},{dec:.6f},{half * 1.5:.6f}))"))).encode())
+        while (phase := get(job + '/phase')[1].strip()) != b'COMPLETED':
+            if phase not in (b'PENDING', b'QUEUED', b'EXECUTING') or time.monotonic() > end:
+                raise OSError('ESA')
+            time.sleep(1)
+        head, *rows = get(job + '/results/result')[1].decode('ascii', 'replace').splitlines() or ['']
+        if head != COLUMNS:  # a page about a fault
+            raise OSError('ESA')
+        if len(rows) < MOST:
+            return rows
+        middle = (low + high) / 2
+        return ask(low, middle) + ask(middle, high)
+    stars = (row.split(',') for row in ask(dec - half, dec + half))
+    return _table(s for s in stars if abs((float(s[0]) - ra + 180) % 360 - 180) * math.cos(math.radians(dec)) <= half)
+
+
+def _table(stars):
+    """Stars as an „ascii table“ of VizieR: its columns, their places and decimals."""
+    motion = lambda value: f'{float(value):9.3f}' if value else ' ' * 9
+    rows = (f'   <A href="#"><EM>{n:2}</EM></A>  {float(ra):014.10f}  {float(dec):+014.10f}  {motion(pmra)}  {motion(pmde)}  {float(g):6.3f}\n'
+            for n, (ra, dec, pmra, pmde, g) in enumerate(stars, 1))
+    return ('<HTML><HEAD><TITLE>VizieR</TITLE></HEAD><BODY>\nI/337/gaia: Gaia DR1 (Gaia Collaboration, 2016), from the archive of ESA\n'
+            '<PRE><HR><EM> Full</EM>      RA_ICRS         DE_ICRS        pmRA       pmDE    &lt;Gmag&gt;\n'
+            '             deg             deg         mas/yr     mas/yr     mag \n<HR>\n' + ''.join(rows) + '<HR></PRE>\n</BODY></HTML>\n').encode()
 
 
 class Stars:
@@ -79,20 +122,25 @@ class Stars:
     def _fetch(self, path):
         where = _split(path)
         opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=trusted_context()))
+
+        def get(address, data=None):
+            with opener.open(urllib.request.Request(address, data, {'User-Agent': 'AstroArchive-IASC/2.0'}), timeout=45) as response:
+                return response.geturl(), response.read(20_000_000)
         for host in self.sources:
-            try:
-                with opener.open(urllib.request.Request(f'https://{host}{urllib.parse.quote(path, safe="/?&=%")}', headers={'User-Agent': 'AstroArchive-IASC/2.0'}), timeout=45) as response:
-                    body = response.read(20_000_000)
-            except OSError:
+            if host == ESA and where[3] != _REST:  # another catalogue than the one asked for here
                 continue
-            if len(_ROW.findall(re.sub(rb'<[^>]*>', b'', body))) >= FEWEST:
+            try:
+                body = _from_esa(get, *where[:3]) if host == ESA else get(f'https://{host}{urllib.parse.quote(path, safe="/?&=%")}')[1]
+            except (OSError, http.client.HTTPException):  # the second: cut off in the middle of the answer
+                continue
+            if len(_FAINT.findall(re.sub(rb'<[^>]*>', b'', body))) >= FEWEST:
                 file = self.folder / (hashlib.sha256(path.encode()).hexdigest()[:20] + '.html')
                 file.with_suffix('.txt').write_text(path, encoding='utf-8')
                 file.write_bytes(body)
                 self.known.append((*where, file))
                 self.problem = ''
                 return body
-        self.problem = 'Звездният каталог не отговаря (Харвард и Страсбург). Опитай след малко.'
+        self.problem = 'Звездният каталог не отговаря (Харвард, Страсбург и ESA). Опитай след малко.'
         raise ValueError(self.problem)
 
     def prepare(self, ra, dec):
