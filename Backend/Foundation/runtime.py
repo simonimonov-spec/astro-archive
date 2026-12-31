@@ -4,8 +4,8 @@ import contextlib, hashlib, json, os, sqlite3, threading, time, uuid
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from pathlib import Path
 
-ROOT=Path(__file__).resolve().parents[2]
-CACHE=ROOT/'Data'  # Beta 2: its own data, nothing shared with Beta 1.x
+from Backend.Foundation.home import HOME, ROOT
+CACHE=HOME/'Data'  # Beta 2: its own data, nothing shared with Beta 1.x
 SCHEMA='''
 CREATE TABLE IF NOT EXISTS interrupted_tasks(id TEXT PRIMARY KEY, title TEXT NOT NULL, payload BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, archive TEXT NOT NULL, relative TEXT NOT NULL,

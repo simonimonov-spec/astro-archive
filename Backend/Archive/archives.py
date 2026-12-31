@@ -2,13 +2,13 @@
 from __future__ import annotations
 import re
 from pathlib import Path
-from Backend.Foundation.runtime import ROOT
+from Backend.Foundation.home import HOME
 
 STORAGE=('folder','program','reference')
 IMPORT=('copy','move')
 TYPES=('frames','stacks','photos')
 KINDS=dict(frame='frames',stack='stacks',photo='photos')
-PROGRAM_ARCHIVES=ROOT/'Archives'
+PROGRAM_ARCHIVES=HOME/'Archives'
 
 def normalize(archive:dict,strict:bool=False)->dict:
     """Fill defaults on an archive record. Plugin fields are never touched.

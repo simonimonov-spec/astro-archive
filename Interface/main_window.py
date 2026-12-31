@@ -148,7 +148,7 @@ class MainWindow(QMainWindow):
         self.automation_menu.openManager.connect(self.open_manager)
         self.side.show_tab('archive')  # the archive is always shown at start
         from Interface import updater
-        QTimer.singleShot(5000, lambda: updater.check(self, app))  # a new version is offered after start
+        QTimer.singleShot(5000, updater.check)  # a new version is offered after start
         from Interface.plugin_ui import PluginPlaces
         self.places = PluginPlaces(self)  # the plugins' tabs, chips, strips and picture buttons
         self.top.path.setText(self._archive_path())

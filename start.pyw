@@ -11,6 +11,16 @@ APP_ID = 'AstroArchive.Beta2'  # Windows groups the taskbar button by this, so i
 
 
 def main():
+    if (ROOT / '.update' / 'journal').is_file():  # the power has cut an update: the installer finishes it and starts the program
+        import subprocess
+        try:
+            subprocess.Popen([str(ROOT / 'Tools' / 'AstroArchiveSetup.exe'), '--resume', str(ROOT)], cwd=ROOT.parent)
+            return 0
+        except OSError:
+            pass  # without the installer: as it is
+    from Backend.Foundation.home import BETA1, HOME
+    if HOME != ROOT:
+        sys.pycache_prefix = str(HOME / 'Data' / 'Compiled')  # the program's folder may be closed for writing
     if sys.platform == 'win32':
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
@@ -60,8 +70,14 @@ def main():
                         'Повреденият файл ще бъде запазен. Плъгините ще изискват ново разрешение. '
                         'Автоматизациите и наблюдението ще останат спрени за тази сесия.',
                         QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
-                app = App(store=Store(folder), plugin_folder=ROOT / 'Plugins', desktop_actions=actions,
+                app = App(store=Store(folder), plugin_folder=HOME / 'Plugins', desktop_actions=actions,
                           confirm_restore=confirm_restore)
+                if state == 2 and BETA1:  # a new catalogue: the archives of Beta 1.x open where they are
+                    from Interface.archive_create import connect, old_archives
+                    try:
+                        connect(app, [a for a in old_archives() if Path(a['path']).is_dir()])
+                    except (OSError, ValueError) as error:
+                        QMessageBox.warning(None, qt.applicationName(), f'Архивите от Beta 1 не се свързаха. Свържи ги с „Нов архив“.\n{error}')
             except (OSError, sqlite3.Error, ValueError) as error:
                 raise CoreError(f'Неуспешно отваряне на данните.\n{error}') from error
             try:

@@ -1,0 +1,33 @@
+[package]
+name = "astro-archive-setup"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "AstroArchiveSetup"
+path = "src/main.rs"
+
+# Writes every screen to a picture: Tools/check_installer.py
+[features]
+shots = []
+
+[dependencies]
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+debug = false
+
+[profile.test]
+debug = false
+
+[profile.test.package."*"]
+opt-level = 1

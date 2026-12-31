@@ -90,3 +90,5 @@ viewer-preferences.json
 /release.json
 /tests/
 /Rust/*/target/
+# The installer's unit tests read this small made-up package
+!/Rust/Installer/tests/small.zip

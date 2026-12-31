@@ -16,11 +16,12 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFileDialog, QG
 from Backend.Archive import formats, kinds, templates
 from Backend.Archive.structure import FIELDS
 from Backend.Foundation.branding import marker as archive_marker
+from Backend.Foundation.home import BETA1, ROOT
 from Interface import archive_signs as signs, icons
 from Interface.archive_panel import line
 
-# Where the Beta 1.4 program keeps its settings, next to this program in the working folder.
-OLD_PROFILE = Path(__file__).resolve().parents[2] / 'Astro Archive Beta 1.4' / 'Backend' / 'Cache' / 'data' / 'profile.json'
+# Where the Beta 1.4 program keeps its settings: found by the installer, or next to this program in the working folder.
+OLD_PROFILE = BETA1 or ROOT / 'Astro Archive Beta 1.4' / 'Backend' / 'Cache' / 'data' / 'profile.json'
 STORAGE = [('folder', 'Избрана папка', 'Диск, NAS или папка на облак (Google Drive, OneDrive).'),
            ('program', 'Папка в програмата', 'Архивът стои в папката Archives на програмата.'),
            ('reference', 'Само препратки', 'Файловете остават където са; дървото в архива е само изглед.')]

@@ -4,9 +4,9 @@ from __future__ import annotations
 import json, os, shutil, sqlite3
 from pathlib import Path
 
-ROOT=Path(__file__).resolve().parents[2]
-CACHE=ROOT/'Data'  # Beta 2: its own data
-POINTER=ROOT/'data-location.json'
+from Backend.Foundation.home import HOME, ROOT
+CACHE=HOME/'Data'  # Beta 2: its own data
+POINTER=HOME/'data-location.json'
 DATABASE='catalog.sqlite3'
 # Exact database file names; never match by prefix (catalog.sqlite3.bak must stay put).
 DATABASE_FILES=(DATABASE,DATABASE+'-wal',DATABASE+'-shm',DATABASE+'-journal')

@@ -2,7 +2,8 @@
 from __future__ import annotations
 import base64, collections, contextvars, copy, hashlib, importlib.util, io, json, os, re, shutil, sys, threading, types, uuid
 from pathlib import Path
-from Backend.Foundation.runtime import ROOT,atomic_json,read_json,within
+from Backend.Foundation.home import HOME
+from Backend.Foundation.runtime import atomic_json,read_json,within
 from Core.protocol import Caller,data_only
 from Core.plugins.contracts import ANCHORS,OLD_SLOTS,PluginGateway,Request,SLOTS,automation_block,contribution_layout,theme_tokens,ui_actions,ui_document,ui_values
 
@@ -84,7 +85,7 @@ class PluginContext:
 class PluginManager:
     def __init__(self,service,folder=None):
         self.service=service;self.settings=service.settings;self.events=service.events
-        self.folder=Path(folder or ROOT/'Plugins').resolve()
+        self.folder=Path(folder or HOME/'Plugins').resolve()
         from Core.plugins.archive_services import ArchiveServices
         self.archive_services=ArchiveServices(service)
         from Core.plugins.inspection_services import InspectionServices

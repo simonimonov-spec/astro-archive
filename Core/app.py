@@ -39,8 +39,7 @@ class App:
         self.sampler=Sampler()
         self.session=SharedSession(self)
         from Core.plugins.downloads import Downloads
-        from Backend.Foundation.updates import Updates
-        self.downloads=Downloads(self.plugins);self.updates=Updates(self.store.folder/'Updates')
+        self.downloads=Downloads(self.plugins)
         from Backend.Archive.sources.detect import Watcher
         from Backend.Archive.sources.importer import Plans
         self.source_watcher=Watcher(self.catalog,self.events,self.jobs);self.source_plans=Plans()
@@ -224,12 +223,6 @@ class App:
             'ui.plugins.install':lambda p:self.install_plugin(),
             'ui.plugins.catalog':lambda p:self.plugin_catalog(),
             'ui.plugins.download':lambda p:self.download_plugin(p['id']),
-            'app.updates.check':lambda p:self.updates.check(),
-            'app.updates.download':lambda p:self.updates.start(self.task),
-            'app.updates.status':lambda p:self.updates.status(),
-            'app.updates.cancel':lambda p:self.jobs.cancel(self.updates.task_id) if self.updates.task_id else dict(requested=False),
-            'app.updates.folder':lambda p:self.updates.open_folder(),
-            'app.updates.install':lambda p:self.updates.install(),
             'ui.plugins.remove':lambda p:self.remove_plugin(p),
             'ui.plugins.archive':lambda p:self.plugin_archive(p),
             'plugin.call':lambda p:self.plugins.invoke(p['pluginId'],p.get('command',p.get('method')),p.get('parameters',p.get('params',p.get('payload',{})))),
@@ -335,7 +328,7 @@ class App:
         preferences=copy.deepcopy(self.settings.value['preferences'])
         return dict(preferences=preferences,themes=appearance_themes(),
             languages=[dict(id='bg',locale='bg',name='Български',messages={}),dict(id='en',locale='en',name='English',messages={})],
-            plugins=self.plugins.list(),pluginCatalog=self.downloads.list(),catalogProblem=self.downloads.problem,updates=dict(self.updates.value),problems=[*self.plugin_update_problems,*self.plugins.problems],pluginUpdateProblems=self.plugin_update_problems,pluginUpdateNotices=self.downloads.update_notices,backgroundDataUrl=self.settings.value.get('backgroundDataUrl'),pluginsFolder=str(self.plugins.folder),icons=self.settings.value.get('icons',[]))
+            plugins=self.plugins.list(),pluginCatalog=self.downloads.list(),catalogProblem=self.downloads.problem,problems=[*self.plugin_update_problems,*self.plugins.problems],pluginUpdateProblems=self.plugin_update_problems,pluginUpdateNotices=self.downloads.update_notices,backgroundDataUrl=self.settings.value.get('backgroundDataUrl'),pluginsFolder=str(self.plugins.folder),icons=self.settings.value.get('icons',[]))
     def bootstrap(self):
         return dict(protocol=1,archives=[dict(a,structure=schema(self.settings,a['id'])) for a in self.settings.value['archives'] if not a.get('hidden') and (not a.get('ownerPlugin') or a['ownerPlugin'] in self.plugins.live)],ui=self.configuration(),activity=self.jobs.snapshot(),problem=None,
             firstArchive=archive_model.needs_first_archive(self.settings.value['archives']))

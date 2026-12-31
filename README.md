@@ -19,6 +19,7 @@ Astro Archive подрежда и пази астрономическите сн
 
 ## Новото в кода след Beta 2.0.1 (още не е издание)
 
+- **Инсталатор.** Един файл инсталира, обновява, поправя и изтрива програмата. Намира я сам на компютъра, изтегля само различните файлове и не пипа каталога, архивите, настройките и плъгините. Програмата пуска същия файл, когато има нова версия.
 - **Памет** (Инструменти). Карта на заетото място по архив, обект и нощ: кои кадри вече са в стак или анализ и какво може да се освободи.
 - **Компресия без загуба.** Кадрите стават `.fit.fz`, всяко копие се проверява до пиксел, оригиналът отива в кошчето. Siril чете тези файлове направо.
 - **Бърз преглед** (Инструменти). Кадрите един след друг като филм, подравнени по звездите; A одобрява, X отхвърля.
@@ -53,7 +54,7 @@ Astro Archive Beta 2 is a file manager for astronomical images, now with its own
 
 Starting the script creates a desktop shortcut with the application icon if one with that name does not already exist. Existing shortcuts are left unchanged. If you move the application folder, delete the old shortcut and start the script from its new location to create a new one.
 
-In the code since Beta 2.0.1, not released yet: **Storage** (a map of the used space, with links to stacks and analyses), lossless compression to `.fit.fz`, **Blink**, an **Object report** with text for AstroBin, and an archive that knows what it holds: a sign for every kind of file and object, the Moon of every night, and three views (columns, rows with a picture, an album).
+In the code since Beta 2.0.1, not released yet: an **installer**, one file that installs, updates, repairs and removes the program, downloads only the files that differ and leaves the catalogue, the archives, the settings and the plugins alone; **Storage** (a map of the used space, with links to stacks and analyses), lossless compression to `.fit.fz`, **Blink**, an **Object report** with text for AstroBin, and an archive that knows what it holds: a sign for every kind of file and object, the Moon of every night, and three views (columns, rows with a picture, an album).
 
 ## Лиценз
 

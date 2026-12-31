@@ -790,7 +790,7 @@ class SettingsWindow(QDialog):
 
     # За програмата --------------------------------------------------------------------
     def _about(self, page):
-        self.update_text = note('Не е проверявано.')
+        self.update_text = note('Инсталаторът проверява и обновява')
         self.update_text.setWordWrap(True)
         part = page.section(APP_NAME)
         part.title.setStyleSheet('font-size:12pt;font-weight:600;color:#e4e4e4')
@@ -807,9 +807,9 @@ class SettingsWindow(QDialog):
             return None
 
     def _check_update(self):
-        self.update_text.setText('Проверявам в GitHub…')
         from Interface import updater
-        updater.check(self.parent() or self, self.app, quiet=False, report=self.update_text.setText)
+        if not updater.check(quiet=False):
+            QMessageBox.warning(self, 'Нова версия', f'Инсталаторът не тръгна:\n{updater.SETUP}')
 
     def _audit(self):
         self.b_audit.setEnabled(False)

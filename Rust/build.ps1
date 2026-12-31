@@ -52,3 +52,23 @@ foreach ($name in $crates) {
     }
     Set-Content -LiteralPath "$copy.sha256" -Value $builtHash -Encoding ascii
 }
+
+# Инсталаторът. Без ключа на проекта (Tools/describe_release.py key) не би приел нито едно издание.
+if (-not $Only.Count -or $Only -contains 'Installer') {
+    $folder = Join-Path $PSScriptRoot 'Installer'
+    if ((Get-Content -Raw -LiteralPath "$folder/key.pub").Trim() -match '^0+$') {
+        Write-Warning 'Installer: няма ключ, пропуска се.'
+    } else {
+        Remove-Item Env:ASTRO_SETUP_TEST_KEY -ErrorAction SilentlyContinue  # иначе излиза пробен инсталатор
+        Push-Location $folder
+        try {
+            cargo test --locked @offline --target-dir $target $TestFilter
+            if ($LASTEXITCODE) { throw 'Неуспешни тестове на Installer.' }
+            if (-not $TestFilter) {
+                cargo build --locked @offline --release --target-dir $target
+                if ($LASTEXITCODE) { throw 'Неуспешна компилация на инсталатора.' }
+                Copy-Item -LiteralPath (Join-Path $target 'release/AstroArchiveSetup.exe') -Destination (Join-Path $PSScriptRoot '../Tools/AstroArchiveSetup.exe')
+            }
+        } finally { Pop-Location }
+    }
+}
