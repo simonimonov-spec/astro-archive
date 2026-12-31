@@ -1,6 +1,6 @@
 """Dark, flat and bias: which of them fit a night, where they stand and how they get there; off screen.
 
-    python Tools/check_calibration.py [rules] [archive] [moving] [creating] [bringing] [window]     (all of them without a name)
+    python Tools/check_calibration.py [rules] [archive] [moving] [creating] [bringing] [window] [report]     (all of them without a name)
 
 Works only in temporary folders with made-up frames. Checks:
   rules    what must be the same for a dark, a flat and a bias, the nearest date among several, and what is said
@@ -10,7 +10,8 @@ Works only in temporary folders with made-up frames. Checks:
   moving   two sets of darks with the same names, a stop in the middle, a locked frame, and no „Калибрация“ yet;
   creating „Нов архив“ › „Калибрация“: its example and the archive made from it;
   bringing the import window asks once where „Калибрация“ is to be and shows its branch; frames from a telescope;
-  window   the row above a night, its cards, and the folder they open."""
+  window   the row above a night, its cards, and the folder they open;
+  report   „Отчет за обект“ counts the same frames as the row above the night."""
 from __future__ import annotations
 import contextlib
 import hashlib
@@ -451,7 +452,42 @@ def window():
         check('Ctrl+Z ги връща', len(where(app.catalog, 'frames')) == 12 and not where(app.catalog, library), where(app.catalog, library))
 
 
-PARTS = dict(rules=rules, archive=archive, moving=moving, creating=creating, bringing=bringing, window=window)
+def report():
+    """The calibration frames in the report of an object."""
+    from Backend.Analysis import object_report
+    def counted(*sets, stack=None, **more):
+        """(darks, flats, flatDarks, bias) of the night with these sets, and what the row above it says."""
+        with world(0, 0) as (catalog, root, _, _):
+            if stack:
+                put(root / NIGHT, 'M42_stack', 1, 'Light', 300, '2026-10-01T20:00', **(SKY | dict(OBJECT='M42', STACKCNT=40, width=8) | stack))
+            else:
+                lights(root, **more)
+            for at, (args, cards) in enumerate(sets):
+                put(root / 'Cal' / str(at), f'cal{at}', *args, **cards)
+            catalog.scan('frames', threading.Event(), STEP, wait=True)
+            made = object_report.report(catalog.store, 'M42')
+            row = {n['kind']: n['count'] for n in calibration.needs(catalog, 'frames', NIGHT) if n['state'] == 'fits'}
+            return [tuple(r[k] for k in object_report.CALIBRATION) for r in made['rows']], (row.get('dark', 0), row.get('flat', 0), row.get('darkflat', 0), row.get('bias', 0)), made['stacks']
+    dark, flat, bias = (4, 'Dark', 300, '2026-09-05T12:00'), (3, 'Flat', 2, '2026-10-02T05:00'), (5, 'Bias', .001, '2026-09-05T13:00')
+    found, row, _ = counted((dark, {}), (flat, SKY), (bias, {}))
+    check('dark и bias без телескоп в хедъра се броят по камера', found == [(4, 3, 0, 5)] and row == (4, 3, 0, 5), (found, row))
+    found, row, _ = counted((dark, {}), ((6, 'Dark', 300, '2026-07-05T12:00'), {}), (flat, SKY), ((7, 'Flat', 2, '2026-09-13T05:00'), SKY))
+    check('от няколко комплекта се брои само най-близкият', found == [(4, 3, 0, 0)] and row[:2] == (4, 3), (found, row))
+    found, row, _ = counted((dark, dict(SET_TEMP=-20.)), ((6, 'Dark', 300, '2026-07-05T12:00'), dict(OFFSET=10)))
+    check('друга температура и друг offset не се броят', found == [(0, 0, 0, 0)], (found, row))
+    found, row, _ = counted((dark, dict(INSTRUME='ZWO ASI533MC Pro', TELESCOP='RC8')), (flat, SKY | dict(INSTRUME='ZWO ASI533MC Pro')))
+    check('друга камера на същия телескоп не се брои', found == [(0, 0, 0, 0)], (found, row))
+    found, row, _ = counted((dark, dict(INSTRUME=None, TELESCOP='RC8')), ((6, 'Dark', 300, '2026-10-01T12:00'), dict(INSTRUME=None, TELESCOP='Other')), INSTRUME=None)
+    check('без камера в хедъра решава телескопът', found == [(4, 0, 0, 0)], (found, row))
+    found, row, _ = counted((dark, dict(OFFSET=None)), (flat, SKY | dict(OFFSET=None)), (bias, dict(OFFSET=None)), OFFSET=None)
+    check('каквото камерата не записва, не пречи (Seestar няма offset)', found == [(4, 3, 0, 5)], (found, row))
+    found, row, _ = counted((flat, SKY | dict(GAIN=0)), (bias, dict(GAIN=0)), ((2, 'Bias', .001, '2026-10-01T13:00'), {}))
+    check('bias е за flat кадрите', found == [(0, 3, 0, 5)] and row == (0, 3, 0, 5), (found, row))
+    found, row, stacks = counted((dark, {}), (flat, SKY), (bias, {}), stack=dict(OBJECT='M42'))
+    check('при стак размерът може да е друг', stacks and found == [(4, 3, 0, 5)], (found, stacks))
+
+
+PARTS = dict(rules=rules, archive=archive, moving=moving, creating=creating, bringing=bringing, window=window, report=report)
 
 
 def main():

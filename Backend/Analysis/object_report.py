@@ -5,12 +5,15 @@ filter: only "number" and "duration" are required, and "filter" is the number of
 """
 from __future__ import annotations
 import csv, io, json, statistics
+from Backend.Archive import calibration as rules
 from Backend.Archive.foreign import OWN
 from Backend.Archive.usage import measures
 
 HEADERS = ('GAIN', 'XBINNING', 'FOCRATIO', 'APERTURE', 'APTDIA', 'FOCALLEN', 'SET-TEMP', 'IMAGETYP', 'INSTRUME')
 COLUMNS = ('date', 'filter', 'number', 'duration', 'binning', 'gain', 'sensorCooling', 'fNumber', 'darks', 'flats', 'flatDarks', 'bias', 'meanFwhm')
 CALIBRATION = ('darks', 'flats', 'flatDarks', 'bias')
+# What a set must share with the lights, also when neither header says it: the kind in calibration.py and the values.
+SAME = dict(darks=('dark', ('gain', 'exposure')), flats=('flat', ('filter',)), flatDarks=('dark', ()), bias=('bias', ('gain',)))
 
 
 def calibration_kind(imagetyp):
@@ -56,6 +59,33 @@ def _read(store, where, args):
                  count=int(_number(r[7]) or 1), headers=dict(zip(HEADERS, json.loads(r[8])))) for r in rows]
 
 
+def _sets(store, lights, skip_excluded):
+    """The calibration frames of the cameras and telescopes of these lights: {kind: {the values of SAME: [(record, frame)]}}."""
+    telescopes, cameras = {r['telescope'] for r in lights}, {r['headers']['INSTRUME'] for r in lights} - {None, ''}
+    marks = lambda values: ','.join('?' * len(values)) or "''"
+    records = _read(store, f"""(c_telescope IN ({marks(telescopes)}) OR json_extract(meta,'$.headers.INSTRUME') IN ({marks(cameras)}))
+        AND (c_kind IN ('dark','flat','bias') OR lower(coalesce(json_extract(meta,'$.headers.IMAGETYP'),'')) GLOB '*[dfbo][ali][raf]*')""", [*telescopes, *cameras])
+    frames, found = rules.frames(store, [r['id'] for r in records]), {kind: {} for kind in CALIBRATION}
+    for r in records:
+        kind = calibration_kind(r['headers']['IMAGETYP']) or dict(dark='darks', flat='flats', bias='bias').get(r['kind'])
+        if kind and not (skip_excluded and r['decision'] == 'excluded'):
+            found[kind].setdefault(tuple(frames[r['id']][key] for key in SAME[kind][1]), []).append((r, frames[r['id']]))
+    return found
+
+
+def _with(kind, telescope, light, sets, stacked):
+    """The set that goes with `light`: the one the row above a night takes (calibration.py), but a value that a header
+    does not have is no obstacle. The camera decides, and the telescope only when one of the two names no camera."""
+    name, keys = SAME[kind]
+    near = [(r, dict(f, kind=name, camera=light['camera'], size=light['size'] if stacked else f['size'])) for r, f in sets[kind].get(tuple(light[key] for key in keys), [])
+            if (f['camera'] == light['camera'] if f['camera'] and light['camera'] else r['telescope'] == telescope)]
+    if kind == 'flatDarks':
+        return near
+    found = rules.choose(name, light, [f for _, f in near])
+    files = set(found['files']) if found['state'] != 'none' else ()
+    return [(r, f) for r, f in near if (f['archive'], f['relative']) in files]
+
+
 def report(store, name, night=None, skip_excluded=True):
     """Rows by night, telescope, filter, exposure, gain and binning. An object that has only stacks is told from
     them: their headers hold how many frames went in. Both together would count the same light twice."""
@@ -77,9 +107,7 @@ def report(store, name, night=None, skip_excluded=True):
         key = r['night'], r['telescope'], r['filter'], r['exposure'] or 0, _number(h['GAIN']), int(_number(h['XBINNING']) or 1)
         groups.setdefault(key, []).append(r)
     telescopes = sorted({r['telescope'] for r in lights})
-    marks = ','.join('?' * len(telescopes)) or "''"
-    others = _read(store, f"c_telescope IN ({marks}) AND lower(coalesce(json_extract(meta,'$.headers.IMAGETYP'),'')) GLOB '*[dfbo][ali][raf]*'", telescopes)
-    calibration = [(calibration_kind(r['headers']['IMAGETYP']), r) for r in others]
+    sets, first = _sets(store, lights, skip_excluded), rules.frames(store, [group[0]['id'] for group in groups.values()])
     rows, every = [], []
     for key, group in sorted(groups.items(), key=lambda g: tuple(str(k) for k in g[0])):
         date, telescope, filter_, exposure, gain, binning = key
@@ -95,10 +123,11 @@ def report(store, name, night=None, skip_excluded=True):
         row = dict(night=date, telescope=telescope, filter=filter_, exposure=exposure, gain=gain, binning=binning, number=number, seconds=number * exposure,
                    fwhm=statistics.fmean(scaled) if scaled else None, fNumber=f_number(group[0]['headers'], telescope),
                    sensorCooling=round(statistics.median(cooling)) if cooling else None)
-        for kind in CALIBRATION:
-            row[kind] = sum(r['count'] for what, r in calibration if what == kind and r['telescope'] == telescope
-                            and (what not in ('darks', 'bias') or _number(r['headers']['GAIN']) == gain)
-                            and (what != 'darks' or r['exposure'] == exposure) and (what != 'flats' or r['filter'] == filter_))
+        light = first[group[0]['id']]
+        flats = _with('flats', telescope, light, sets, from_stacks)
+        for kind in CALIBRATION:  # a bias is for the flats, when there are any
+            taken = flats if kind == 'flats' else _with(kind, telescope, flats[0][1] if flats and kind == 'bias' else light, sets, from_stacks)
+            row[kind] = sum(r['count'] for r, _ in taken)
         rows.append(row)
     seconds = [s for _, s in every if s]
     return dict(object=name, nights=nights, rows=rows, stacks=from_stacks, leftOut=left_out, telescopes=telescopes,

@@ -12,6 +12,7 @@ They stand in an archive of their own (the template „Калибрация“):
 from __future__ import annotations
 from collections import Counter
 import datetime as dt
+import json
 import math
 import re
 
@@ -20,12 +21,13 @@ from Backend.Archive.kinds import CALIBRATION, file_kind
 
 UNKNOWN = 'неизвестно'
 HIDDEN = 'Неизвест'  # how the index names what a header does not say
-SQL = """SELECT f.id, f.archive, f.relative, f.c_kind AS kind, f.c_night AS night, f.c_observed AS observed, f.c_filter AS filter, f.c_exposure AS exposure, f.c_telescope AS telescope,
+SELECT = """SELECT f.id, f.archive, f.relative, f.c_kind AS kind, f.c_night AS night, f.c_observed AS observed, f.c_filter AS filter, f.c_exposure AS exposure, f.c_telescope AS telescope,
  json_extract(f.meta,'$.width') AS width, json_extract(f.meta,'$.height') AS height, json_extract(f.meta,'$.headers.INSTRUME') AS camera, json_extract(f.meta,'$.headers.TELESCOP') AS named,
  json_extract(f.meta,'$.headers.GAIN') AS gain, coalesce(json_extract(f.meta,'$.headers.OFFSET'),json_extract(f.meta,'$.headers.BLKLEVEL')) AS offset,
  json_extract(f.meta,'$.headers.XBINNING') AS binx, json_extract(f.meta,'$.headers.YBINNING') AS biny,
  json_extract(f.meta,'$.headers."SET-TEMP"') AS setpoint, json_extract(f.meta,'$.headers."CCD-TEMP"') AS sensor
- FROM files f LEFT JOIN decisions d ON d.file=f.id WHERE f.deleted=0 AND coalesce(d.decision,'')<>'excluded' AND """
+ FROM files f LEFT JOIN decisions d ON d.file=f.id WHERE f.deleted=0 AND """
+SQL = SELECT + "coalesce(d.decision,'')<>'excluded' AND "
 
 
 def number(value):
@@ -105,6 +107,12 @@ def _frame(row):
                 camera=text('camera'), telescope=telescope, filter=text('filter'), exposure=number(row['exposure']),
                 gain=number(row['gain']), offset=number(row['offset']), size=(row['width'], row['height']), binning=(int(number(row['binx']) or 1), int(number(row['biny']) or 1)),
                 setpoint=degree(row['setpoint']), sensor=number(row['sensor']))
+
+
+def frames(store, ids):
+    """{id: the frame as choose() takes it}, the ones turned down too."""
+    with store.db() as db:
+        return {r['id']: _frame(r) for r in db.execute(SELECT + 'f.id IN (SELECT value FROM json_each(?))', (json.dumps(list(ids)),))}
 
 
 def _sessions(frames, *keys):
