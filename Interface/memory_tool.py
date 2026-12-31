@@ -547,6 +547,9 @@ class MemoryTool(SideTool):
         self.reload()
 
     def clear_updates(self):
+        if self.app.updates.status()['phase'] in ('downloading', 'installing'):
+            self.warn('Сега се обновява програмата. Опитай по-късно.')
+            return
         paths = [p for p in self.made.updates if p.exists()]
         if not paths:
             return

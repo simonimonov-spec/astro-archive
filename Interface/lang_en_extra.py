@@ -116,6 +116,7 @@ TEXTS = {
     'Новата версия ще се инсталира, когато избереш „Изтегли и обнови“ отново.': 'The new version is installed when you choose "Download and update" again.',
     'Обновяването не започна: {}': 'The update did not start: {}',
     'По-късно': 'Later',
+    'Сега се обновява програмата. Опитай по-късно.': 'The program is being updated now. Try later.',
     '{} елемента · {} файла   |   Избрани: {} · {}': '{} items · {} files   |   Selected: {} · {}',
     'Намерени: {} · показани са първите {}   |   Избрани: {} · {}': 'Found: {} · the first {} are shown   |   Selected: {} · {}',
     '{} записа ({})': '{} records ({})',
