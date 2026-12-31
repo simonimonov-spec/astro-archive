@@ -11,7 +11,8 @@ Works only in temporary folders, with its own settings and clipboard; no other p
   - tabs keep their folder and their own way back, and open while files are held over them;
   - the default program of a type is this one until the user picks another;
   - the trash: several records at once, sizes, sorting, all of it; groups, columns and the preview pane;
-  - adding frames without a backup starts with "copy", and a move is asked about once more."""
+  - adding frames without a backup starts with "copy", and a move is asked about once more;
+  - so is cleaning the telescope after an import: what is proposed imports the same files and leaves the source."""
 from __future__ import annotations
 import os
 from pathlib import Path
@@ -32,6 +33,7 @@ from Backend.Tools import open_with  # noqa: E402
 from Interface import conflicts  # noqa: E402
 from Interface.archive_list import PLACE  # noqa: E402
 from Interface.import_dialog import ImportDialog  # noqa: E402
+from Interface.source_import import Review  # noqa: E402
 from Interface.trash_dialog import TrashDialog  # noqa: E402
 from check_scan import fits  # noqa: E402
 
@@ -137,8 +139,53 @@ def moving(desk, source):
         app.protection.config = before
 
 
+def cleaning(desk, source):
+    """„Всичко и почисти“ from a telescope while the frames have no backup, and after one is made."""
+    app, asked = desk.app, []
+    (source / 'M51').mkdir(parents=True)
+    frame, note = source / 'M51' / 'light_001.fit', source / 'M51' / 'light_001.xyz'  # no archive takes this format
+    frame.write_bytes(fits('M51', '2026-10-06') + os.urandom(3000))
+    note.write_text('note', encoding='utf-8')
+    def ask(text):
+        """The window with „Всичко и почисти“ chosen, after the answer `text`."""
+        summary = app.wait_task(app.call('archive.sources.open', dict(kind='folder', path=str(source))))
+        review = Review(app, summary, desk.window)
+        review.presets.button(2).setChecked(True)
+        def press(box):
+            asked.append(box.text())
+            next(b for b in box.buttons() if b.text() == text).click()
+        with patch.object(QMessageBox, 'exec', press):
+            review._go()
+        return review
+    def bring(review):
+        report = app.wait_task(app.call('archive.sources.import', dict(token=review.summary['token'], options=review.options(), confirmed=review.confirmed)))
+        desk.wait()
+        return report
+    there = lambda: any(p.endswith('/light_001.fit') for p in desk.files())
+
+    review = ask('Отказ')
+    check('почистване без резервно копие: пита, „Отказ“ спира', asked == ['Няма резервно копие на кадрите'] and review.result() != Review.Accepted, asked)
+    review = ask('Внеси без почистване')
+    report = bring(review) if review.result() == Review.Accepted else {}
+    check('„Внеси без почистване“ внася и оставя източника', there() and frame.exists() and note.exists() and not report.get('cleaned'), report)
+    review = ask('Почисти въпреки това')
+    report = bring(review) if review.result() == Review.Accepted else {}
+    check('„Почисти въпреки това“ чисти и вече внесените', report.get('cleaned') and not frame.exists() and not note.exists() and there(), report)
+
+    (source / 'M51').mkdir(exist_ok=True)
+    frame.write_bytes(fits('M51', '2026-10-06') + os.urandom(3000))
+    before = app.protection.config
+    app.protection.config = dict(before, targets=[dict(id='x', path=str(source.parent / 'Backup'), backup=time.time())])
+    try:
+        with patch.object(QMessageBox, 'question', staticmethod(lambda *a, **k: asked.append(a[2]) or QMessageBox.No)):
+            review = ask('')
+        check('с резервно копие въпросът за почистване е предишният', asked[-1].startswith('След внасянето файловете') and review.result() != Review.Accepted, asked[-1])
+    finally:
+        app.protection.config = before
+
+
 def english():
-    """The question before a move in English. The last check: the classes of Qt stay swapped after it."""
+    """The questions before a move and a cleaning in English. The last check: the classes of Qt stay swapped after it."""
     from PySide6 import QtWidgets
     from Interface import import_dialog, translate
     translate.install('en')
@@ -147,7 +194,8 @@ def english():
         shown.extend([box.text(), box.informativeText(), *(b.text() for b in box.buttons())])
     with patch.object(import_dialog, 'QMessageBox', QtWidgets.QMessageBox), patch.object(QtWidgets.QMessageBox, 'exec', read):
         ImportDialog._ask_alone(None)
-    check('на английски въпросът е преведен целият', len(shown) == 5 and not any(translate.CYRILLIC.search(text) for text in shown), shown)
+        Review._ask_alone(None)
+    check('на английски въпросите са преведени целите', len(shown) == 10 and not any(translate.CYRILLIC.search(text) for text in shown), shown)
 
 
 def main():
@@ -438,6 +486,7 @@ def main():
         back('архивът не е пипнат от изпразването')
         trash.close()
         moving(desk, base / 'Card')
+        cleaning(desk, base / 'Telescope')
     finally:
         QThreadPool.globalInstance().waitForDone(5000)
         desk.window.close()

@@ -64,6 +64,10 @@ TEXTS = {
     'След преместването всеки кадър остава само в архива. Ако дискът се повреди, кадрите се губят.\n\nПо-сигурно е сега да копираш, а източника да почистиш след резервно копие.':
         'After the move each frame is only in the archive. If the disk fails, the frames are lost.\n\nIt is safer to copy now and clean the source after a backup.',
     'Премести въпреки това': 'Move anyway',
+    'Всички файлове в папките на избраните обекти ще отидат в кошчето и кадрите остават само в архива. Ако дискът се повреди, кадрите се губят.\n\nПо-сигурно е сега само да внесеш, а източника да почистиш след резервно копие.':
+        'All files in the folders of the chosen objects will go to the trash and the frames stay only in the archive. If the disk fails, the frames are lost.\n\nIt is safer to only import now and clean the source after a backup.',
+    'Внеси без почистване': 'Import without cleaning',
+    'Почисти въпреки това': 'Clean anyway',
     'В основната папка': 'Root folder',
     'Според правилата на архива': 'Determined by the archive',
     '{} с липсващи данни': '{} with missing data',

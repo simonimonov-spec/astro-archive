@@ -4,7 +4,8 @@
    (recognise by itself, Seestar, Dwarf, Vespera / Stellina, ASIAIR, N.I.N.A., Siril, a plain folder).
 2. "Какво да се внесе?": the objects found (each can be left out) with their frames, stacks and
    pictures, materials, copies and intermediate files; three choices: only the frames, frames and
-   materials, everything and clean (the source folders go to the program's trash, after a confirmation).
+   materials, everything and clean (the source folders go to the program's trash, after a confirmation;
+   without a backup of the frames the import without cleaning is proposed first).
 The import history (the last folders and where they came from) starts step 2 again.
 """
 from __future__ import annotations
@@ -12,6 +13,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QButtonGroup, QDialog, QDialogButtonBox, QFileDialog, QGridLayout, QLabel,
                                QMessageBox, QPushButton, QRadioButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
+from Interface.import_dialog import ask_alone
 from Interface.worker import background
 
 KINDS = [('auto', '◎ Разпознай сам', 'Програмата търси познатата подредба в папката.'),
@@ -146,13 +148,25 @@ class Review(QDialog):
         groups = [r for r in range(self.table.rowCount()) if self.table.item(r, 0).checkState() == Qt.Checked]
         return dict(preset=self.presets.checkedButton().property('preset'), groups=groups)
 
+    def _ask_alone(self):
+        """A cleaning without a backup: True to import only, False to clean too, None to stop."""
+        return ask_alone(self, 'Почистване на източника', 'Всички файлове в папките на избраните обекти ще отидат в кошчето и кадрите остават само в архива. '
+                         'Ако дискът се повреди, кадрите се губят.\n\nПо-сигурно е сега само да внесеш, а източника да почистиш след резервно копие.',
+                         'Внеси без почистване', 'Почисти въпреки това')
+
     def _go(self):
         options = self.options()
         if not options['groups']:
             QMessageBox.information(self, 'Внасяне', 'Отметни поне един обект.')
             return
         self.confirmed = True
-        if options['preset'] == 'all-clean':
+        if options['preset'] == 'all-clean' and not self.app.protection.copied:
+            keep = self._ask_alone()
+            if keep is None:
+                return
+            if keep:
+                self.presets.button(1).setChecked(True)  # "Кадри и материали": the same files, the source stays
+        elif options['preset'] == 'all-clean':
             self.confirmed = QMessageBox.question(self, 'Почистване на източника', 'След внасянето файловете в папките на избраните обекти (и копията, '
                                                   'и междинните) се местят в кошчето на програмата. Почиства се само папка, чиито кадри са проверени '
                                                   'в архива. Продължаваш ли?') == QMessageBox.Yes

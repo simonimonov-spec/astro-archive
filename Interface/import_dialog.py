@@ -187,6 +187,19 @@ class TransferMeter:
         return speed + ' · ' + eta
 
 
+def ask_alone(parent, title, text, safe, anyway):
+    """The originals are about to go while the frames have no backup: True for the `safe` way (proposed),
+    False for `anyway`, None to stop."""
+    box = QMessageBox(QMessageBox.Warning, title, 'Няма резервно копие на кадрите', parent=parent)
+    box.setInformativeText(text)
+    keep = box.addButton(safe, QMessageBox.AcceptRole)
+    go = box.addButton(anyway, QMessageBox.DestructiveRole)
+    box.addButton('Отказ', QMessageBox.RejectRole)
+    box.setDefaultButton(keep)
+    box.exec()
+    return {keep: True, go: False}.get(box.clickedButton())
+
+
 class ImportDialog(QDialog):
     def __init__(self, app, archive_id=None, paths=None, parent=None):
         super().__init__(parent)
@@ -330,15 +343,9 @@ class ImportDialog(QDialog):
 
     def _ask_alone(self):
         """A move without a backup: 'copy', 'move', or None to stop."""
-        box = QMessageBox(QMessageBox.Warning, 'Премести', 'Няма резервно копие на кадрите', parent=self)
-        box.setInformativeText('След преместването всеки кадър остава само в архива. Ако дискът се повреди, кадрите се губят.\n\n'
-                               'По-сигурно е сега да копираш, а източника да почистиш след резервно копие.')
-        copy = box.addButton('Копирай', QMessageBox.AcceptRole)
-        move = box.addButton('Премести въпреки това', QMessageBox.DestructiveRole)
-        box.addButton('Отказ', QMessageBox.RejectRole)
-        box.setDefaultButton(copy)
-        box.exec()
-        return {copy: 'copy', move: 'move'}.get(box.clickedButton())
+        return {True: 'copy', False: 'move'}.get(ask_alone(
+            self, 'Премести', 'След преместването всеки кадър остава само в архива. Ако дискът се повреди, кадрите се губят.\n\n'
+            'По-сигурно е сега да копираш, а източника да почистиш след резервно копие.', 'Копирай', 'Премести въпреки това'))
 
     def _archive_changed(self):
         self._set_folder_buttons(False)
