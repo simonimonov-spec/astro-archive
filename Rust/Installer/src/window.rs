@@ -108,6 +108,7 @@ struct App {
     last: Cell<Option<Kind>>, // what Try again repeats
     ticks: Cell<u32>,
     busy: Cell<bool>,
+    leaving: Cell<bool>, // closed while the files were going to their places
 }
 
 thread_local!(static APP: Cell<Option<&'static App>> = const { Cell::new(None) });
@@ -170,7 +171,7 @@ fn create(options: Options, state: State, scale: Option<f32>) -> &'static App {
         let app: &'static App = Box::leak(Box::new(App {
             window: Cell::new(null_mut()), scale: Cell::new(1.0), font: Cell::new(null_mut()), field: CreateSolidBrush(swap(FIELD)), state: RefCell::new(state), page: RefCell::new(page),
             canvas: RefCell::new(canvas), sky: RefCell::default(), live: Cell::default(), controls: RefCell::default(), ordinary: Cell::new([0; 3]), options, link: Arc::default(),
-            found: RefCell::default(), before: RefCell::new(Screen::Checking(0)), last: Cell::new(None), ticks: Cell::new(0), busy: Cell::new(false),
+            found: RefCell::default(), before: RefCell::new(Screen::Checking(0)), last: Cell::new(None), ticks: Cell::new(0), busy: Cell::new(false), leaving: Cell::new(false),
         }));
         // a caption, a system menu and a button for minimising, all drawn by us: WM_NCCALCSIZE
         let window = CreateWindowExW(0, class.as_ptr(), wide("Astro Archive").as_ptr(), 0x00C0_0000 | 0x0008_0000 | 0x0002_0000 | 0x0200_0000, 0, 0, 100, 100, null_mut(), null_mut(), instance, null_mut());
@@ -377,14 +378,14 @@ impl App {
     // --- what is pressed ---
 
     fn press(&self, id: u16) {
-        const ACTS: [Act; 20] = [Act::Language, Act::Minimise, Act::Close, Act::Install, Act::Update, Act::AskRemove, Act::Back, Act::Remove, Act::Stop, Act::Open, Act::Repair,
-            Act::Retry, Act::Continue, Act::ChoosePlace, Act::ChooseHome, Act::Shortcut, Act::OnlyProgram, Act::WithData, Act::Place, Act::Home];
+        const ACTS: [Act; 21] = [Act::Language, Act::Minimise, Act::Close, Act::Install, Act::Update, Act::AskRemove, Act::Back, Act::Remove, Act::Stop, Act::Open, Act::Repair,
+            Act::Retry, Act::Continue, Act::ChoosePlace, Act::ChooseHome, Act::Shortcut, Act::OnlyProgram, Act::WithData, Act::Place, Act::Home, Act::Leave];
         let Some(act) = ACTS.into_iter().find(|a| *a as u16 == id) else { return };
         let window = self.window.get();
         match act {
             Act::Language => { let mut s = self.state.borrow_mut(); s.bulgarian = !s.bulgarian; }
             Act::Minimise => { unsafe { ShowWindow(window, 6) }; return }
-            Act::Close => return self.close(),
+            Act::Close | Act::Leave => return self.close(),
             Act::Install => return self.install(),
             Act::Update => return self.start(Kind::Update),
             Act::Remove => return self.start(Kind::Remove),
@@ -529,7 +530,10 @@ impl App {
     fn close(&self) {
         let (working, placing) = { let s = self.state.borrow(); (matches!(s.screen, Screen::Working(_)), s.placing || s.screen == Screen::Working(Kind::Remove)) };
         if working && (placing || self.link.placing.load(Relaxed)) {
-            return; // a few seconds, until all the files are in place
+            // a few seconds, until all the files are in place: out of the way at once, and closed after them
+            self.leaving.set(true);
+            unsafe { ShowWindow(self.window.get(), 6) };
+            return;
         }
         self.link.progress.stop.store(true, Relaxed);
         unsafe { DestroyWindow(self.window.get()) };
@@ -602,6 +606,14 @@ impl App {
                 }
             }
         }
+        if self.leaving.get() && !matches!(self.state.borrow().screen, Screen::Working(_)) {
+            self.leaving.set(false);
+            if matches!(self.state.borrow().screen, Screen::Done(_) | Screen::Removed) {
+                unsafe { DestroyWindow(self.window.get()) };
+                return;
+            }
+            unsafe { ShowWindow(self.window.get(), 9) }; // it has something to say after all
+        }
         self.refresh();
     }
 
@@ -658,7 +670,7 @@ unsafe extern "system" fn main_proc(window: Ptr, message: u32, w: usize, l: isiz
                             SetTimer(window, TYPED, 300, null_mut());
                         }
                     }
-                } else if what == 0 && !app.busy.get() {
+                } else if what == 0 && (!app.busy.get() || [Act::Minimise, Act::Close, Act::Leave].iter().any(|a| *a as u16 == id)) {
                     app.press(id);
                 }
                 0
@@ -797,5 +809,196 @@ pub fn shots(folder: &Path) {
             APP.set(None);
             DestroyWindow(window);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn CreateDesktopW(name: *const u16, a: *const u16, b: *const u16, flags: u32, access: u32, c: *const u16) -> Ptr;
+        fn SetThreadDesktop(desktop: Ptr) -> i32;
+        fn CloseDesktop(desktop: Ptr) -> i32;
+        fn WindowFromPoint(point: u64) -> Ptr;
+        fn GetWindowRect(window: Ptr, area: *mut Area) -> i32;
+        fn IsIconic(window: Ptr) -> i32;
+        fn IsWindow(window: Ptr) -> i32;
+        fn GetWindow(window: Ptr, which: u32) -> Ptr;
+    }
+
+    fn rect(window: Ptr) -> [i32; 4] {
+        let mut a = Area::default();
+        unsafe { GetWindowRect(window, &mut a) };
+        [a.left, a.top, a.right, a.bottom]
+    }
+
+    /// Every control stands where it is drawn, is alone there, and the mouse gets to it.
+    fn faults(app: &App) -> Vec<String> {
+        let (at, mut bad) = (rect(app.window.get()), vec![]);
+        for c in app.controls.borrow().iter() {
+            let (a, r) = (app.area(c.wanted.at), rect(c.window));
+            let name = format!("{} «{}»", c.wanted.id, c.wanted.text);
+            if r != [at[0] + a.left, at[1] + a.top, at[0] + a.right, at[1] + a.bottom] {
+                bad.push(format!("{name}: not in its place, {r:?}"));
+            } else if c.wanted.class != Class::Label && c.wanted.enabled {
+                let hit = unsafe { WindowFromPoint(((r[0] + r[2]) / 2) as u32 as u64 | (((r[1] + r[3]) / 2) as u32 as u64) << 32) };
+                if hit != c.window {
+                    bad.push(format!("{name}: the mouse does not get to it"));
+                }
+            }
+        }
+        let (mut child, mut there) = (unsafe { GetWindow(app.window.get(), 5) }, 0);
+        while !child.is_null() {
+            there += 1;
+            child = unsafe { GetWindow(child, 2) };
+        }
+        if there != app.controls.borrow().len() {
+            bad.push(format!("{there} windows for {} controls", app.controls.borrow().len()));
+        }
+        bad
+    }
+
+    /// With the mouse, in the middle of where it is drawn.
+    fn click(app: &App, act: Act) {
+        let at = app.page.borrow().wanted.iter().find(|w| w.id == act as u16).map(|w| app.area(w.at)).unwrap();
+        let (own, x, y) = (rect(app.window.get()), (at.left + at.right) / 2, (at.top + at.bottom) / 2);
+        unsafe {
+            let hit = WindowFromPoint((own[0] + x) as u32 as u64 | ((own[1] + y) as u32 as u64) << 32);
+            let r = rect(hit);
+            let point = ((own[0] + x - r[0]) | (own[1] + y - r[1]) << 16) as isize;
+            for message in [0x200, 0x201, 0x202] { // move, down, up: the work goes on while the finger is down
+                SendMessageW(hit, message, usize::from(message == 0x201), point);
+                if message != 0x202 {
+                    app.refresh();
+                }
+            }
+        }
+    }
+
+    fn open(state: &State, bulgarian: bool, scale: f32) -> &'static App {
+        APP.set(None);
+        let app = create(Options { mode: work::Mode::Ask, program: None, source: String::new() }, fresh_state(false), Some(scale));
+        unsafe {
+            DwmSetWindowAttribute(app.window.get(), 3, &1, 4); // without the slow going down and up
+            ShowWindow(app.window.get(), 5);
+        }
+        app.refresh();
+        show(app, state, bulgarian);
+        app
+    }
+    fn show(app: &App, state: &State, bulgarian: bool) {
+        *app.state.borrow_mut() = State { bulgarian, ..state.clone() };
+        app.refresh();
+        app.lay(); // as while something is counted
+    }
+
+    /// In a thread and on a desktop of its own, that nobody sees: Windows waits two seconds before it gives a second window there the focus.
+    fn unseen<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        thread::spawn(|| unsafe {
+            let name = format!("AstroArchive-{:?}", thread::current().id());
+            let desktop = CreateDesktopW(wide(name).as_ptr(), null(), null(), 0, 0x1000_0000, null());
+            assert!(!desktop.is_null() && SetThreadDesktop(desktop) != 0, "no desktop");
+            let result = work();
+            CloseDesktop(desktop);
+            result
+        }).join().unwrap()
+    }
+
+    /// One window goes through all the screens, as it does in the hands of a person.
+    fn through_all(scale: f32) -> Vec<String> {
+        let (samples, mut bad) = (crate::samples::all(), vec![]);
+        let app = open(&samples[0].1, true, scale);
+        let window = app.window.get();
+        for (name, state) in &samples {
+            for bulgarian in [true, false] {
+                show(app, state, bulgarian);
+                let mut say = |what: &str, found: Vec<String>| bad.extend(found.into_iter().map(|f| format!("{name} {scale} {what}: {f}")));
+                say("", faults(app));
+                let before = rect(window);
+                let mut down_and_up = |what: &str, down: &dyn Fn(), up: &dyn Fn()| {
+                    down();
+                    let is_down = unsafe { IsIconic(window) } != 0;
+                    app.lay(); // the work goes on meanwhile
+                    up();
+                    let is_up = unsafe { IsIconic(window) } == 0 && rect(window) == before;
+                    say(what, if is_down && is_up { faults(app) } else { vec![format!("down {is_down}, up {is_up}, {:?}", rect(window))] });
+                };
+                down_and_up("its button", &|| click(app, Act::Minimise), &|| unsafe { ShowWindow(window, 9); });
+                down_and_up("the taskbar", &|| unsafe { SendMessageW(window, 0x112, 0xF020, 0); }, &|| unsafe { SendMessageW(window, 0x112, 0xF120, 0); }); // WM_SYSCOMMAND
+                click(app, Act::Language);
+                say("language", if app.state.borrow().bulgarian == bulgarian { vec!["nothing happens".into()] } else { faults(app) });
+            }
+        }
+        unsafe { DestroyWindow(window) };
+        bad
+    }
+
+    #[test]
+    fn every_button_answers_the_mouse_on_every_screen() {
+        let bad = [1.0, 1.25, 1.5, 2.0].map(|scale| unseen(move || through_all(scale))).concat();
+        assert!(bad.is_empty(), "{} faults:\n{}", bad.len(), bad.join("\n"));
+    }
+
+    /// Only what would disturb the comparing of the files waits for it.
+    #[test]
+    fn goes_down_and_closes_while_it_compares() {
+        let bad = unseen(|| {
+            let (_, state) = crate::samples::all().into_iter().find(|s| s.0 == "latest").unwrap();
+            let app = open(&state, true, 1.0);
+            let (window, mut bad) = (app.window.get(), vec![]);
+            app.busy.set(true);
+            click(app, Act::Minimise);
+            if unsafe { IsIconic(window) } == 0 {
+                bad.push("it does not go down");
+            }
+            unsafe { ShowWindow(window, 9) };
+            click(app, Act::AskRemove);
+            if app.state.borrow().screen == Screen::Remove {
+                bad.push("it goes on to the removal");
+            }
+            click(app, Act::Close);
+            if unsafe { IsWindow(window) } != 0 {
+                bad.push("it does not close");
+            }
+            bad
+        });
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    #[test]
+    fn closes_from_every_screen() {
+        let mut bad = vec![];
+        for n in 0..crate::samples::all().len() {
+            for how in ["the cross", "the lower button", "the taskbar"] {
+                bad.extend(unseen(move || {
+                    let (name, state) = &crate::samples::all()[n];
+                    let app = open(state, true, 1.0);
+                    let window = app.window.get();
+                    let work = match state.screen { Screen::Working(kind) if state.placing => Some(kind), _ => None };
+                    match how {
+                        "the cross" => click(app, Act::Close),
+                        "the taskbar" => unsafe { SendMessageW(window, 0x10, 0, 0); }, // WM_CLOSE
+                        _ if app.control(Act::Leave as u16).is_null() => return None, // it has Stop there, or nothing
+                        _ => click(app, Act::Leave),
+                    }
+                    let there = || unsafe { IsWindow(window) } != 0;
+                    if let Some(kind) = work { // it goes down at once, and closes when the files are in place
+                        if !there() || unsafe { IsIconic(window) } == 0 {
+                            return Some(format!("{name}: {how}: no answer"));
+                        }
+                        app.take(Event::Finished(kind, Err(Fault::Full)));
+                        if !there() || unsafe { IsIconic(window) } != 0 || !faults(app).is_empty() {
+                            return Some(format!("{name}: {how}: the fault is not shown"));
+                        }
+                        *app.state.borrow_mut() = state.clone();
+                        app.close();
+                        app.take(Event::Finished(kind, Ok(())));
+                    }
+                    there().then(|| format!("{name}: {how} does not close it"))
+                }));
+            }
+        }
+        assert!(bad.is_empty(), "{} faults:\n{}", bad.len(), bad.join("\n"));
     }
 }

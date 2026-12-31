@@ -28,6 +28,7 @@ pub enum Screen {
 }
 
 /// Everything the screens show.
+#[cfg_attr(test, derive(Clone))]
 pub struct State {
     pub bulgarian: bool,
     pub screen: Screen,
@@ -65,6 +66,7 @@ pub struct State {
 pub enum Act {
     Language = 100, Minimise, Close, Install, Update, AskRemove, Back, Remove, Stop, Open, Repair, Retry, Continue,
     ChoosePlace, ChooseHome, Shortcut, OnlyProgram, WithData, Place, Home,
+    Leave, // the lower one that closes: every control has a number of its own
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -196,10 +198,10 @@ impl State {
         let button = |act, bg: &str, en: &str, look, icon| Button { act, text: self.t(bg, en).to_owned(), look, icon, enabled: true };
         let plain = |act, bg: &str, en: &str| button(act, bg, en, Look::Plain, None);
         let main = |act, bg: &str, en: &str, icon| button(act, bg, en, Look::Main, icon);
-        let cancel = || plain(Act::Close, "Отказ", "Cancel");
-        let later = || plain(Act::Close, "По-късно", "Later");
-        let close = || plain(Act::Close, "Затвори", "Close");
-        let last_close = || main(Act::Close, "Затвори", "Close", None);
+        let cancel = || plain(Act::Leave, "Отказ", "Cancel");
+        let later = || plain(Act::Leave, "По-късно", "Later");
+        let close = || plain(Act::Leave, "Затвори", "Close");
+        let last_close = || main(Act::Leave, "Затвори", "Close", None);
         let ask_remove = || button(Act::AskRemove, "Изтрий програмата…", "Remove the program…", Look::Red, Some(Icon::Trash));
         let open = || main(Act::Open, "Отвори програмата", "Open the program", Some(Icon::Open));
         let title = |bg: &str, en: &str| Block::Title(self.t(bg, en).to_owned());

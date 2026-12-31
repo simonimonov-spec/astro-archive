@@ -15,6 +15,13 @@ fn release() -> Release {
     Release { tag: "beta2.0.1".into(), version: "Beta 2.0.1".into(), build: 17763, arm: true, package_size: 344_000_000, news, files, ..Default::default() }
 }
 
+/// The same with more to say than there is room for.
+fn wordy(release: &Release) -> Release {
+    let news = ["Архивът показва вида на всеки файл и обект и Луната на нощта; три изгледа за обекти, нощи и кадри.",
+        "The archive shows the kind of every file and object and the Moon of the night; three views for objects and nights."].map(|t| vec![t.to_owned(); 7]);
+    Release { news, ..release.clone() }
+}
+
 pub fn all() -> Vec<(&'static str, State)> {
     let release = Arc::new(release());
     let some: Arc<Vec<usize>> = Arc::new((0..107).map(|i| i * 81).collect());
@@ -38,6 +45,8 @@ pub fn all() -> Vec<(&'static str, State)> {
         ("beside-many", State { older: older(4), ..state(Screen::Beside, true) }),
         ("found", state(Screen::Found, false)),
         ("found-program", State { from_program: true, open: true, guarded: true, ..state(Screen::Found, false) }),
+        ("found-long", State { open: true, release: Some(Arc::new(wordy(&release))), installed: Some(Installed { place: long.trim_end_matches(r"\Core\plugins\manager.py").into(),
+            tag: "beta2".into(), published: String::new() }), ..state(Screen::Found, false) }),
         ("downloading", State { done: 60_000, total: 120_000, ..state(Screen::Working(Kind::Update), false) }),
         ("waiting", State { waiting: true, ..state(Screen::Working(Kind::Update), false) }),
         ("replacing", State { done: 60, total: 107, placing: true, ..state(Screen::Working(Kind::Update), false) }),

@@ -96,14 +96,21 @@ impl Page {
         }
 
         // what the screen says
-        let mut y = BAR_HEIGHT + 22.0;
-        for (n, block) in view.blocks.iter().enumerate() {
-            if n > 0 {
-                y += gap(&view.blocks[n - 1], block);
+        let (mut blocks, items, wanted) = (view.blocks, p.items.len(), p.wanted.len());
+        loop {
+            let mut y = BAR_HEIGHT + 22.0;
+            for (n, block) in blocks.iter().enumerate() {
+                if n > 0 {
+                    y += gap(&blocks[n - 1], block);
+                }
+                y += p.block(c, block, y);
             }
-            y += p.block(c, block, y);
+            // what is new may be long: its last lines give way, the buttons are never covered
+            match blocks.iter().rposition(|b| matches!(b, Block::Bullet(_))) {
+                Some(last) if y > LIMIT => { blocks.remove(last); p.items.truncate(items); p.wanted.truncate(wanted); }
+                _ => { p.fits &= y <= LIMIT; break }
+            }
         }
-        p.fits &= y <= LIMIT;
 
         // the foot
         p.fill(0.0, FOOT_TOP, WIDTH, 58.0, FOOT);
@@ -385,6 +392,7 @@ mod tests {
                 let pressed: Vec<&Wanted> = page.wanted.iter().filter(|w| w.class != Class::Label).collect();
                 for (i, a) in pressed.iter().enumerate() {
                     assert!(!a.text.is_empty(), "{name}: a control without a name");
+                    assert!(pressed[i + 1..].iter().all(|b| b.id != a.id), "{name}: two controls with the number of {a:?}"); // the window knows them by it
                     for b in &pressed[i + 1..] {
                         let apart = a.at.x + a.at.w <= b.at.x || b.at.x + b.at.w <= a.at.x || a.at.y + a.at.h <= b.at.y || b.at.y + b.at.h <= a.at.y;
                         assert!(apart, "{name}: {a:?} over {b:?}");

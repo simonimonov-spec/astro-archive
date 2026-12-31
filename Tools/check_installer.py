@@ -40,10 +40,11 @@ user32, kernel32 = ctypes.WinDLL('user32', use_last_error=True), ctypes.WinDLL('
 user32.SendMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, ctypes.c_void_p]
 user32.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
 user32.CreateDesktopW.restype = w.HANDLE
+user32.WindowFromPoint.argtypes, user32.WindowFromPoint.restype = [w.POINT], w.HWND
 UNINSTALL = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\AstroArchive'
 DESKTOP, MENU, PROGRAMS, LOCAL, DOWNLOADS = 'B4BFCC3A', 'A77F5D77', '905E63B6', 'F1B32785', '374DE290'  # as system.rs calls them
-LANGUAGE, CLOSE, INSTALL, UPDATE, ASK_REMOVE, REMOVE, STOP, OPEN, REPAIR, RETRY, SHORTCUT, WITH_DATA, PLACE, HOME = \
-    100, 102, 103, 104, 105, 107, 108, 109, 110, 111, 115, 117, 118, 119
+LANGUAGE, INSTALL, UPDATE, ASK_REMOVE, REMOVE, STOP, OPEN, REPAIR, RETRY, SHORTCUT, WITH_DATA, PLACE, HOME, LEAVE = \
+    100, 103, 104, 105, 107, 108, 109, 110, 111, 115, 117, 118, 119, 120
 failures, began = [], time.monotonic()
 
 
@@ -107,7 +108,19 @@ class Setup:
         return control
 
     def press(self, act, seconds=60):
-        user32.PostMessageW(self.ready(act, seconds), 0xF5, 0, 0)  # BM_CLICK
+        """With the mouse, where the button is seen: a button that has lost its place still answers to its number."""
+        def reached():
+            control, area = self.ready(act, seconds), w.RECT()
+            user32.GetWindowRect(w.HWND(control), ctypes.byref(area))
+            over = user32.WindowFromPoint(w.POINT((area.left + area.right) // 2, (area.top + area.bottom) // 2))
+            return (control, area) if over == control and area.right - area.left > 15 else None
+        found = until(reached, 10)
+        if not found:
+            raise RuntimeError(f'мишката не стига до бутон {act}: {self.says()}')
+        control, area = found
+        middle = (area.right - area.left) // 2 | (area.bottom - area.top) // 2 << 16
+        user32.PostMessageW(control, 0x201, 1, middle)  # WM_LBUTTONDOWN, WM_LBUTTONUP
+        user32.PostMessageW(control, 0x202, 0, middle)
 
     def write(self, act, value):
         user32.SendMessageW(self.ready(act), 0x0C, 0, ctypes.create_unicode_buffer(str(value)))  # WM_SETTEXT
@@ -374,6 +387,10 @@ def update():
     setup = start()
     now = setup.until('Обнови', 'Update')
     check('обновяване: сам намира разопакованата програма и новата версия', 'Beta 2.0.1' in now and 'Beta 2.1' in now, now)
+    setup.press(LEAVE)
+    check('обновяване: „По-късно“ затваря инсталатора', bool(until(lambda: not setup.window(), 10)))
+    setup = start()
+    setup.until('Обнови', 'Update')
     Server.taken = 0
     setup.press(UPDATE)
     setup.ready(OPEN, 300)

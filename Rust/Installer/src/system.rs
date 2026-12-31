@@ -173,6 +173,7 @@ pub fn guarded(path: &Path) -> bool {
 }
 
 #[derive(Debug, PartialEq)]
+#[cfg_attr(test, derive(Clone))]
 pub enum Verdict {
     Good,
     NotAFolder,
