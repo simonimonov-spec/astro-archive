@@ -1,4 +1,4 @@
-"""The screens as declarative SDK elements: on the left the settings, on the right the nights, the stack and its judging.
+"""The screens as declarative SDK elements: in the rail what can be done, beside it the settings, on the right the nights, the stack and its judging.
 
 Pure functions from the controller's model to elements; no I/O, so they are unit tested. The host shows groups
 that hold a table, list, chart, console or picture on the right and everything else on the left."""
@@ -18,6 +18,8 @@ def field(kind,ident,label='',**extra):return dict(type=kind,id=ident,label=labe
 def button(ident,label,command,disabled=False,tone='normal',**extra):return field('button',ident,label,command=command,disabled=disabled,tone=tone,**extra)
 def text(ident,value,tone='normal'):return field('text',ident,'',value=value,tone=tone)
 def group(ident,label,items,**extra):return field('group',ident,label,children=[i for i in items if i],**extra)
+def act(ident,icon,word,name,command,tone='normal',disabled=False):return button(ident,word,command,disabled,tone,icon=icon,help=name)
+def rail(ident,*buttons):return group(ident,'',buttons,presentation='rail')
 def choices(pairs):return [dict(value=k,label=v) for k,v in pairs]
 def day_name(g):return g['object']+' · '+g['night']
 def number(value,digits=2):return '–' if value is None else f'{value:.{digits}f}'.replace('.',',')
@@ -35,8 +37,8 @@ def control(o,kind,ident,label,**extra):
 def rejection_fields(o,count,stacks=False):
     """The method and the two numbers that belong to it."""
     name=stacks_key if stacks else str;kind=o[name('reject')]
-    result=[control(o,'select',name('reject'),'Махане на спътници и шум',options=choices(METHODS),
-                    help='Отхвърля пиксели, които се отличават от останалите кадри. „Според броя“: до 6 кадъра процентно, до 50 winsorized sigma, над 50 GESDT.')]
+    result=[control(o,'select',name('reject'),'Отхвърляне',options=choices(METHODS),
+                    help='Махане на спътници и шум. Отхвърля пиксели, които се отличават от останалите кадри. „Според броя“: до 6 кадъра процентно, до 50 winsorized sigma, над 50 GESDT.')]
     if kind=='auto':
         real=rejection(as_stacks(o) if stacks else o,count)[0]
         if count:result.append(text(name('reject')+'-note',f"За {count} {'стака' if stacks else 'кадъра'}: "+SHORT['none' if real=='n' else real]))
@@ -60,7 +62,7 @@ def frames_group(m):
         items.append(text('files',' · '.join(str(w) for w in what if w)))
         excluded=m['state'].get('excluded');alone=m['state'].get('alone')
         if alone:items.append(text('alone','Без '+plural(alone,'вечер','вечери')+' само с един файл.','warning'))
-        if m['state'].get('source')=='quality':items+=[text('from-quality-note','От „Качество на кадрите“.'+(f' Изключени там: {excluded}.' if excluded else ''),'success'),button('take-all','Вземи всички от архива','take-all')]
+        if m['state'].get('source')=='quality':items+=[text('from-quality-note','От „Качество на кадрите“.'+(f' Изключени там: {excluded}.' if excluded else ''),'success'),button('take-all','Вземи всички от архива','take-all',icon='bring')]
         elif first['kind']=='frame':items.append(text('quality-hint',(f'Изключени при подбора: {excluded}. ' if excluded else '')+'Може първо да ги оцениш в „Качество на кадрите“ и да пратиш одобрените оттам.'))
     elif not rows:items.append(text('files','Избери кадри или стакове в архива.','warning'))
     if m['ai'] and any(g['kind']=='frame' for g in rows):
@@ -73,17 +75,13 @@ def settings_groups(m,everything=False):
     o=m['options'];rows=[m['day']] if m['day'] else m['state']['groups'];kinds={g['kind'] for g in rows} or {'frame'}
     frames='frame' in kinds or everything;count,groups=group_size(m);several=o['split']!='none' and frames;stacks=several or 'stack' in kinds or o['combine'] or everything
     result=[]
-    names=[('','Свои настройки')] if not m['profile'] else []
-    result.append(group('g-profile','Профил',[field('select','profile','',value=m['profile'],command='profile',options=choices(names+[(n,n) for n in m['profiles']])),
-        *([field('input','profileName','',value='',placeholder='Име на профила',maxLength=60),button('profile-save','Запази','profile-save',tone='primary'),button('naming','Откажи','naming')] if m['naming'] else
-          [button('naming','Запази като…','naming')]+([button('profile-delete','Изтрий','profile-delete')] if m['profile'] in m['own'] else []))]))
     if frames:
         result.append(group('g-stack','Стакване на кадрите',[*rejection_fields(o,count),
-            control(o,'select','framing','Поле на стака',options=choices(FRAMING))]))
+            control(o,'select','framing','Поле',options=choices(FRAMING),help='Поле на стака')]))
         result.append(group('g-split','Групи за няколко Siril',[
-            control(o,'select','split','Делене на вечерта',options=choices(SPLITS)),
+            control(o,'select','split','Групи',options=choices(SPLITS),help='Делене на вечерта'),
             control(o,'number','groups','Брой групи',min=2,max=MAX_GROUPS,step=1) if o['split']=='count' else control(o,'number','chunkSize','Кадри в група',min=MIN_CHUNK,max=MAX_CHUNK,step=10) if o['split']=='size' else None,
-            control(o,'number','parallel','Siril едновременно',min=1,max=MAX_PARALLEL,step=1) if not m['day'] or everything or several else None,
+            control(o,'number','parallel','Siril наведнъж',min=1,max=MAX_PARALLEL,step=1) if not m['day'] or everything or several else None,
             text('split-note',f'{groups} групи до {count} кадъра. После стаковете им се събират в един.') if several and groups>1 else None]))
     if stacks:
         result.append(group('g-stacks','Стакване на стаковете',[
@@ -92,6 +90,7 @@ def settings_groups(m,everything=False):
             control(o,'checkbox','overlap','Изравни фона по общото поле',help='Нормализация само по припокриващата се част. По-бавно; за мозайки и много завъртени групи.') if o['framing']=='max' else None,
             control(o,'number','feather','Преливане на ръбовете, px',min=0,max=2000,step=10)]))
     result.append(return_group(m))
+    if not everything:result[0]['children'][:0]=profile_fields(m)
     if everything or m['more']:
         if frames:
             result.append(group('g-prepare','Подготовка на кадрите',[control(o,'select','normalize','Нормализация на кадрите',options=choices(NORMALIZE)),
@@ -100,14 +99,21 @@ def settings_groups(m,everything=False):
                 control(o,'checkbox','background','Махни градиент от всеки кадър'),control(o,'checkbox','rejmap','Карта на махнатите пиксели'),
                 control(o,'checkbox','drizzle','Drizzle'),control(o,'number','scale','Мащаб',step=.1),control(o,'number','pixfrac','Дял на пиксела',step=.05) if o['drizzle'] else None]))
             calibration=[]
-            for key,label in (('dark','Master Dark'),('flat','Master Flat'),('bias','Master Bias')):calibration+=[control(o,'input',key,label,maxLength=1024),button('choose-'+key,'Избери…','choose-'+key)]
+            for key,label in (('dark','Master Dark'),('flat','Master Flat'),('bias','Master Bias')):calibration+=[control(o,'input',key,label,maxLength=1024),button('choose-'+key,'Избери…','choose-'+key,icon='open')]
             result.append(group('g-calibration','Калибрация (по желание)',calibration))
         cpu='/'.join(str(v) for v in sorted({a['cpu'] for a in m['limits']}))
         result.append(group('g-machine','Компютър',[control(o,'number','cpu','CPU нишки общо',min=1,max=os.cpu_count() or 1,step=1),control(o,'number','memory','Дял от свободната RAM',step=.05),
             text('budget',f"Всеки Siril получава {cpu} нишки и {number(m['limits'][0]['memory']*100,0)} % от свободната RAM.") if len(m['limits'])>1 else None,
             control(o,'checkbox','keep','Пази подравнените до приемане',help='Следващ опит с друго отхвърляне или нормализация повтаря само стакването. Заема място, докато не приемеш стака; при малко място се изключва само.'),
-            control(o,'checkbox','combine','Предложи общ стак от вечерите'),control(o,'input','executable','siril-cli.exe',maxLength=1024),button('choose-executable','Избери…','choose-executable')]))
+            control(o,'checkbox','combine','Предложи общ стак от вечерите'),control(o,'input','executable','siril-cli.exe',maxLength=1024),button('choose-executable','Избери…','choose-executable',icon='open')]))
     return result
+
+def profile_fields(m):
+    """The first rows of the first section; the rail opens the name of a new profile."""
+    names=[('','Свои настройки')] if not m['profile'] else []
+    return [field('select','profile','Профил',value=m['profile'],command='profile',options=choices(names+[(n,n) for n in m['profiles']])),
+        *([field('input','profileName','',value='',placeholder='Име на профила',maxLength=60),button('profile-save','Запази','profile-save',tone='primary'),button('naming-off','Откажи','naming')] if m['naming'] else
+          [button('profile-delete','Изтрий профила','profile-delete',icon='trash')] if m['profile'] in m['own'] else [])]
 
 def return_group(m):
     archives=m['check'].get('archives') or [];o=m['options'];items=[]
@@ -133,39 +139,44 @@ def check_group(m):
     if c.get('lost'):items.append(text('check-lost','Избраният преди архив вече го няма.','warning'))
     return group('g-check','Преди старта',items) if items else None
 
-def abandon_controls(confirm):
-    result=[button('abandon','Потвърди: откажи цялата работа' if confirm else 'Откажи работата','abandon',False,'error')]
-    if confirm:result.append(text('abandon-note','Натисни отново, за да спреш и изчистиш неприетите вечери. Прибраните стакове остават.','error'))
-    return result
+def rails(m):
+    """What can be done now, by its kind: to go on, to judge, to try again, to look at, to give up."""
+    groups=m['state']['groups'];row,day,busy=m['row'],m['day'],m['busy'];work=m['state']['phase']=='work';state=day['state'] if day else None
+    review=[g for g in groups if g['state']=='review'];resume=act('start','play','Продължи','Продължи работата','start','primary');go,judge,again,place=[],[],[],[]
+    if not work:go=[act('start','play','Старт','Стартирай','start','primary',busy or not groups or not m['check'].get('fits',True))]
+    elif not busy and day:
+        if state=='error':go=[act('retry','again','Повтори','Повтори неуспешното','retry','primary')]
+        elif state!='review':go=[resume]
+        else:again=[act('attempt','again','Нов опит','Нов опит. Повтаря само това, което промяната засяга. Старият опит остава.','attempt'),
+                act('compare','compare','Сравни','Сравни методите на отхвърляне. Прави по един опит с всеки друг подходящ метод върху същите подравнени кадри.','compare') if m['quick'] and comparable(m['options'],day) else None,
+                act('attempt-all','grid','За всички',f'Нов опит за всички {len(review)} вечери','attempt-all') if len(review)>1 else None]
+    elif not busy:
+        if any(g['state'] in ('pending','paused','error') for g in groups):go.append(resume)
+        if m['options']['combine'] and all(g['state'] in ('approved','skipped') for g in groups) and sum(not g.get('combined') for g in groups)>1:go.append(act('merge','link','Обедини','Обедини приетите вечери','merge','primary'))
+        if accepted(row):place=[act('open-accepted','reveal','В архива','Покажи в архива','open-accepted'),act('graph','tree','Кадрите','От кои кадри е направен','graph')]
+    if work and m['old'] is None and m['result'] and row['state']!='approved':
+        judge=[act('accept','tick','Приеми',f"Приеми опит {m['result']['number']}",'accept','normal' if go else 'primary',busy),act('preview','eye','Отвори','Отвори в работното поле','preview')]
+    kept=[act('naming','save','Профил','Запази настройките като профил','naming') if not work or day and not busy else None,
+        act('history','history','Стари','Скрий старите стакове' if m['old'] is not None else f"Направени стакове ({len(m['history'])})",'history') if m['history'] else None]
+    end=[act('abandon','out','Потвърди' if m['confirm'] else 'Откажи','Потвърди: откажи цялата работа' if m['confirm'] else 'Откажи работата','abandon','error')] if work and (busy or day or any(g['state']!='approved' for g in groups)) else []
+    return [rail('rail-'+name,*(b for b in buttons if b)) for name,buttons in (('go',go),('judge',judge),('again',again),('place',place),('kept',kept),('end',end)) if any(buttons)]
 
-def more_button(m):return button('more','▾ По-малко настройки' if m['more'] else '▸ Още настройки','more')
+def accepted(row):return row and row['state']=='approved' and row.get('place')
+
+def more_button(m):return button('more','По-малко настройки' if m['more'] else 'Още настройки','more',icon='down' if m['more'] else 'right')
 
 def left(m):
-    groups=m['state']['groups'];selected=m['row'];busy=m['busy'];work=m['state']['phase']=='work';past=button('history','Скрий старите стакове' if m['old'] is not None else f"Направени стакове ({len(m['history'])})",'history') if m['history'] else None
-    waiting=[g for g in groups if g['state'] in ('pending','paused','error')]
-    if not work:
-        items=[frames_group(m),check_group(m) if groups else None,button('start','Стартирай','start',busy or not groups or not m['check'].get('fits',True),'primary'),*settings_groups(m),more_button(m),past]
-        return [i for i in items if i]
-    approved=sum(g['state']=='approved' for g in groups);review=[g for g in groups if g['state']=='review']
-    items=[text('summary',(plural(len(groups),'вечер','вечери')+f' · прибрани {approved} · за оценка {len(review)}') if len(groups)>1 else day_name(groups[0])+' · '+day_status(groups[0]) if groups else '')]
-    if busy:items+=[text('busy-note','Siril работи. Настройките ще се върнат, когато приключи.'),*abandon_controls(m['confirm'])]
-    elif m['day']:
-        day=m['day'];several=len(review)>1
-        if day['state']=='review':
-            items+=[button('attempt','Нов опит','attempt',tone='primary',help='Повтаря само това, което промяната засяга. Старият опит остава.'),
-                    button('compare','Сравни методите на отхвърляне','compare',help='Прави по един опит с всеки друг подходящ метод върху същите подравнени кадри.') if m['quick'] and comparable(m['options'],day) else None,
-                    button('attempt-all',f'Нов опит за всички {len(review)} вечери','attempt-all') if several else None]
-        else:items+=[button('retry','Повтори неуспешното','retry',tone='primary') if day['state']=='error' else button('start','Продължи работата','start',tone='primary')]
-        items+=settings_groups(m)+[more_button(m),check_group(m)]
-        items+=abandon_controls(m['confirm'])
+    groups=m['state']['groups'];selected=m['row']
+    if m['state']['phase']!='work':return [i for i in (frames_group(m),check_group(m) if groups else None,*settings_groups(m),more_button(m)) if i]
+    approved=sum(g['state']=='approved' for g in groups);review=sum(g['state']=='review' for g in groups)
+    items=[text('summary',(plural(len(groups),'вечер','вечери')+f' · прибрани {approved} · за оценка {review}') if len(groups)>1 else day_name(groups[0])+' · '+day_status(groups[0]) if groups else '')]
+    if m['confirm']:items.append(text('abandon-note','Натисни отново, за да спреш и изчистиш неприетите вечери. Прибраните стакове остават.','error'))
+    if m['busy']:items.append(text('busy-note','Siril работи. Настройките ще се върнат, когато приключи.'))
+    elif m['day']:items+=settings_groups(m)+[more_button(m),check_group(m)]
     else:
-        if waiting:items.append(button('start','Продължи работата','start',tone='primary'))
-        singles=[g for g in groups if not g.get('combined')]
-        if m['options']['combine'] and all(g['state'] in ('approved','skipped') for g in groups) and len(singles)>1:items.append(button('merge','Обедини приетите вечери','merge',tone='primary'))
-        if selected and selected['state']=='approved' and selected.get('place'):items+=[text('place','В „'+selected['place'].get('archiveName','')+'“: '+selected['place']['relativePath'],'success'),button('open-accepted','Покажи в архива','open-accepted'),button('graph','От кои кадри е направен','graph')]
-        if any(g['state']!='approved' for g in groups):items+=abandon_controls(m['confirm'])
-        else:items.append(text('next','Избери други кадри в архива за нов стак.'))
-    return [i for i in items+[past] if i]
+        if accepted(selected):items.append(text('place','В „'+selected['place'].get('archiveName','')+'“: '+selected['place']['relativePath'],'success'))
+        if approved==len(groups):items.append(text('next','Избери други кадри в архива за нов стак.'))
+    return [i for i in items if i]
 
 # ---------- the right part ----------
 def day_status(g):
@@ -205,7 +216,7 @@ def sirils(m):
     current=next((s for s in slots if s['number']==m['state'].get('selectedSlot')),slots[0])
     return group('sirils','Siril',[field('list','slots','',items=[slot_item(s) for s in slots],command='slot',actionLabel='Дневник'),
         field('console','console','Siril '+str(current['number']),value='\n'.join(current.get('log',[]))[-20000:]) if m['console'] or len(slots)==1 else None,
-        button('visual','Отвори визуално Siril '+str(current['number']),'visual'),button('console-hide','Скрий дневника','console') if m['console'] and not m['busy'] else None])
+        button('visual','Отвори визуално Siril '+str(current['number']),'visual',icon='eye'),button('console-hide','Скрий дневника','console',icon='close') if m['console'] and not m['busy'] else None])
 
 def sharpness(metrics):
     value=metrics.get('fwhm')
@@ -245,7 +256,6 @@ def result_group(m):
     return group('g-result',day_name(row)+f" · опит {r['number']}",[picture,group('metrics','',values,span=1),
         text('metrics-problem','Стакът не може да се измери: '+problem,'warning') if problem else None,
         text('ai-note',row['problem'],'warning') if row.get('problem') else None,
-        button('accept',f"Приеми опит {r['number']}",'accept',m['busy'],'primary'),button('preview','Отвори в работното поле','preview'),
         text('target','Отива в „'+m['check']['archive']['name']+'“ като '+m['name']+'.fit') if m['check'].get('archive') and m['name'] else None,
         # A list, table, chart, console or picture sends the group to the right; while the picture loads this keeps it there.
         None if m['picture'] else field('table','keep-right','',columns=[dict(key='a',label=' ')],rows=[],visible=False)])
@@ -297,7 +307,7 @@ def detail_groups(m):
     if d:
         words=[settings_words({**m['options'],**d['settings']},d['all'],d['groups']),f"Siril {d['siril']}" if d.get('siril') else '',duration(d['seconds'])]
         values=[('Рязкост (FWHM)',sharpness(d['metrics'])),('Кръглост',number(d['metrics'].get('roundness'))),('Сигнал / шум',number(d['metrics'].get('snr'),0)),('Кадри в стака',f"{d['frames']} от {d['all']}")]
-        result.append(group('g-old',d['object']+' · '+d['night'],[text('old-words',' · '.join(w for w in words if w)),group('old-metrics','',[field('metric',f'old-{n}',label,value=value,span=1) for n,(label,value) in enumerate(values)]),button('history-use','Ползвай тези настройки','history-use',tone='primary'),button('history-open','Покажи в архива','history-open'),
+        result.append(group('g-old',d['object']+' · '+d['night'],[text('old-words',' · '.join(w for w in words if w)),group('old-metrics','',[field('metric',f'old-{n}',label,value=value,span=1) for n,(label,value) in enumerate(values)]),button('history-use','Ползвай тези настройки','history-use',tone='primary',icon='tick'),button('history-open','Покажи в архива','history-open',icon='reveal'),
             frames_chart(d['table'],m['state']['metric']),field('console','old-commands','Команди към Siril',value=d['commands'][:20000])]))
     return result
 
@@ -315,7 +325,7 @@ def right(m):
     if state.get('graph'):result.append(group('g-graph','',[field('table','sources','Изходни стакове и кадри · натисни за папката',command='navigate',columns=[dict(key='name',label='Източник'),dict(key='archive',label='Архив'),dict(key='location',label='Местоположение')],rows=state['graph'][:500])]))
     return [r for r in result if r]
 
-def screen(m):return left(m)+right(m)
+def screen(m):return rails(m)+left(m)+right(m)
 
 def comparable(o,row):
     """The rejection methods worth trying for this many images that no attempt has used yet."""

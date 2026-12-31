@@ -47,7 +47,7 @@ class WorkTests(unittest.TestCase):
     def test_judging(self):
         m=model(night(state='review',results=[result(),result(2,220.,reject='l')],shown=2),phase='work',shown='d1');found=ids(m)
         for ident in ('accept','attempt','compare','attempts','picture-note'):self.assertIn(ident,found)
-        self.assertEqual([r['snr'] for r in find(m,'attempts')['rows']],['200','220 (+10 %)']);self.assertEqual(find(m,'m-exposure')['value'],'3,0 мин');self.assertEqual(find(m,'accept')['label'],'Приеми опит 2')
+        self.assertEqual([r['snr'] for r in find(m,'attempts')['rows']],['200','220 (+10 %)']);self.assertEqual(find(m,'m-exposure')['value'],'3,0 мин');self.assertEqual(find(m,'accept')['help'],'Приеми опит 2')
     def test_words_of_an_attempt(self):
         words=lambda count,groups=1,**values:view.settings_words(engine.settings(values),count,groups)
         self.assertEqual(words(20),'winsorized 3/3');self.assertEqual(words(5),'процентно 0,2/0,1');self.assertEqual(words(300,3,sReject='p',feather=20),'GESDT 0,3/0,05 · 3 групи (процентно, преливане 20 px)');self.assertEqual(words(20,reject='none',framing='min'),'без отхвърляне · само общото поле')

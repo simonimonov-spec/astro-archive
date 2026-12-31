@@ -128,7 +128,7 @@ class Controller:
         self.state.update(groups=[self.new_day(k,v) for k,v in sorted(groups.items(),key=lambda kv:str(kv[0]))],
                           asked=list(ids),source=source,excluded=excluded,alone=alone,selected='',phase='settings',graph=[],look='whole')
         self.old=None;self.save();self.publish()
-        return dict(message='Настрой и натисни „Стартирай“.')
+        return dict(message='Настрой и натисни „Старт“.')
     @staticmethod
     def new_day(key,rows,**extra):
         rows=sorted(rows,key=lambda r:(str(r.get('observed') or ''),str(r.get('name') or '')));exposures={r.get('exposure') for r in rows}
