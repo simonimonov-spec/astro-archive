@@ -110,7 +110,7 @@ def run(catalog, plan, options, cancel, progress):
             progress(done, max(1, total), f'{item["object"]} ({number}/{len(chosen)}): {text}')
         outcomes = []
         if frames:
-            outcomes.append(catalog.import_files(frames, cancel, step, forced_archive=options['archive']))
+            outcomes.append(catalog.import_files(frames, cancel, step, forced_archive=options['archive'], gather=True))
         fits_results = [p for p in results if Path(p).suffix.lower() in FITS]
         pictures = [p for p in results if Path(p).suffix.lower() not in FITS]
         if fits_results:

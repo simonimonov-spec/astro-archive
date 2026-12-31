@@ -271,7 +271,7 @@ class Watcher:
                 offered.append(dict(path=path, signature=layouts.signature(os.stat(path))))
             except OSError:
                 continue
-        result = self.catalog.import_files(paths, cancel, progress, forced_archive=watch.get('archiveId'))
+        result = self.catalog.import_files(paths, cancel, progress, forced_archive=watch.get('archiveId'), gather=True)
         failed = {e['path'] for e in result['errors']}
         plan = dict(kind=watch['kind'], root=watch['path'], label=watch['path'])
         source = importer.register(self.catalog, plan)

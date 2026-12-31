@@ -14,7 +14,7 @@ from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QMimeDat
 from PySide6.QtGui import QColor, QCursor, QDrag, QGuiApplication, QIcon, QImage, QPalette, QPixmap, QShortcut, QTransform
 from PySide6.QtWidgets import (QAbstractItemView, QFrame, QSizePolicy, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QProgressBar, QSplitter, QStackedWidget, QTabBar, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
-from Interface import archive_signs as signs, icons, theme
+from Interface import archive_signs as signs, calibration_view, icons, theme
 from Interface.archive_list import (ALBUM, ASKED, COLUMNS, EXTRA, LEVELS, NUMBERS, PICTURE, PLACE, SIZES, TITLES, VIEWS, WORDS, Preview, Rows, drag_picture,
                                     exposure_text, modified, natural, shown, size_text, toggled)
 from Interface.archive_path import Path as Crumbs
@@ -22,7 +22,7 @@ from Interface.rail import plain, quiet
 from Interface.startup import Bars
 from Interface.translate import tr
 from Interface.worker import background, frame_path, settle
-from Backend.Archive import kinds
+from Backend.Archive import calibration, kinds
 from Backend.Archive.foreign import is_foreign
 
 CLIP = 'application/x-astro-archive-clip'  # marks what was copied here on the Windows clipboard
@@ -89,6 +89,7 @@ class ArchivePanel(QWidget):
         self.here, self.level = 'files', None  # what the open folder holds, and what the list has columns for (a key of LEVELS)
         self.sums, self.facts, self.stacks = {}, {}, {}  # the totals of the open folder, what is known of its folders, the last stack of each object
         self.inside = None  # {night's folder: its frames}, for the album of an object
+        self.needed = None  # the folder the row of the calibration frames was asked for
         self.widths, self.fitting = {}, False  # the columns' widths the user gave, by level; the panel itself changes them now
         self.pictures, self.followed = {}, None  # the small pictures made already; the folder the tree was opened to
         self.note = ''  # said in the footer until the next choice or folder, also when the list is read again meanwhile
@@ -141,6 +142,7 @@ class ArchivePanel(QWidget):
         import_menu.addAction('История…', lambda: source_import.history(self))
         import_menu.addSeparator()
         import_menu.addAction('Наблюдавани папки…', self.watch_folders)
+        import_menu.addAction('Премести калибрационните кадри…', self.gather_calibration)
         self.b_import.setMenu(import_menu)
         self.b_import.setPopupMode(QToolButton.InstantPopup)
         self.b_cut, self.b_copy, self.b_paste = flat('cut', 'Изрежи'), flat('copy', 'Копирай'), flat('paste', 'Постави')
@@ -238,6 +240,8 @@ class ArchivePanel(QWidget):
         lay.addLayout(top)
         self.anchor_host = QVBoxLayout()  # plugins' strips beside the archive's location (e.g. a shared archive)
         self.anchor_host.setSpacing(0)
+        self.needs = calibration_view.Needs(lambda archive, relative: self.go(archive, relative.rpartition('/')[0]))
+        lay.addWidget(self.needs)
         lay.addLayout(self.anchor_host)
         lay.addWidget(line())
         lay.addLayout(bar)
@@ -475,7 +479,7 @@ class ArchivePanel(QWidget):
             for e in entries:
                 if e['kind'] == 'folder':
                     child = QTreeWidgetItem([signs.shown_name(e)])
-                    child.setIcon(0, signs.icon(signs.role(self._settings(archive), e), 14, signs.night_of(e)))
+                    child.setIcon(0, signs.icon(signs.branch(self._settings(archive), e), 14, signs.night_of(e)))
                     child.setData(0, Qt.UserRole, (archive, e['relativePath']))
                     child.addChild(QTreeWidgetItem(['…']))
                     item.addChild(child)
@@ -530,6 +534,8 @@ class ArchivePanel(QWidget):
             self._stop_looking()
         before, other = self.entries, archive != self.archive
         self.archive, self.relative = archive, relative
+        if (archive, relative) != self.needed:
+            self.needs.fill([])
         if other:  # at once: nothing of the old archive may be chosen while the new one is read
             self.entries = []
             self.fill()
@@ -572,6 +578,7 @@ class ArchivePanel(QWidget):
                 self.history.visited(archive,relative,self.address_text,history_delta)
                 self._ways()
                 self._follow()
+                self._calibrate()
                 if self.view in ALBUM and self.here == 'nights' and self.inside is None:  # the view was changed meanwhile
                     self.go(archive, relative, quiet=True)
 
@@ -597,7 +604,42 @@ class ArchivePanel(QWidget):
         """What a folder holds, a key of LEVELS."""
         folders = [e for e in entries if e['kind'] == 'folder']
         role = folders and icons.archive_role(self._settings(archive), folders[0]['relativePath'])
-        return {'object': 'objects', 'day': 'nights'}.get(role, 'folders') if 2 * len(folders) >= len(entries) and folders else 'files'
+        if role == 'conditions':
+            role = signs.role(self._settings(archive), folders[0]).replace('telescope', 'flat')
+        return {'object': 'objects', 'day': 'nights', 'dark': 'dark', 'flat': 'flat', 'bias': 'bias'}.get(role, 'folders') if 2 * len(folders) >= len(entries) and folders else 'files'
+
+    def _calibrate(self):
+        """The row above a night: which dark, flat and bias frames there are for it."""
+        self.needed = place = self.archive, self.relative
+        archives = self.app.settings.value['archives']
+        if self.here != 'files' or self.archive == calibration.home(archives) or self.archive not in {a['id'] for a in calibration.own(archives)}:
+            return self.needs.fill([])
+        background(lambda: calibration.needs(self.app.catalog, *place), lambda found: self.needed == place and self.needs.fill(found))
+
+    def gather_calibration(self):
+        """The dark, flat and bias frames under „Неизвестен обект“ go to „Калибрация“; Ctrl+Z brings them back."""
+        archives = self.app.settings.value['archives']
+        source = self.archive if self.archive in {a['id'] for a in calibration.own(archives)} - {calibration.home(archives)} else None
+        count = len(calibration.waiting(self.app.catalog, source)) if source else 0
+        if not count:
+            return QMessageBox.information(self, 'Калибрация', 'В този архив няма dark, flat и bias под „Неизвестен обект“.')
+        if QMessageBox.question(self, 'Калибрация', f'Калибрационни кадри под „Неизвестен обект“: {count}\n\nДа ги преместя ли в архива „Калибрация“? Може да се върне с Ctrl+Z.') != QMessageBox.Yes:
+            return
+        if not calibration.home(archives) and not calibration_view.make(self.app, self, source):
+            return
+        self.stopped = False
+        self.footer.setText('Преместване…')
+        def work():
+            plan = self.wait(self.app.task('archive', 'Калибрация', lambda cancel, progress: self.app.archive_editor.gather_calibration(source, cancel, progress), 'important'), stoppable=True)
+            return self.wait(self.app.call('archive.metadata.commit', dict(token=plan['token'], confirmed=True)), stoppable=True)
+        def done(result):
+            self.load()
+            self.record_move(result, f'преместване: {count}')
+        def failed(error):
+            self.load()
+            if not self.stopped:  # stopped: everything done so far was put back
+                QMessageBox.warning(self, 'Калибрация', error)
+        background(work, done, failed)
 
     def _nights(self, archive, entries):
         """The frames in each of these folders, by the records alone."""
@@ -734,7 +776,12 @@ class ArchivePanel(QWidget):
             return info.get('observed') or ''
         if key == 'size':
             return e.get('bytes') or 0
+        if key in ('gain', 'offset', 'held'):
+            return natural(calibration.read(e['name'])[key].replace('−', '-')) if folder else []
         return {'filter': lambda: info.get('filter', ''), 'modified': lambda: modified(e), 'type': lambda: self.type_of(e)}.get(key, lambda: natural(e.get('displayName', '')))()
+
+    def name_of(self, e):
+        return calibration_view.short(e['name']) if self.level == 'dark' and e['kind'] == 'folder' and self.view == 'details' else signs.shown_name(e)
 
     def text(self, e, at):
         """What stands in a column, by its number."""
@@ -743,7 +790,11 @@ class ArchivePanel(QWidget):
         key = COLUMNS[at][0]
         folder, info = e['kind'] == 'folder', e.get('info') or {}
         if key == 'name':
-            return signs.shown_name(e)
+            return self.name_of(e)
+        if key in ('gain', 'offset', 'held'):
+            return calibration.read(e['name'])[key] if folder else ''
+        if key == 'last' and self.level in ('dark', 'bias'):  # taken by day: no night to name
+            return signs.day_name(self.facts.get(e['relativePath'], {}).get('taken'))
         if key in ('nights', 'frames'):
             return str(self._value(e, key) or '')
         if key == 'time':
@@ -866,7 +917,7 @@ class ArchivePanel(QWidget):
         self.rows = rows
         self.details.setColumnHidden(len(COLUMNS), not self.found)
         for i, e in enumerate(rows):  # an item has its number and its name; the rest is found by Rows for what is in sight
-            name = e['displayName'] if e['kind'] == 'group' else signs.shown_name(e)
+            name = e['displayName'] if e['kind'] == 'group' else self.name_of(e)
             item, at = (QListWidgetItem(name), ()) if tiles else (QTreeWidgetItem([name]), (0,))  # only the view in sight is filled; set_view() fills the other
             item.setData(*at, Qt.UserRole, i)
             if e['kind'] == 'group':
@@ -1180,10 +1231,10 @@ class ArchivePanel(QWidget):
         else:
             sums, folders = self.sums or {}, sum(e['kind'] == 'folder' for e in self.entries)
             files = len(self.entries) - folders
-            words = {'objects': ('обект', 'обекта'), 'nights': ('нощ', 'нощи')}.get(self.here, ('папка', 'папки'))
+            words = {'objects': ('обект', 'обекта'), 'nights': ('нощ', 'нощи'), 'dark': ('експозиция', 'експозиции')}.get(self.here, ('папка', 'папки'))
             good = self.here == 'files' and sum(self.decisions.get(e.get('id')) == 'approved' for e in self.entries)
             parts = [folders and signs.count(folders, *words), files != sums.get('frames') and files and signs.count(files, 'файл', 'файла'),
-                     sums.get('frames') and signs.count(sums['frames'], 'кадър', 'кадъра'), sums.get('exposure') and signs.span(sums['exposure']),
+                     sums.get('frames') and signs.count(sums['frames'], 'кадър', 'кадъра'), sums.get('exposure') and self.here not in kinds.CALIBRATION and signs.span(sums['exposure']),
                      self.here in ('nights', 'files') and (sums.get('info') or {}).get('filter'), good and f"{tr('одобрени')} {good}"]
             text = ' · '.join(part for part in parts if part) or tr('Празна папка')
         if chosen:

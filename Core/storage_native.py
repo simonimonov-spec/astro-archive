@@ -202,6 +202,8 @@ def destinations(layout, items):
     (meta, name). Returns a list of "/"-separated paths, None where Python must compute the path
     (Backend/Archive/structure.py destinations())."""
     out = [None] * len(items)
+    if any(level.get('only') for level in layout.get('levels') or []) or any('conditions' in formula for formula in _formulas(layout)):
+        return out  # the layout of the calibration frames is known only to Python
     # Only the headers the layout can read go to Rust: those of the derived fields and those a
     # formula names. The others cannot change a path, and FITS headers are long.
     wanted = _HEADERS | {key for formula in _formulas(layout) for key in re.findall(r'\{([^{}:]{1,200})', formula)}

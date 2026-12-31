@@ -9,7 +9,7 @@ from Backend.Archive.foreign import is_foreign
 from Backend.Archive.catalog import Catalog
 from Backend.Archive.editing import ArchiveEditor
 from Backend.Archive.structure import schema,validate,FIELDS
-from Backend.Archive import formats, templates
+from Backend.Archive import calibration, formats, templates
 from Backend.Fits.images import FITS
 from Backend.Analysis.quality import Quality
 from Backend.Imaging.viewer import Viewer
@@ -433,15 +433,30 @@ class App:
         row=next((a for a in self.settings.value['archives'] if a.get('id')==ident),None)
         if row is None or row.get('sharedSource') or row.get('ownerPlugin') or str(ident).startswith(('shared-','plugin-')):return True
         return bool(self.catalog.shared_sources and self.catalog.shared_sources.get(ident))
-    def import_route(self,forced,kind,cache):
+    def import_route(self,forced,kind,cache,gather=False):
         """(archiveId, layout) for one previewed file, routed like the import; None when it cannot be
         routed (the import reports that error). Foreign archives get no layout, so nothing is missing."""
         if kind not in cache:
-            try:ident=forced or archive_model.archive_for(self.settings.value['archives'],kind)
+            archives=self.settings.value['archives'];library=calibration.home(archives) if kind in calibration.CALIBRATION else None
+            try:ident=library if library and (not forced or gather and forced in {a['id'] for a in calibration.own(archives)}) else forced or archive_model.archive_for(archives,kind)
             except ValueError:ident=None
             known=ident and any(a.get('id')==ident for a in self.settings.value['archives'])
             cache[kind]=(ident,schema(self.settings,ident) if known and not self.foreign_archive(ident) else None) if ident else None
         return cache[kind]
+    def create_calibration(self,folder,name='Калибрация'):
+        """The archive „Калибрация“: in the folder itself when it is empty, else in a new one inside it."""
+        place=self.known_folder(folder)
+        if any(place.iterdir()):place=place/name
+        made=not place.exists();place.mkdir(exist_ok=True)
+        record=archive_model.normalize(dict(id='a-'+uuid.uuid4().hex[:10],name=name,type='frames',path=str(place),template='calibration',
+                                            structure=copy.deepcopy(templates.TEMPLATES['calibration']['structure'])))
+        try:self.save_settings(dict(archives=[*copy.deepcopy(self.settings.value['archives']),record]))
+        except Exception:
+            if made:
+                try:place.rmdir()  # only while it is empty
+                except OSError:pass
+            raise
+        return record['id']
     @staticmethod
     def image_files(folder,cancel):
         """Images in a folder and its subfolders, without hidden folders and links."""
@@ -924,7 +939,7 @@ class App:
                         previews.put_back(p['token'],entry)
                         raise
                 def run(c,r):
-                    try:result=self.catalog.import_files(paths,c,r,forced_archive=entry['archiveId'],context=entry.get('context') or None,tags=chosen,mode=p.get('mode'),placements=places)
+                    try:result=self.catalog.import_files(paths,c,r,forced_archive=entry['archiveId'],context=entry.get('context') or None,tags=chosen,mode=p.get('mode'),placements=places,gather=not entry.get('target'))
                     finally:
                         # The native picker uses original files, never delete their enclosing session.
                         if 'indices' not in p:self.clear_drops(paths)
@@ -974,12 +989,12 @@ class App:
                     found,source=collect(cancel,progress)
                     if not found:raise ValueError('Няма изображения за внасяне.')
                     context=tag_model.clean_context(p.get('context'))
+                    target=str(p.get('targetRelativePath') or '').replace('\\','/').strip('/') if p.get('archiveId') else ''  # a folder chosen by hand
                     progress(0,1,'Преглед на кадрите');routes={}
-                    groups=tag_model.preview_groups(found,context=context,route=lambda kind:self.import_route(p.get('archiveId'),kind,routes))
+                    groups=tag_model.preview_groups(found,context=context,route=lambda kind:self.import_route(p.get('archiveId'),kind,routes,not target))
                     # What the UI may offer per reached archive: copy/move. Manual placement follows `missing`
                     # per file, which foreign archives never report.
                     targets={ident:dict(move=self.catalog.import_mode(ident,'move')=='move' and not self.foreign_archive(ident)) for ident in {r[0] for r in routes.values() if r}}
-                    target=str(p.get('targetRelativePath') or '').replace('\\','/').strip('/') if p.get('archiveId') else ''
                     mismatches=self.paste_mismatches(p['archiveId'],target,found) if target else []
                     return dict(token=previews.add(found,p.get('archiveId'),context,target or None),source=source,count=len(found),groups=groups,targets=targets,
                                 target=target,mismatches=mismatches[:100],mismatchCount=len(mismatches))
@@ -994,11 +1009,11 @@ class App:
                         dirs[:]=[d for d in dirs if not d.startswith('.') and not (Path(parent)/d).is_symlink() and not getattr(Path(parent)/d,'is_junction',lambda:False)()]
                         paths.extend(str(within(folder,(Path(parent)/n).relative_to(folder).as_posix())) for n in files if Path(n).suffix.lower() in IMAGES and not (Path(parent)/n).is_symlink() and not n.endswith('.coverage.fits'))
                         progress(len(paths),max(1,len(paths)),'Откриване на файловете за внасяне')
-                    return self.catalog.import_files(paths,cancel,progress,forced_archive=p.get('archiveId'),mode=p.get('mode'))
+                    return self.catalog.import_files(paths,cancel,progress,forced_archive=p.get('archiveId'),mode=p.get('mode'),gather=True)
                 return self.task('archive','Внасяне на папка в архива',import_folder,'important')
             paths=self.dialogs.choose('files',title='Внеси кадри',filetypes=[('Астрономически изображения','*.fit *.fits *.fts *.fz *.png *.jpg *.jpeg *.tif *.tiff')])
             if not paths:return dict(cancelled=True)
-            return self.task('archive','Внасяне в архива',lambda c,r:self.catalog.import_files(list(paths),c,r,forced_archive=p.get('archiveId'),mode=p.get('mode')),'important')
+            return self.task('archive','Внасяне в архива',lambda c,r:self.catalog.import_files(list(paths),c,r,forced_archive=p.get('archiveId'),mode=p.get('mode'),gather=True),'important')
         if method=='python.archive.query':
             rows=self.catalog.query(p.get('filters',{}),slim=True);return dict(rows=[self.row(r) for r in rows],statistics=self.catalog.totals(rows))
         if method=='python.archive.facets':

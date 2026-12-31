@@ -69,12 +69,12 @@ class BrowseIndex:
         state=self.catalog.index_status(archive)
         return group_details(group,kind,row['meta'] if row else None,building=state['building'],stale=state['stale'])
     def beneath(self,archive,relative=''):
-        """What the sums of the folders directly in `relative` do not hold: {folder: dict(nights, approved, excluded, review, all)}."""
+        """What the sums of the folders directly in `relative` do not hold: {folder: dict(nights, taken, approved, excluded, review, all)}; taken: the date of its last frame."""
         start=relative+'/' if relative else '';found={}
         for rel,row in self.get(archive)['files'].items():
             if not rel.startswith(start) or '/' not in rel[len(start):]:continue
-            one=found.setdefault(start+rel[len(start):].split('/',1)[0],dict(nights=set(),approved=0,excluded=0,review=0,all=0))
-            meta=row['meta'];one['all']+=1;one['nights'].update(n for n in meta.get('sourceNights') or [meta.get('night')] if n)
+            one=found.setdefault(start+rel[len(start):].split('/',1)[0],dict(nights=set(),taken='',approved=0,excluded=0,review=0,all=0))
+            meta=row['meta'];one['all']+=1;one['taken']=max(one['taken'],str(meta.get('observed') or '')[:10]);one['nights'].update(n for n in meta.get('sourceNights') or [meta.get('night')] if n)
         with self.catalog.store.db() as db:  # asked anew: a judgement does not change the records
             for rel,decision in db.execute("SELECT f.relative,d.decision FROM decisions d JOIN files f ON f.id=d.file WHERE f.archive=? AND f.deleted=0 AND f.relative>=? AND f.relative<?",(archive,start,relative+'0' if relative else '\U0010ffff')):
                 one=found.get(start+rel[len(start):].split('/',1)[0])

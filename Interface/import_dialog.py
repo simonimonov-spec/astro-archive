@@ -15,11 +15,11 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QDrag
 from PySide6.QtWidgets import (QAbstractItemView, QDialogButtonBox, QFormLayout, QLineEdit, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QMessageBox,
                                QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
-from Backend.Archive import kinds
+from Backend.Archive import calibration, kinds
 from Backend.Archive.foreign import is_foreign
 from Backend.Archive.structure import FIELDS, MANUAL_LIMIT, destination, fields, missing, render, schema
 from Backend.Fits.images import component
-from Interface import archive_signs as signs, icons
+from Interface import archive_signs as signs, calibration_view, icons
 from Interface.archive_create import segment
 from Interface.archive_panel import line
 from Interface.worker import background
@@ -309,7 +309,7 @@ class ImportDialog(QDialog):
         lay.addWidget(self.transfer_info)
         lay.addWidget(line())
         lay.addLayout(foot)
-        self.source_params = {}
+        self.source_params, self.library = {}, None  # the archive of the calibration frames, when it is another one
         self._archive_changed()
         self.archive.currentIndexChanged.connect(self._archive_changed)
         if paths:
@@ -406,7 +406,12 @@ class ImportDialog(QDialog):
     def _show(self, result):
         self.token = result['token']
         self.files = {f['index']: dict(f) for group in result['groups'] for f in group['files']}
+        library = calibration.home(self.app.settings.value['archives'])
+        self.library = self.app.settings.archive(library) if library and library != self.archive_id() else None
         self._build_tree()
+        if calibration_view.offer(self.app, self, self.archive_id(), sum(bool(f.get('calibration')) for f in self.files.values())):
+            self.source_params = dict(fromToken=self.token, indices=list(self.files))
+            self.preview()
 
     def _clear_undo(self):
         self.history.clear()
@@ -419,7 +424,7 @@ class ImportDialog(QDialog):
 
     def _snapshot(self):
         # Keep only preview data, never Qt objects or copies of image/header data.
-        folders = [(path, getattr(node, 'values', ()), node.isExpanded())
+        folders = [(path, getattr(node, 'values', None), node.isExpanded())
                    for path, node in self.folders.items()]
         selected = {getattr(item, 'path_parts', item.data(0, Qt.UserRole))
                     for item in self.table.selectedItems()}
@@ -504,7 +509,7 @@ class ImportDialog(QDialog):
             tag.setEnabled(folder.count > 0)
             tag.triggered.connect(lambda: self._tag_folder(folder))
             menu.addSeparator()
-        if self.levels:
+        if self.levels and (folder is None or hasattr(folder, 'values')):
             parent = folder
             if folder is not None and len(folder.path_parts) == len(self.levels):
                 parent = folder.parent()
@@ -686,7 +691,7 @@ class ImportDialog(QDialog):
         folder.path_parts = prefix
         folder.count = 0
         folder.setText(1, '0 кадъра')
-        if self.levels:
+        if self.levels and values is not None:  # not in the branch of the calibration frames: it orders itself
             folder.values = values
             flags = Qt.ItemIsEnabled | Qt.ItemIsDropEnabled
             if len(prefix) > 1:
@@ -698,7 +703,12 @@ class ImportDialog(QDialog):
 
     def _sign(self, folder):
         """A folder gets the sign of what it holds: a telescope, the kind of its object, the Moon of its night."""
-        values = getattr(folder, 'values', [])
+        values = getattr(folder, 'values', None)
+        if values is None and self.levels:
+            depth = len(folder.path_parts) - 1
+            e = dict(kind='folder' if depth else 'archive', name=folder.path_parts[-1], relativePath='/'.join(folder.path_parts[1:]))
+            return folder.setIcon(0, signs.icon(signs.branch(self.library, e), 16, signs.night_of(e)))
+        values = values or []
         field, value = (self.levels[len(values) - 1].get('field'), values[-1]) if 0 < len(values) <= len(self.levels) else ('', '')
         kind, night = 'folder', ''
         if field == 'object':
@@ -708,18 +718,18 @@ class ImportDialog(QDialog):
             kind, night = field, str(value or '') if field == 'night' else ''
         folder.setIcon(0, signs.icon(kind, 16, night))
 
-    def _folder_for(self, parts, meta, name):
+    def _folder_for(self, parts, meta, name, gathered=False):
         parent = self.table.invisibleRootItem()
         values = None
         for depth in range(1, len(parts) + 1):
             prefix = parts[:depth]
             if prefix not in self.folders:
                 # Use underlying values, not rendered labels such as "Наблюдателна нощ …".
-                if self.levels and values is None:
+                if self.levels and values is None and not gathered:
                     data = fields(meta, name, styled='style' in self.layout_spec,
                                   formula=''.join(level['formula'] for level in self.levels))
                     values = [data.get(level.get('field')) for level in self.levels]
-                self._add_folder(parent, prefix, values[:depth] if values else [])
+                self._add_folder(parent, prefix, None if gathered else values[:depth] if values else [])
             parent = self.folders[prefix]
         return parent
 
@@ -749,11 +759,17 @@ class ImportDialog(QDialog):
             label = tag['label']
         item.setText(2, label)
         item.setToolTip(2, label)
-        path = self._path(meta, f['name']) if self.layout_spec else Path(f['name'])
-        self._attach(item, self._folder_for(path.parts[:-1], meta, f['name']))
+        # A dark, flat or bias goes to its own archive, until it is given another place here.
+        layout, gathered = self.layout_spec, bool(self.library and f.get('archiveId') == self.library['id'] and not meta['manual'])
+        if gathered:
+            layout = self.library['structure']
+            path = Path(self.library['name']) / destination(self.app.settings, self.library['id'], meta, f['name'], layout)
+        else:
+            path = self._path(meta, f['name']) if layout else Path(f['name'])
+        self._attach(item, self._folder_for(path.parts[:-1], meta, f['name'], gathered))
         item.setToolTip(0, str(path))
-        if self.layout_spec:
-            f['missing'] = missing(dict(self.layout_spec, style=self.layout_spec.get('style', 'tree')), meta, f['name'])
+        if layout:
+            f['missing'] = missing(dict(layout, style=layout.get('style', 'tree')), meta, f['name'])
         pending = f['missing']
         status = 'Липсва: ' + ', '.join(FIELDS[k] for k in pending) if pending else (
             'Ръчно подреден' if meta['manual'] else 'Готов')

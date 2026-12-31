@@ -75,6 +75,7 @@ def archive_for(archives:list,kind:str)->str:
     wanted=KINDS.get(kind)
     for a in archives:
         if a.get('type')!=wanted or a.get('hidden') or a.get('ownerPlugin') or a.get('sharedSource'):continue
-        if a.get('storage','folder') not in ('folder','program') or not a.get('path'):continue
+        if a.get('storage','folder') not in ('folder','program') or not a.get('path') or a.get('template')=='calibration':continue
         return a['id']
+    if kind in ('dark','flat','bias'):raise ValueError('Няма архив за dark, flat и bias. Създай го от „Нов архив“ › „Калибрация“.')
     raise ValueError('Няма архив за '+{'frame':'кадри','stack':'стакове','photo':'снимки'}.get(kind,str(kind))+'. Създай архив от Настройки.')

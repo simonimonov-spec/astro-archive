@@ -170,7 +170,7 @@ class NewPage(QWidget):
 
     def _template(self, *_):
         t = self.template()
-        self.name.setText(t['name'] if 'архив' in t['name'].casefold() else f"Архив на {t['name'].casefold()}")
+        self.name.setText(t['name'] if 'архив' in t['name'].casefold() or t.get('id') == 'calibration' else f"Архив на {t['name'].casefold()}")
         accepts = t.get('accepts') or list(formats.GROUPS)
         for key, box in self.formats.items():
             box.blockSignals(True)
@@ -195,6 +195,7 @@ class NewPage(QWidget):
         """Example files placed by the template's layout, as a tree; '!' where a format lacks a field."""
         self.tree.clear()
         analyses = self.template().get('id') == 'analyses'  # laid out by the tools themselves: kind → object → format
+        library = self.template().get('id') == 'calibration'  # camera → kind → what they were taken with
         try:
             if analyses:
                 from Backend.Analysis import saved
@@ -218,6 +219,8 @@ class NewPage(QWidget):
                     nodes[key] = QTreeWidgetItem([part])
                     if last:
                         role = 'link' if analyses and '/Кадри/' in path else 'analysis' if analyses and part.endswith('.json') else kinds.file_kind(part)
+                    elif library:
+                        role = signs.branch(dict(type='frames', structure=self.template()['structure']), dict(kind='folder', name=part, relativePath=key[1:]))
                     else:
                         role = 'folder' if analyses else ('telescope', kinds.object_kind(part), 'night', 'folder')[min(depth, 3)]
                     nodes[key].setIcon(0, signs.icon(role, 16, part[-10:]))

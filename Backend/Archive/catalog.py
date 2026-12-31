@@ -975,8 +975,10 @@ class Catalog:
     def refuse_reference_source(self,source):
         """A reference archive never points into an archive folder or the program's data folder."""
         if self.source_cleanup.protected(Path(source).resolve()):raise ValueError('Файлът вече е в архив или в папката на програмата.')
-    def import_files(self,paths,cancel,progress,forced_archive=None,context=None,tags=None,mode=None,placements=None,checkpoint=None):
-        from Backend.Archive import tags as tag_model
+    def import_files(self,paths,cancel,progress,forced_archive=None,context=None,tags=None,mode=None,placements=None,checkpoint=None,gather=False):
+        """``gather``: a dark, flat or bias meant for an ordinary archive goes to the one for calibration, if there is one,
+        unless its place was chosen by hand. Without ``forced_archive`` it always does."""
+        from Backend.Archive import calibration,tags as tag_model
         from Core import storage_native
         from Backend.Archive.structure import clean_manual
         placements={str(Path(k)):v for k,v in (placements or {}).items()}
@@ -985,6 +987,8 @@ class Catalog:
         imported=[];duplicates=[];errors=[];context=context or {};tags={str(Path(k)):v for k,v in (tags or {}).items()};touched=set();shared_touched=set();verified_sources={}
         sources={row['id']:row.get('sharedSource') for row in self.settings.value['archives']}
         batch=ImportBatch(self,self.put_many,imported,errors,touched,originals,copies,1 if checkpoint else 500)
+        library=calibration.home(self.settings.value['archives'])
+        ordinary={a['id'] for a in calibration.own(self.settings.value['archives'])} if gather and not checkpoint else set()
         # One pass over incoming frames, plus a verification pass for move mode.
         # Jobs marks the task 100% only after the catalog and history are committed.
         total=len(paths)
@@ -1088,8 +1092,13 @@ class Catalog:
                     try:
                         if 'error' in ready:raise ValueError(ready['error'])
                         m=ready['meta'];fingerprint=ready['fingerprint']
-                        archive=forced_archive or archive_for(self.settings.value['archives'],m['kind'])
-                        reached.add(archive)
+                        found=calibration.kind_of(m,source.name,source.parts[:-1]) if library else None
+                        gathered=found and str(source) not in placements and (forced_archive in ordinary or not forced_archive)
+                        if forced_archive==library and library and not found:raise ValueError('В този архив влизат само dark, flat и bias.')
+                        archive=library if gathered else forced_archive or archive_for(self.settings.value['archives'],m['kind'])
+                        told=archive==library and m['kind']!=found  # the header is silent: what the name says is kept beside the file
+                        if told:m['kind']=found
+                        reached.update(filter(None,(archive,forced_archive)))
                         self.check_format(archive,source)
                         if foreign.is_foreign(archive):outgoing.setdefault(archive,[]).append((source,m));continue
                         if self.shared_sources and (sources.get(archive) or self.shared_sources.get(archive)):
@@ -1112,7 +1121,8 @@ class Catalog:
                             self.source_cleanup.refuse(source,referenced)
                         with self.operation_lock:
                             if (batch.seen(archive,fingerprint) or (archive,fingerprint) in planned_fingerprints or self.duplicate(archive,source,fingerprint,lookup)
-                                or self.packed_twin(source,[archive],packed,m.get('observed'),lookup)):
+                                or self.packed_twin(source,[archive],packed,m.get('observed'),lookup)
+                                or gathered and forced_archive and (self.duplicate(forced_archive,source,fingerprint,lookup) or self.packed_twin(source,[forced_archive],packed,m.get('observed'),lookup))):
                                 duplicates.append(str(source));continue
                             for key in ('object','telescope','night'):
                                 if context.get(key):m[key]=context[key]
@@ -1140,6 +1150,7 @@ class Catalog:
                             if not isinstance(extra,dict):raise ValueError('Невалидни придружаващи метаданни.')
                             if source.suffix.lower() not in FITS:extra.setdefault('created',m.get('created'))
                             if context:extra.update({k:m[k] for k in ('object','telescope','night','sourceFiles','sourceNights','kind','provenanceOverride','sourceStackCount','telescopes','sourceStacks','combination','processing') if k in m})
+                            if told:extra['kind']=found
                             if file_tag:extra['tag']=file_tag
                             if chosen:extra['manual']=chosen;extra['manualSort']=True
                             if not checkpoint:

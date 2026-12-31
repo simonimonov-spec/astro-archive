@@ -77,12 +77,22 @@ def role(archive, e):
     if e['kind'] not in ('folder', 'archive'):
         return kinds.file_kind(e['name'], e['kind'] if e['kind'] in ('link', 'analysis') else (e.get('info') or {}).get('kind') or '', e['relativePath'].split('/')[:-1])
     level = icons.archive_role(archive, e['relativePath'], e['kind'])
+    if level in ('kind', 'conditions'):  # of a dark, a flat or a bias
+        parts = e['relativePath'].split('/')
+        kind = next((k for k in kinds.CALIBRATION if k == parts[1].lower()), 'folder')
+        return 'telescope' if kind == 'flat' and len(parts) == 3 else kind
     if level == 'object':
         kind = kinds.object_kind(e['name'])
         return kind if kind != 'unknown' else kinds.object_kind((e.get('info') or {}).get('object'))
     if level == 'day':
         return 'night' if kinds.moon(night_of(e)) else 'folder'
     return level if level in KINDS or level.startswith('archive') else 'folder'
+
+
+def branch(archive, e):
+    """The sign of a folder in a tree: there the folders inside „Dark“ and „Bias“ are plain ones."""
+    kind = role(archive, e)
+    return 'folder' if kind in kinds.CALIBRATION and e['relativePath'].count('/') > 1 else kind
 
 
 def word(kind, name=''):
@@ -101,6 +111,15 @@ def night_name(iso, year=True):
         return str(iso or '')
     first, second = tr(MONTHS[a.month - 1]), tr(MONTHS[b.month - 1])
     return (f'{a.day}/{b.day} {first}' if a.month == b.month else f'{a.day} {first}/{b.day} {second}') + (f' {a.year}' if year else '')
+
+
+def day_name(iso):
+    """5 сеп 2026"""
+    try:
+        day = dt.date.fromisoformat(str(iso or '')[:10])
+    except ValueError:
+        return str(iso or '')
+    return f'{day.day} {tr(MONTHS[day.month - 1])} {day.year}'
 
 
 def shown_name(e):

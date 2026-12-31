@@ -65,6 +65,7 @@ def preview_groups(paths, layout=None, context=None, route=None):
     A file that cannot be routed gets ``archiveId`` None and no ``missing``."""
     from pathlib import Path
     from Backend.Fits.images import metadata
+    from Backend.Archive.calibration import kind_of
     from Backend.Archive.structure import missing
     groups = {}
     for index, path in enumerate(paths):
@@ -72,6 +73,10 @@ def preview_groups(paths, layout=None, context=None, route=None):
             meta = metadata(Path(path))
         except Exception:  # unreadable files still get a row; the import reports them later
             meta = {}
+        calibration = kind_of(meta, Path(path).name, Path(path).parts[:-1]) if meta else None
+        kind = calibration or meta.get('kind')  # when the header is silent, the name says it, as in the import
+        if calibration:
+            meta['kind'] = calibration
         night = str(meta.get('night') or 'Неизвестна нощ')
         obj = str(meta.get('object') or 'Неизвестен обект')
         telescope = str(meta.get('telescope') or '')
@@ -80,8 +85,8 @@ def preview_groups(paths, layout=None, context=None, route=None):
         group['stack'] = group['stack'] and meta.get('kind') == 'stack'
         target, file_layout = None, layout
         if route:
-            target, file_layout = route(meta.get('kind')) or (None, None)
-        item = dict(index=index, metadata=meta, name=Path(path).name, exposure=meta.get('exposure'), kind=meta.get('kind'),
+            target, file_layout = route(kind) or (None, None)
+        item = dict(index=index, metadata=meta, name=Path(path).name, exposure=meta.get('exposure'), kind=kind, calibration=calibration,
                     missing=missing(file_layout, meta, Path(path).name, context))
         if route:
             item['archiveId'] = target

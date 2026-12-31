@@ -5,6 +5,7 @@ from collections import Counter
 from pathlib import Path
 from Backend.Foundation.runtime import atomic_json,within,digest,read_json
 from Backend.Fits.images import FITS,IMAGES,numbered,metadata,finite,component,edit_header
+from Backend.Archive import calibration
 from Backend.Archive.structure import destination,validate,preset,schema,FIELDS,render
 from Backend.Archive.assets import internal
 
@@ -299,6 +300,17 @@ class ArchiveEditor:
             items.append(dict(row=row,target=target_path.as_posix(),meta=result,updates=updates))
         items+=self.followers(archive,root,[(path,others,Path(*prefix)/path.name) for path,_,others in chosen],items,as_copy or archive!=target_archive)
         return self.plan_selection(archive,target_archive,root,target_root,items,as_copy,choices or {},cancel,progress)
+
+    def gather_calibration(self,archive,cancel=None,progress=None):
+        """Plan moving the dark, flat and bias frames that stand under „Неизвестен обект“ to the archive for calibration.
+        The files stay as they are; frames placed by hand are left where they are."""
+        target=calibration.home(self.catalog.settings.value['archives'])
+        if not target or archive not in {a['id'] for a in calibration.own(self.catalog.settings.value['archives'])}-{target}:raise ValueError('Няма архив „Калибрация“.')
+        layout=schema(self.catalog.settings,target);items=[]
+        for row in calibration.waiting(self.catalog,archive):
+            items.append(dict(row=row,target=destination(self.catalog.settings,target,row['meta'],Path(row['relative']).name,layout).as_posix(),meta=row['meta'],updates={}))
+        if not items:raise ValueError('Няма калибрационни кадри за местене.')
+        return self.plan_selection(archive,target,self.catalog.root(archive),self.catalog.root(target),items,False,{},cancel,progress)
 
     def create_folder(self,archive,relative,name):
         """An empty folder at one tree level. Its name is the level value (e.g. the object),

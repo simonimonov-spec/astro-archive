@@ -52,6 +52,9 @@ TEMPLATES: dict[str, dict] = {
                        dict(style='type', levels=[], fileFormula='{filename}', fileColumns=['kind', 'size'])),
     'documents': _template('Документи', 'photos', ('documents', 'jpgpng', 'photometry'),
                            dict(style='flat', levels=[], fileFormula='{filename}', fileColumns=['kind', 'size'])),
+    # Dark, flat and bias (Backend/Archive/calibration.py): camera / kind / what they were taken with, and the night of a flat.
+    'calibration': _template('Калибрация', 'frames', ('fits', 'xisf', 'raw'),
+                             _tree([_level('camera'), _level('imagetype', icon='kind'), _level('conditions', icon='conditions'), dict(_night(), only=['flat'])], _FRAME_FILES)),
     # Saved analyses, kind → object → format: quality (.json, .csv, .png, links to the frames) and coverage (.fits map, .png, .json).
     'analyses': _template('Анализи', 'photos', ('fits', 'projects', 'photometry', 'jpgpng', 'documents'),
                           dict(style='flat', levels=[], fileFormula='{filename}', fileColumns=['kind', 'size'])),

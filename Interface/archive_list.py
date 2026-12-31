@@ -13,16 +13,18 @@ from Interface import archive_signs as signs, theme
 from Interface.translate import tr
 
 ASKED, PICTURE = Qt.UserRole + 1, Qt.UserRole + 2  # whether an entry's picture was asked for; the picture
-COLUMNS = [('name', 'Име'), ('nights', 'Нощи'), ('frames', 'Кадри'), ('time', 'Време'), ('clock', 'Час'), ('exposure', 'Експ.'), ('filter', 'Филтър'), ('moon', 'Луна'),
+COLUMNS = [('name', 'Име'), ('nights', 'Нощи'), ('frames', 'Кадри'), ('time', 'Време'), ('clock', 'Час'), ('exposure', 'Експ.'), ('filter', 'Филтър'), ('gain', 'Gain'), ('offset', 'Offset'), ('held', 'Темп.'), ('moon', 'Луна'),
            ('judged', 'Подбор'), ('last', 'Последно'), ('night', 'Нощ'), ('modified', 'Променен'), ('type', 'Тип'), ('size', 'Размер')]
 PLACE = {key: at for at, (key, _) in enumerate(COLUMNS)}
-TITLES = {('objects', 'name'): 'Обект', ('objects', 'filter'): 'Филтри', ('nights', 'name'): 'Нощ'}
+TITLES = {('objects', 'name'): 'Обект', ('objects', 'filter'): 'Филтри', ('nights', 'name'): 'Нощ',
+          ('dark', 'name'): 'Експозиция', ('dark', 'last'): 'Снети', ('bias', 'name'): 'Gain и offset', ('bias', 'last'): 'Снети', ('flat', 'name'): 'Телескоп и филтър', ('flat', 'last'): 'Снети'}
 LEVELS = {'objects': ('name', 'nights', 'frames', 'time', 'filter', 'last'), 'nights': ('name', 'frames', 'time', 'filter', 'moon', 'judged'),
+          'dark': ('name', 'frames', 'gain', 'offset', 'held', 'last'), 'bias': ('name', 'frames', 'last'), 'flat': ('name', 'nights', 'frames', 'last'),
           'files': ('name', 'clock', 'exposure', 'filter', 'judged'), 'folders': ('name', 'frames', 'time', 'last')}  # what a folder holds: the columns it has
 EXTRA = ('night', 'modified', 'type', 'size')  # in every folder, once the user asks for them
 VIEWS = [('details', 'Колони', 20), ('list', 'Списък', 18), ('rows', 'Редове с картинка', 68), ('medium', 'Албум · средни', 130), ('large', 'Албум · големи', 200), ('huge', 'Албум · много големи', 430)]
 ALBUM = ('medium', 'large', 'huge')
-NUMBERS = {'nights', 'frames', 'time', 'exposure', 'size'}  # columns that stand at the right
+NUMBERS = {'nights', 'frames', 'time', 'exposure', 'gain', 'offset', 'held', 'size'}  # columns that stand at the right
 WORDS = {'approved': 'одобрен', 'excluded': 'изключен', 'review': 'за преглед'}
 SIZES = [(16 * 1024, 'Много малки (до 16 KB)'), (1024 ** 2, 'Малки (16 KB – 1 MB)'), (128 * 1024 ** 2, 'Средни (1 – 128 MB)'),
          (1024 ** 3, 'Големи (128 MB – 1 GB)'), (4 * 1024 ** 3, 'Огромни (1 – 4 GB)'), (float('inf'), 'Гигантски (над 4 GB)')]  # Explorer's own
