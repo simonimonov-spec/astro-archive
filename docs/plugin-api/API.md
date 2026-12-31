@@ -152,9 +152,10 @@ Handler връща JSON-съвместим резултат; `message` пока�
 | `input` | `value`, `placeholder`, `maxLength`, `command` |
 | `number` | `value`, `min`, `max`, `step`, `command` |
 | `checkbox` | `value`, `command` |
-| `select` | `value`, `options: [{value, label}]`, `command`, `presentation` с `dropdown` или `segments` (по подразбиране `dropdown`) |
-| `button` | `command`, `tone` |
-| `group` | `children` със същите видове контроли |
+| `select` | `value`, `options: [{value, label}]`, `command`, `presentation` с `dropdown`, `segments` или `beside` – името стои отляво на полето (по подразбиране `dropdown`) |
+| `button` | `command`, `tone`; или вместо `command` – `action: "quick-view"`: програмата отваря „Бърз преглед“ с кадрите от `frames` в същия прозорец; по желание `icon` |
+| `group` | `children` със същите видове контроли, `presentation` с `stacked`, `row` – всички на един ред, или `rail` – в лентата вляво (по подразбиране `stacked`) |
+| `frames` | Кадри от архива с диаграма и таблица; виж „Таблица с кадри“ |
 | `table` | `columns: [{key, label, format}]`, `rows`, `command` при избор на ред |
 | `list` | `items: [{id, label, description?, status?, tone?, disabled?}]`, `command`, `actionLabel`; отделно действие вдясно на всеки ред |
 | `chart` | `chartType` (`line`, `scatter`, `bar`), `series`, `xLabel`, `yLabel` |
@@ -167,6 +168,37 @@ Handler връща JSON-съвместим резултат; `message` пока�
 Няма HTML, JS, `onclick` или произволни адреси в тези описания.
 
 Действието на ред в `list` изпраща `itemId`, а Bridge подава на handler `selected` с текущия разрешен ред. ID са уникални низове до 120 знака: букви, цифри, `:`, `_`, `-`. Не се използва позиционен индекс: премахнат, непознат или изключен ред се отказва. Например `selected['id']` избира точния екип. До 1000 реда; само данни, без изпълним код.
+
+### Лента с бутони
+
+В инструмент (`slot: "tool"`) това, което се прави, стои в лентата вляво, както при инструментите на програмата, а в колоната до нея остават настройките. Лентата е една или няколко групи най-отгоре в документа с `presentation: "rail"`; между групите има черта.
+
+```python
+dict(type='group', id='rail-start', presentation='rail', children=[
+    dict(type='button', id='start', label='Старт', icon='play', tone='primary', command='start', help='Стакова избраните кадри')])
+```
+
+- Децата са само `button`. `label` е дума до 12 знака, под иконата; пълното име е в `help` и се вижда при посочване.
+- `tone`: `primary` – синият, главният бутон; `error`, `success` и `warning` оцветяват иконата.
+- `icon`: `again`, `bring`, `chart`, `close`, `compare`, `copy`, `down`, `eye`, `goal`, `good`, `grid`, `history`, `info`, `keep`, `link`, `login`, `measure`, `note`, `open`, `out`, `pack`, `play`, `plus`, `restore`, `reveal`, `right`, `save`, `stats`, `tick`, `togroup`, `tools`, `trash`, `tree`, `user`, `worst`. Непозната икона се рисува като `more`.
+- `icon` може да има и бутон извън лентата: тогава той е икона с дума, без кутия.
+
+Дали програмата познава лентата, казва `context.inspection("capabilities")["rail"]`. По-стара програма отказва целия документ, затова каталогът предлага такава версия на плъгин в полето `railPackage`.
+
+### Таблица с кадри
+
+`frames` рисува кадри от архива като „Качество на кадрите“: бутони за групите, диаграма и таблица. Програмата я свързва с „Бърз преглед“: кадърът, избран на едното място, се показва и на другото. Номерът, името, отметката и „Подбор“ се добавят от нея и показват решението от архива, без плъгинът да го изпраща.
+
+| Свойство | Значение |
+|---|---|
+| `columns` | до 20: `{key, label, format?, tint?}`; `format`: `text`, `number`, `exposure`, `time` (секунди от 1970 г., показани като час); `tint: true` оцветява клетката с цвета на групата |
+| `rows` | до 10 000: `{id, name, group?, color?, …}`; `id` е този от архива, останалите полета са прости стойности за колоните и осите |
+| `groups` | до 20: `{id, label, color, plain?}`; `plain: true` не оцветява текста |
+| `x`, `y` | осите: `{key, label, format?}`; `format`: `number` или `time` |
+| `value` | `id` на избрания кадър |
+| `command` | изпраща се при избор на кадър, с `selected` – целия ред |
+
+При бърз избор на много кадри плъгинът получава последния. Ново `value` мести избора само когато не е отговор на избор на потребителя. Дали програмата познава `frames`, казва `context.inspection("capabilities")["frames"]`.
 
 ### Снимки само при нужда
 
@@ -254,6 +286,7 @@ API v1 е архитектурен договор, а не ОС изолация
 | `warp` | Локален `image`, крайна обратима хомография `matrix`, `shape: [height,width]` до 1536, `order` 0 или 1, по желание `cval`. Използва съществуващото подравняване. |
 | `show` | `id`; изрично отваря стандартния споделен viewer. Пиксели се четат само след това действие. |
 | `annotate` | `reportId`, `annotations: [{id, warnings: [{type,score,message,severity}]}]`, по желание `present: true`. Типове: `cloud`, `satellite`, `obstruction`; оценка 0–1, текст до 400 знака, тежест `low`, `medium`, `high`. Заменя само предупрежденията на извикващия плъгин. Не приема решение за включване/изключване. Проверява принадлежност към отчета и актуалност на файла. |
+| `decisions` | `ids` (до 5000) → `decisions: {id: "excluded" \| "approved"}` – какво е решено сега, независимо от кого; липсващите нямат решение |
 | `decide` | `decisions: {id: "excluded" \| "approved" \| null}` (до 5000). Иска и отделното разрешение `analysis.decide`. Същото решение като ръчното на потребителя; файловете не се местят и не се трият. Връща `changed` и `before` – решенията отпреди, за връщане. |
 
 `annotate` обновява препоръките и общата диаграма, но никога ръчните решения, архива или оригиналите. `present: true` показва основния резултат вместо активния разширен панел; отказва по време на основен анализ. Резултатът съдържа `decisionsChanged: false`, `originalsChanged: false`. За сигурност това е отделно разрешение от `analysis.read`.
@@ -337,3 +370,22 @@ inspection("register", {reportId, sourceId, targetId}) преизползва с
 - `context.archives("choose-file", {"kind":"report", "title":"Избери отчет"})` отваря собствен диалог за txt/psv/xml/log. `kind:"program"` избира exe. Връща `{ "path": "..." }` или празен път при отказ; само на настолния хост, с `archive.manage`. Плъгинът трябва отделно да провери размера, типа и предназначението на избрания файл. Командата не изпълнява файла и не предоставя пароли или сесии.
 
 Архиви с `managedStructure:true` използват действителните папки при избора на файлове за Инструменти. Първите две нива са филтри, а всяка крайна папка с кадри се избира отделно. FITS датите и астрономическите метаданни не се заменят с имена на папки.
+
+## Архиви на други компютри (`archive.share`)
+
+Програмата държи записите и временните копия (`Backend/Archive/foreign.py`), плъгинът само връзката. Чуждият архив е обикновен архив с номер `remote-…`, който се чете; файлът идва при първото му четене. Всички пътища са в собствената папка на плъгина (`context.storage()`).
+
+| `context.archives(действие, параметри)` | Какво прави |
+|---|---|
+| `share-connect` `{fetch, refresh, send}` | Функциите на плъгина, които програмата вика от свои нишки (долу) |
+| `share-list` | Собствените архиви: `id`, `name`, `kind`, `revision` (число, което расте при всяка промяна) |
+| `share-export` `{archiveId, target}` | Записва каталога в `target`; връща `{root, files: [[ключ, път, размер, mtime]]}` |
+| `share-attach` `{source, name, kind, writable}` | Добавя чужд архив и казва, че компютърът му е достъпен; същият `source` дава същия `id`, с решенията му. Връща `{id, files}`; `files` е `None`, докато няма каталог |
+| `share-sync` `{id, file}` | Обновява записите от получен каталог; записва само разликата |
+| `share-ingest` `{archiveId, path, context}` | Внася получен файл в собствен архив |
+| `share-detach` `{id}` | Маха чуждия архив и копията му |
+| `share-room` `{limit?}` | Мястото за временни кадри: `{limit, used, files}` |
+
+- `fetch(archive, [[ключ, цел, размер, mtime]], cancel, told(байтове, секунди))` – всички файлове или `OSError` с текст за потребителя.
+- `refresh(archive, cancel)` – нов каталог чрез `share-sync`, или `OSError`, ако другият не отговаря.
+- `send(archive, [[път, размер, mtime]], context, cancel, told)` – за всеки файл `{paths, duplicate}` или `{error}`.

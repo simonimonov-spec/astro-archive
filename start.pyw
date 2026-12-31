@@ -119,11 +119,9 @@ def run_window(qt, app, core, session_id, cover):
     translate.install(translate.chosen(app.settings.value.get('preferences')))  # before any window is built
     from PySide6.QtCore import QEventLoop, Qt, QThreadPool, QTimer
     from Interface.main_window import MainWindow
-    from Interface import theme
-    qt.setStyleSheet(theme.STYLE)  # every window and dialog gets the same look, not only the main window
     qt.setEffectEnabled(Qt.UI_General, False)  # Qt fades menus in and unrolls lists in a second window: they blinked
     from Interface import themer
-    themer.apply(app.settings.value.get('preferences'))  # the saved theme, on every window
+    themer.apply(app.settings.value.get('preferences'))  # the look with the saved theme, on every window and dialog
     window = MainWindow(app, History())
     window.prepare_exit = prepare_exit
     window.show()

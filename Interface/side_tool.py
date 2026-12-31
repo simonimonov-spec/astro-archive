@@ -1,19 +1,16 @@
-"""What the tools „Памет“, „Бърз преглед“ and „Отчет за обект“ have in common: the slim top row, a column of
-sections at the left and the picture at the right."""
+"""What the tools „Памет“, „Бърз преглед“ and „Отчет за обект“ have in common: the slim top row, a rail with what
+can be done, a column of settings and the picture at the right."""
 from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QScrollArea, QVBoxLayout, QWidget)
-from Interface.frame import NoWheel, ToolHeader
-from Interface.quality_tool import section
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QVBoxLayout, QWidget
+from Interface import theme
+from Interface.fields import Fields, scrolled
+from Interface.frame import ToolHeader
+from Interface.rail import Rail
 from Interface.worker import background
 
-STYLE = ('QWidget#toolheader{background:#2d2d2d;border-bottom:1px solid #3a3a3a} QWidget#sidetool{background:#1e1e1e}'
-         'QWidget#qleft{background:#252525} QScrollArea{background:#252525;border:none} QFrame#qsection{border-bottom:1px solid #3a3a3a}'
-         'QLabel#qhead{font-weight:600;color:#cccccc} QLabel#muted{color:#9a9a9a}'
-         'QComboBox,QSpinBox,QLineEdit{background:#2a2a2a;border:1px solid #3a3a3a;border-radius:4px;padding:1px 4px}'
-         'QFrame#line{border-radius:4px} QFrame#line[can="true"]:hover{background:#333333} QFrame#line[on="true"]{background:#28456b}')
-BAR = ('QScrollBar:vertical{background:#252525;width:8px;border:none} QScrollBar::handle:vertical{background:#4a4a4a;border-radius:4px;min-height:24px}'
-       'QScrollBar::add-page,QScrollBar::sub-page{background:#252525} QScrollBar::add-line,QScrollBar::sub-line{height:0}')
+STYLE = ('QWidget#sidetool{background:#1e1e1e} QFrame#line{border-radius:4px} QFrame#line[can="true"]:hover{background:#333333}'
+         f'QLabel#name{{color:#d6d6d6}} QLabel#value{{color:{theme.TEXT}}} QLabel#name[none="true"]{{color:#7a7a7a}} QLabel#value[none="true"]{{color:#6a6a6a}}')
 
 
 def gib(n):
@@ -42,33 +39,36 @@ class Line(QFrame):
     def __init__(self, text, value='', colour=None, can=False, tip=''):
         super().__init__()
         self.setObjectName('line')
+        self.setFixedHeight(24)
         row = QHBoxLayout(self)
-        row.setContentsMargins(5, 2, 5, 2)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
         if colour:
             spot = QLabel()
-            spot.setFixedSize(11, 11)
-            spot.setStyleSheet(f'background:{colour};border-radius:2px')
+            spot.setFixedSize(9, 9)
+            spot.setStyleSheet(f'background:{colour};border-radius:4px')  # round: a square one looks like a box to tick
             row.addWidget(spot)
-        self.name, self.value = QLabel(text), muted(value)
+        self.name, self.value = QLabel(text), QLabel()
+        self.name.setObjectName('name')
+        self.value.setObjectName('value')
         row.addWidget(self.name)
         row.addStretch(1)
         row.addWidget(self.value)
         self.setToolTip(tip)
+        self.say(value)
         self.set_can(can)
+
+    def say(self, value):
+        """The number; a row with nothing in it is dim."""
+        self.value.setText(value)
+        for label in (self.name, self.value):
+            label.setProperty('none', value in ('0', ''))
+            label.style().polish(label)
 
     def set_can(self, can):
         self.can = can
         self.setProperty('can', can)
         self.setCursor(Qt.PointingHandCursor if can else Qt.ArrowCursor)
-        self._restyle()
-
-    def set_on(self, on):
-        self.setProperty('on', on)
-        self._restyle()
-
-    def _restyle(self):
-        self.style().unpolish(self)
         self.style().polish(self)
 
     def mousePressEvent(self, event):
@@ -78,7 +78,7 @@ class Line(QFrame):
 
 class SideTool(QWidget):
     status = Signal(str)
-    NAME, WIDTH = '', 1080
+    NAME, WIDTH, NAMES = '', 1080, 60  # NAMES: how wide the names before the fields are
 
     def __init__(self, app, history):
         super().__init__()
@@ -95,19 +95,8 @@ class SideTool(QWidget):
         body = QHBoxLayout()
         body.setSpacing(0)
         outer.addLayout(body, 1)
-        left = QWidget()
-        left.setObjectName('qleft')
-        self.left = QVBoxLayout(left)
-        self.left.setContentsMargins(0, 0, 0, 0)
-        self.left.setSpacing(0)
-        scroll = QScrollArea()
-        scroll.setWidget(left)
-        scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(270)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.verticalScrollBar().setStyleSheet(BAR)
-        body.addWidget(scroll)
+        self.rail, self.left = Rail(), Fields(self.NAMES)
+        body.addWidget(self.rail)
         self.right = QVBoxLayout()
         self.right.setContentsMargins(0, 0, 0, 0)
         self.right.setSpacing(0)
@@ -118,11 +107,9 @@ class SideTool(QWidget):
         self.busy_bar.hide()
         outer.addWidget(self.busy_bar)
         self.build()
-        self.left.addStretch(1)
-        self._no_wheel = NoWheel(self)
-        for box in left.findChildren(QComboBox):
-            box.setFocusPolicy(Qt.StrongFocus)
-            box.installEventFilter(self._no_wheel)
+        self.rail.setVisible(bool(self.rail.entries))
+        self.column = scrolled(self.left, 270)
+        body.insertWidget(1, self.column)
 
     def build(self):
         raise NotImplementedError
@@ -142,12 +129,6 @@ class SideTool(QWidget):
     def _activated(self, window):
         if window and window.widget() is self:
             self.came_back()
-
-    def block(self, title):
-        box, lay = section(title)
-        self.left.addWidget(box)
-        lay.box = box
-        return lay
 
     def waiting(self, on):
         self.busy_bar.setRange(0, 0 if on else 1)

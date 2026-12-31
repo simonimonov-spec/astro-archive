@@ -17,11 +17,13 @@ import copy
 import numpy as np
 from PySide6.QtCore import QBuffer, QIODevice, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QProgressBar, QPushButton, QRadioButton, QSlider, QVBoxLayout, QWidget)
 from Backend.Analysis import saved
-from Interface.frame import NoWheel, ToolHeader
-from Interface.quality_tool import QualityTool, bulgarian, section, small
+from Interface.fields import Fields, fill, headed
+from Interface.frame import ToolHeader
+from Interface.quality_tool import STYLE, QualityTool, bulgarian, small
+from Interface.rail import Rail
 from Interface.worker import background
 
 VIEWS = [('counts', 'Покритие'), ('compare', 'Едно до друго'), ('overlay', 'Наслагване'), ('low', 'Слаби зони')]
@@ -121,7 +123,7 @@ class CoverageTool(QWidget):
     _holder = QualityTool._holder
     _open_chart = QualityTool._open_chart
     _fit_in_area = QualityTool._fit_in_area
-    _slide = QualityTool._slide
+    NARROW = QualityTool.NARROW
 
     def __init__(self, app, parent=None):
         super().__init__(parent)
@@ -129,75 +131,34 @@ class CoverageTool(QWidget):
         self.setAttribute(Qt.WA_StyledBackground)
         self.app = app
         self.ids, self.result, self.made_from, self.task, self.average = [], None, None, None, None
-        self.setStyleSheet('QWidget#qleft{background:#252525} QFrame#qsection{border-bottom:1px solid #3a3a3a} QLabel#qhead{font-weight:600;color:#cccccc}'
-                           ' QLabel#qhead:disabled{color:#5f5f5f} QWidget#qualitytool{background:#1e1e1e} QComboBox{background:#2a2a2a;'
-                           'border:1px solid #3a3a3a;border-radius:4px;padding:1px 4px}')
-        left = QWidget()
-        left.setObjectName('qleft')
-        col = QVBoxLayout(left)
-        col.setContentsMargins(0, 0, 0, 0)
-        col.setSpacing(0)
+        self.setStyleSheet(STYLE)
         self.header = ToolHeader('Покритие')
-        col.addWidget(self.header)
+        self.header.picture.hide()  # the rail beside it has the sign of the tool
+        self.rail = Rail(self.header.icon)
+        self.b_run = self.rail.add('play', 'Изчисли', 'Измерва кадрите (запазените измервания се използват) и създава покритието', self.run, blue=True)
+        self.rail.line()
+        self.b_save = self.rail.add('save', 'Запази', 'Запази покритието: в архива „Анализи“ или до стак', self.save)
 
-        box, lay = section('Данни')
-        self.files = QLabel('Избери кадри в архива.')
-        self.files.setObjectName('muted')
-        self.files.setWordWrap(True)
-        self.b_run = QPushButton('Изчисли')
-        self.b_run.setObjectName('accent')
-        self.b_run.setToolTip('Измерва кадрите (запазените измервания се използват) и създава покритието')
-        self.progress = QProgressBar()
+        page = self.fields = Fields()
+        self.files, self.progress, self.phase = QLabel(), QProgressBar(), QLabel()
         self.progress.hide()
-        self.phase = QLabel('')
-        self.phase.setObjectName('muted')
-        self.phase.setWordWrap(True)
+        page.section('Кадри').note(self.files).put(self.progress).note(self.phase)
         self.phase.hide()
-        for w in (self.files, self.b_run, self.progress, self.phase):
-            lay.addWidget(w)
-        col.addWidget(box)
-
-        self.map_box, lay = section('Карта')
-        form = QFormLayout()
-        form.setSpacing(3)
         self.kind, self.palette = QComboBox(), QComboBox()
-        self.kind.addItem('Брой кадри', 'counts')
-        self.kind.addItem('Обща експозиция', 'seconds')
-        self.palette.addItem('Черно → бяло', 'gray')
-        self.palette.addItem('Синьо → червено', 'spectrum')
+        fill(self.kind, (('counts', 'Брой кадри'), ('seconds', 'Обща експозиция')))
+        fill(self.palette, (('gray', 'Черно → бяло'), ('spectrum', 'Синьо → червено')))
         self.palette.setToolTip('Синьо → зелено → жълто → оранжево → червено')
-        form.addRow('Показва', self.kind)
-        form.addRow('Палитра', self.palette)
-        lay.addLayout(form)
-        col.addWidget(self.map_box)
-
-        self.adjust_box, lay = section('Настройки')
-        self.alpha_label, self.alpha = QLabel(), QSlider(Qt.Horizontal)
+        self.map_box = page.section('Карта').pick('Показва', self.kind).pick('Палитра', self.palette)
+        self.alpha, self.low = QSlider(Qt.Horizontal), QSlider(Qt.Horizontal)
         self.alpha.setRange(0, 100)
         self.alpha.setValue(40)
-        self.low_label, self.low = QLabel(), QSlider(Qt.Horizontal)
+        self.alpha.setToolTip('Изглед „Наслагване“: колко прозрачна е картата върху кадъра')
         self.low.setRange(5, 80)
         self.low.setValue(25)
-        self.low.setToolTip('Предупреждение под този дял от максималната експозиция')
-        for w in (self.alpha_label, self.alpha, self.low_label, self.low):
-            lay.addWidget(w)
-        for label in (self.alpha_label, self.low_label):
-            label.setWordWrap(True)  # the column is narrow; long settings go on two lines, never cut
-        col.addWidget(self.adjust_box)
-
-        self.save_box, lay = section('Запазване')
-        self.b_save = small('Запази…', 'В архива „Анализи“ или до стак')
-        lay.addWidget(self.b_save)
-        col.addWidget(self.save_box)
-        col.addStretch(1)
-        for combo in left.findChildren(QComboBox):
-            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            combo.setMinimumContentsLength(8)
-            combo.setFocusPolicy(Qt.StrongFocus)
-        self._no_wheel = NoWheel(self)
-        for w in left.findChildren(QComboBox) + left.findChildren(QSlider):
-            w.installEventFilter(self._no_wheel)
-        left.setFixedWidth(250)
+        self.low.setToolTip('Изглед „Слаби зони“: предупреждение под този дял от максималната експозиция')
+        self.adjust_box = page.section('Изгледи')
+        for text, slider in (('Наслагване · прозрачност', self.alpha), ('Слаби зони · под', self.low)):
+            self.adjust_box.slide(text, slider, lambda value: f'{value} %')
 
         # Right: the four views over the map, a note under it. Hidden until there is a coverage.
         self.right_part = QWidget()
@@ -219,7 +180,7 @@ class CoverageTool(QWidget):
             b.setCheckable(True)
             b.setChecked(i == 0)
             b.setProperty('view', key)
-            b.setStyleSheet('QPushButton{padding:3px 10px} QPushButton:checked{background:#3584e4;color:white}')
+            b.setObjectName('segment')
             self.views.addButton(b, i)
             tabs.addWidget(b)
         tabs.addStretch(1)
@@ -237,15 +198,14 @@ class CoverageTool(QWidget):
         body.addWidget(self.note)
         right.addLayout(body, 1)
         self.right_part.hide()
-        self.wide = 900
+        self.wide = 962
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
-        row.addWidget(left)
+        row.addWidget(self.rail)
+        row.addWidget(headed(self.header, page))
         row.addWidget(self.right_part, 1)
 
-        self.b_run.clicked.connect(self.run)
-        self.b_save.clicked.connect(self.save)
         for c in (self.kind, self.palette):
             c.currentIndexChanged.connect(self.draw)
         for s in (self.alpha, self.low):
@@ -268,7 +228,7 @@ class CoverageTool(QWidget):
     def _states(self):
         has = self.result is not None
         self.b_run.setEnabled(bool(self.ids) and self.task is None)
-        for box in (self.map_box, self.adjust_box, self.save_box):
+        for box in (self.map_box, self.adjust_box, self.b_save):
             box.setEnabled(has)
         self._open_chart(has)
 
@@ -350,8 +310,6 @@ class CoverageTool(QWidget):
     def draw(self, *_):
         self._states()
         r = self.result
-        self.alpha_label.setText(f'Прозрачност на наслагването · {self.alpha.value()} %')
-        self.low_label.setText(f'Слаби зони под {self.low.value()} % от най-голямата експозиция')
         if r is None:
             return
         mode = self.view()

@@ -3,7 +3,7 @@
 It keeps every function of the Beta 1.4 tool:
 - the programs the user added (.exe); a click starts one with the files chosen in the archive,
   where they are (nothing is copied);
-- "+ Добави програма…" picks an .exe;
+- the + beside the title of the list picks an .exe;
 - a right click: rename (up to 80 characters), "Само стакове" (only the stacks of the choice
   are passed), remove;
 - too many files for one command line, a missing .exe or no stack are told in a small window.
@@ -13,8 +13,9 @@ from __future__ import annotations
 from PySide6.QtCore import QFileInfo, QSize, Qt, Signal
 from PySide6.QtWidgets import (QFileDialog, QFileIconProvider, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QVBoxLayout, QWidget)
+from Interface.fields import Fields, headed
 from Interface.frame import ToolHeader
-from Interface.quality_tool import section, small
+from Interface.rail import button, plain
 
 
 class ProgramTool(QWidget):
@@ -27,44 +28,25 @@ class ProgramTool(QWidget):
         self.app, self.ids = app, []
         self.icons = QFileIconProvider()
         app.tool_programs.choose = self._choose  # the engine asks for the .exe through the program's own dialog
-        self.setStyleSheet('QWidget#qualitytool{background:#252525} QFrame#qsection{border-bottom:1px solid #3a3a3a}'
-                           ' QLabel#qhead{font-weight:600;color:#cccccc} QListWidget{background:transparent;border:none}'
-                           ' QListWidget::item{padding:4px;border-radius:4px} QListWidget::item:hover{background:#2f2f2f}'
-                           ' QListWidget::item:selected{background:#2f2f2f}')
-        col = QVBoxLayout(self)
-        col.setContentsMargins(0, 0, 0, 0)
-        col.setSpacing(0)
-        self.header = ToolHeader('Пусни програма')
-        col.addWidget(self.header)
-        box, lay = section('Данни')
-        self.files = QLabel()
-        self.files.setObjectName('muted')
-        self.files.setWordWrap(True)
-        lay.addWidget(self.files)
-        col.addWidget(box)
-        box, lay = section('Програми')
-        self.list = QListWidget()
+        self.setStyleSheet('QListWidget{background:transparent;border:none} QListWidget::item{padding:4px;border-radius:4px}'
+                           'QListWidget::item:hover,QListWidget::item:selected{background:#2f2f2f}')
+        self.header, page = ToolHeader('Пусни програма'), Fields()
+        self.files, self.list = QLabel(), QListWidget()
+        page.section('Файлове').note(self.files)
         self.list.setIconSize(QSize(24, 24))
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.setMinimumHeight(60)
         self.empty = QLabel('Още няма програми. Добави .exe, например Siril или PixInsight.')
-        self.empty.setObjectName('muted')
-        self.empty.setWordWrap(True)
-        lay.addWidget(self.empty)
-        lay.addWidget(self.list, 1)
-        self.b_add = small('+ Добави програма…', 'Избери изпълним .exe файл')
-        lay.addWidget(self.b_add)
-        hint = QLabel('Клик пуска програмата с избраните файлове · десен клик я настройва')
-        hint.setObjectName('muted')
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
-        lay.addStretch(0)  # takes the free room only while the list is hidden
-        self.section = lay
-        col.addWidget(box, 1)
+        self.b_add = button(plain, 'plus', tip='Добави програма: избери изпълним .exe файл', run=self.add, side=24)
+        self.section = page.section('Програми').beside(self.b_add).note(self.empty).put(self.list, fills=True)
+        self.section.note('Клик пуска програмата с избраните файлове · десен клик я настройва')
+        self.section.rows.addStretch(0)  # takes the free room only while the list is hidden
+        col = QVBoxLayout(self)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.addWidget(headed(self.header, page))
         self.setMinimumWidth(250)
         self.list.itemClicked.connect(self.run)
         self.list.customContextMenuRequested.connect(self._menu)
-        self.b_add.clicked.connect(self.add)
         self.draw()
         self.set_files([])
 
@@ -88,7 +70,7 @@ class ProgramTool(QWidget):
             self.list.addItem(item)
         self.empty.setVisible(not listing['programs'])
         self.list.setVisible(bool(listing['programs']))  # empty: the note and the button stay at the top
-        self.section.setStretch(self.section.count() - 1, 0 if listing['programs'] else 1)
+        self.section.rows.setStretch(self.section.rows.count() - 1, 0 if listing['programs'] else 1)
 
     def _try(self, work):
         try:

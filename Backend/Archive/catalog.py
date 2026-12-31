@@ -11,7 +11,7 @@ from Backend.Archive import assets as asset_model
 from Backend.Archive.search import Search
 from Backend.Archive.archives import archive_for
 from Backend.Archive import formats
-from Backend.Archive import locate
+from Backend.Archive import foreign, locate
 from Core.archive_native import put_files,read_rows,walk
 
 def listing(root,images,materials,errors,cancel,workers=4,born=None):
@@ -116,7 +116,7 @@ class Catalog:
     def __init__(self,store,settings,events):
         self.store,self.settings,self.events=store,settings,events
         self.scan_locks={};self.scan_states={};self.operation_lock=threading.RLock();self.heal_misses={};self.heal_cooldowns={}
-        self.browse=BrowseIndex(self);self.shared_sources=None;self.search=Search(store,settings)
+        self.browse=BrowseIndex(self);self.shared_sources=None;self.search=Search(store,settings);self.foreign=foreign.Foreign(self)
         from Backend.Archive.journal import Journal
         self.journal=Journal(store.folder);self._verify_guard=threading.Lock();self._verifier=None;self._verify_again=False
     def index_status(self,archive):
@@ -133,6 +133,7 @@ class Catalog:
         self.scan_states[archive]=dict(state)
         with self.store.db() as db:db.execute('INSERT OR REPLACE INTO archive_index VALUES(?,?)',(archive,json.dumps(state,ensure_ascii=False)))
     def copy_root(self,ident):
+        self.require_own(ident)
         if self.settings.archive(ident).get('storage')=='reference':raise ValueError('Архивът без преместване няма папка за копиране.')
         root=self.root(ident)
         self._check_archive(ident,root)
@@ -146,6 +147,10 @@ class Catalog:
     def is_reference(self,archive_id):
         """Whether files of this archive stay where they are and its tree is virtual."""
         return any(a.get('id')==archive_id and a.get('storage')=='reference' for a in self.settings.value['archives'])
+    @staticmethod
+    def require_own(archive):
+        """Before any change: the files and records of a foreign archive belong to another computer."""
+        if foreign.is_foreign(archive):raise ValueError('Архивът е на друг компютър и е само за четене.')
     def free_relative(self,table,archive,relative,taken=()):
         """A virtual path no record of the archive uses, trashed ones included,
         so a new import never takes over the row of a file waiting in the trash.
@@ -173,6 +178,7 @@ class Catalog:
     def resolve(self,archive,relative):
         if self.shared_sources and self.shared_sources.get(archive):
             return self.shared_sources.materialize(archive,relative)
+        if foreign.is_foreign(archive):return self.foreign.path(self.foreign_row(archive,relative))
         if self.is_reference(archive):
             relative=str(relative).replace('\\','/').strip('/')
             with self.store.db() as db:
@@ -191,8 +197,28 @@ class Catalog:
         if not row or (self.shared_sources and self.shared_sources.get(row['archive'])):
             raise FileNotFoundError('Кадърът вече не е в активния архив.')
         row=dict(row);row['meta']=json.loads(row['meta']);return row
-    def path(self,ident):
+    def foreign_row(self,archive,relative):
+        with self.store.db() as db:row=db.execute('SELECT id FROM files WHERE archive=? AND relative=? AND deleted=0',(archive,str(relative).replace(chr(92),'/').strip('/'))).fetchone()
+        if not row:raise FileNotFoundError('Файлът не е в архива.')
+        return self.record(row[0])
+    def bring(self,ids,cancel=None,progress=None,whole=False):
+        """Before a tool reads many files: those of other computers come together, not one by one."""
+        with self.store.db() as db:
+            rows=[dict(r,meta=dict(remoteKey=r['key'])) for start in range(0,len(ids),20000) for r in db.execute(
+                "SELECT id,archive,relative,size,mtime,json_extract(meta,'$.remoteKey') AS key FROM files WHERE deleted=0 AND archive GLOB 'remote-*' AND id IN (SELECT value FROM json_each(?))",
+                (json.dumps(list(ids[start:start+20000])),))]
+        if rows:self.foreign.bring(rows,cancel,progress,whole)
+    def place(self,ident):
+        """path() that never waits for another computer: where the file will be once it is brought."""
         row=self.record(ident)
+        return self.foreign.place(row) if foreign.is_foreign(row['archive']) else self.path(ident)
+    def here(self,ident):
+        """False for a frame of another computer that would have to be brought first."""
+        row=self.record(ident)
+        return not foreign.is_foreign(row['archive']) or self.foreign.here(row)
+    def path(self,ident,cancel=None):
+        row=self.record(ident)
+        if foreign.is_foreign(row['archive']):return self.foreign.path(row,cancel)
         try:
             path=self.resolve(row['archive'],row['relative'])
             if path.exists():return path
@@ -259,6 +285,7 @@ class Catalog:
                     found.extend(dict(r) for r in db.execute('SELECT '+fields+' FROM files WHERE deleted=0 AND id IN ('+','.join('?'*len(part))+')',part))
             return found
         archives=sorted({r['archive'] for r in select('id,archive')})
+        for archive in archives:self.require_own(archive)
         infos={archive:self.settings.archive(archive) for archive in archives}
         if any(info.get('sharedSource') for info in infos.values()):raise ValueError('Споделеният архив е само за четене.')
         updates=[];touched=set();held=[]
@@ -308,7 +335,7 @@ class Catalog:
         the file beside it too, like a tag. No ids: the link is removed. Returns the ids it had before."""
         ids=[i for i in dict.fromkeys(ids) if i!=ident]
         with self.operation_lock:
-            self.require_unlocked([ident]);archive=self.record(ident)['archive']
+            self.require_unlocked([ident]);archive=self.record(ident)['archive'];self.require_own(archive)
             if self.settings.archive(archive).get('sharedSource') or ident.startswith('shared-'):raise ValueError('Споделеният архив е само за четене.')
             with self._pause_scan(archive):
                 row=self.record(ident);meta=row['meta'];before=list(meta.get('sourceFiles') or [])
@@ -464,6 +491,7 @@ class Catalog:
         state.update(verified=verified,changed=changed,unchecked=unchecked)
 
     def scan(self,archive,cancel,progress,verify=False,wait=False,check_source=None):
+        if foreign.is_foreign(archive):return self.foreign.scan(archive,cancel)
         lock=self.scan_locks.setdefault(archive,threading.Lock())
         if not lock.acquire(blocking=False):
             if not wait:raise ValueError('Този архив вече се обновява.')
@@ -658,6 +686,8 @@ class Catalog:
         shared=[row['id'] for row in self.settings.value['archives'] if row.get('sharedSource')]
         if shared:
             where.append('f.archive NOT IN ('+','.join('?' for _ in shared)+')');args.extend(shared)
+        # Files of other computers are not counted with the own ones: only when they are asked for.
+        if not filters.get('archive') and filters.get('ids') is None:where.append('f.'+foreign.OWN)
         for key in ['archive','telescope','object','night','kind']:
             value=filters.get(key)
             if value not in (None,''):
@@ -731,6 +761,26 @@ class Catalog:
             except (OSError,ValueError):continue
         return False
 
+    def packed_twin(self,source,archives,known,observed=None,db=None):
+        """The compressed frame made of ``source``, or None. Its bytes are others, so it is looked for by the time
+        of the exposure (without one, by its name) and proved by its pixels and header (Backend/Fits/packing.py).
+        ``known`` keeps the list of each archive for the next file."""
+        from Backend.Fits.packing import holds,packable
+        if not packable(source.name):return None
+        if observed is None:observed=metadata(source).get('observed')
+        for archive in archives:
+            if archive not in known:
+                places=known[archive]={}
+                with contextlib.nullcontext(db) if db else self.store.db() as conn:
+                    for relative,when in conn.execute("SELECT relative,c_observed FROM files WHERE archive=? AND deleted=0 AND relative LIKE '%.fz'",(archive,)):
+                        places.setdefault(when or relative.rpartition('/')[2][:-3],[]).append(relative)
+            for relative in known[archive].get(observed or source.name,()):
+                try:
+                    path=self.resolve(archive,relative)
+                    if holds(path,source):return path
+                except (OSError,ValueError,IndexError):continue
+        return None
+
     @staticmethod
     def accepts_file(archive,path):
         """Shared and plugin archives keep their own rules; the others take only their chosen formats."""
@@ -748,8 +798,10 @@ class Catalog:
         if row.get('storage')=='reference' or row.get('sharedSource') or (self.shared_sources and self.shared_sources.get(archive)):return 'copy'
         return mode or 'copy'
     def remember_mode(self,archives,mode):
-        """An explicitly chosen mode becomes the archive's default (not for reference or shared archives)."""
-        if mode is None:return
+        """An explicitly chosen mode becomes the archive's default (not for reference or shared archives).
+        Without a backup the window itself proposes a copy, so nothing is remembered until there is one."""
+        protection=getattr(self,'protection',None)
+        if mode is None or protection and not protection.copied:return
         changed=False
         for row in self.settings.value['archives']:
             if row.get('id') not in archives or row.get('storage')=='reference' or row.get('sharedSource') or (self.shared_sources and self.shared_sources.get(row['id'])):continue
@@ -929,7 +981,7 @@ class Catalog:
         from Backend.Archive.structure import clean_manual
         placements={str(Path(k)):v for k,v in (placements or {}).items()}
         if mode not in (None,'copy','move'):raise ValueError('Непознат начин на внасяне: избери копиране или преместване.')
-        originals={};copies={};reached=set();referenced=None
+        originals={};copies={};reached=set();referenced=None;outgoing={}
         imported=[];duplicates=[];errors=[];context=context or {};tags={str(Path(k)):v for k,v in (tags or {}).items()};touched=set();shared_touched=set();verified_sources={}
         sources={row['id']:row.get('sharedSource') for row in self.settings.value['archives']}
         batch=ImportBatch(self,self.put_many,imported,errors,touched,originals,copies,1 if checkpoint else 500)
@@ -949,7 +1001,7 @@ class Catalog:
         # The copies of a group, made by Storage.dll (Rust/Storage/src/copy.rs) on several threads:
         # each source compared with the recorded hash, read back and published without
         # replacing anything; then their records. A planned file not copied yet left nothing behind.
-        planned=[];planned_size=0;planned_fingerprints=set();reserved=set();real_roots={};copy_roots={}
+        planned=[];planned_size=0;planned_fingerprints=set();reserved=set();real_roots={};copy_roots={};packed={}
         listings={}  # target folder -> names in it (casefolded), read once per group
         def taken(candidate):
             folder=str(candidate.parent).casefold()
@@ -1039,6 +1091,7 @@ class Catalog:
                         archive=forced_archive or archive_for(self.settings.value['archives'],m['kind'])
                         reached.add(archive)
                         self.check_format(archive,source)
+                        if foreign.is_foreign(archive):outgoing.setdefault(archive,[]).append((source,m));continue
                         if self.shared_sources and (sources.get(archive) or self.shared_sources.get(archive)):
                             remote_ids,duplicate=self.shared_sources.import_file(archive,source,fingerprint,context,sources.get(archive))
                             imported.extend(remote_ids)
@@ -1058,7 +1111,8 @@ class Catalog:
                             if referenced is None:referenced=self.source_cleanup.referenced()  # read once for the batch, not per file
                             self.source_cleanup.refuse(source,referenced)
                         with self.operation_lock:
-                            if batch.seen(archive,fingerprint) or (archive,fingerprint) in planned_fingerprints or self.duplicate(archive,source,fingerprint,lookup):
+                            if (batch.seen(archive,fingerprint) or (archive,fingerprint) in planned_fingerprints or self.duplicate(archive,source,fingerprint,lookup)
+                                or self.packed_twin(source,[archive],packed,m.get('observed'),lookup)):
                                 duplicates.append(str(source));continue
                             for key in ('object','telescope','night'):
                                 if context.get(key):m[key]=context[key]
@@ -1112,6 +1166,7 @@ class Catalog:
                         progress(first_share*index//total,100,phase)
                 copy_group()
             finally:batch.flush()  # copies already made keep their records when the import is cancelled
+        for archive,files in outgoing.items():self.foreign.send(archive,files,context,cancel,progress,imported,duplicates,errors)
         for archive in shared_touched:
             try:self.shared_sources.refresh(archive)
             except (OSError,ValueError):pass # The host already acknowledged the import.
@@ -1311,6 +1366,9 @@ class Catalog:
         group_request(self.settings.core,trash=dict(action='trash',confirmed=confirmed,locked=bool(self.locked_files(ids))))
         if any(ident.startswith('shared-') for ident in ids):
             raise ValueError('Споделените оригинали се преместват в кошчето от хоста.')
+        with self.store.db() as db:
+            for (archive,) in db.execute('SELECT DISTINCT archive FROM files WHERE id IN (SELECT value FROM json_each(?))',(json.dumps(ids),)).fetchall():self.require_own(archive)
+        for archive,_ in materials:self.require_own(archive)
         result=[] if result is None else result;folder=self.store.folder/'Trash';folder.mkdir(exist_ok=True)
         total=len(ids)+len(materials)
         if protection:=getattr(self,'protection',None):

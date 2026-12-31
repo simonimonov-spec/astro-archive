@@ -155,6 +155,17 @@ class Viewer:
         display,used=stretch(data,dict(options,fixed=levels))
         stream=io.BytesIO();Image.fromarray(to_bytes(display)).save(stream,format='PNG')
         return dict(image='data:image/png;base64,'+base64.b64encode(stream.getvalue()).decode(),levels=used)
+    def full(self,path,levels):
+        """All pixels of a file as bytes, drawn like its preview with these ``levels``; in bands, so that a large picture needs little memory."""
+        import numpy as np
+        from Core.imaging_native import to_bytes
+        data,header,_=pixels(path);info=bayer_info(header,data.shape) if data.ndim==2 else None;band=512
+        out=np.empty((*data.shape[:2],3) if info or data.ndim==3 else data.shape,np.uint8)
+        for top in range(0,len(data),band):
+            above=2 if top else 0;part=data[top-above:top+band+2]  # the neighbours of the edges; an even start keeps the CFA pattern
+            part=demosaic(part,info) if info else np.ascontiguousarray(part,dtype=np.float32)
+            shown,_=stretch(part[above:above+band],dict(separateRgb=part.ndim==3,fixed=levels));out[top:top+band]=to_bytes(shown)
+        return out
     def trim(self):
         with self.lock:
             budget = self._budget()

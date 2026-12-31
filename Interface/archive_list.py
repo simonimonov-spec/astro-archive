@@ -5,13 +5,25 @@ import datetime as dt
 import os
 import re
 from html import escape
-from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QLabel, QLineEdit, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget
-from Interface import theme
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette, QPen, QPixmap
+from PySide6.QtWidgets import QLabel, QLineEdit, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolTip, QVBoxLayout, QWidget
+from Backend.Archive import kinds
+from Interface import archive_signs as signs, theme
 from Interface.translate import tr
 
-MARK, ASKED = Qt.UserRole + 1, Qt.UserRole + 2  # the decision's colour; whether a tile's picture was asked for
+ASKED, PICTURE = Qt.UserRole + 1, Qt.UserRole + 2  # whether an entry's picture was asked for; the picture
+COLUMNS = [('name', 'Име'), ('nights', 'Нощи'), ('frames', 'Кадри'), ('time', 'Време'), ('clock', 'Час'), ('exposure', 'Експ.'), ('filter', 'Филтър'), ('moon', 'Луна'),
+           ('judged', 'Подбор'), ('last', 'Последно'), ('night', 'Нощ'), ('modified', 'Променен'), ('type', 'Тип'), ('size', 'Размер')]
+PLACE = {key: at for at, (key, _) in enumerate(COLUMNS)}
+TITLES = {('objects', 'name'): 'Обект', ('objects', 'filter'): 'Филтри', ('nights', 'name'): 'Нощ'}
+LEVELS = {'objects': ('name', 'nights', 'frames', 'time', 'filter', 'last'), 'nights': ('name', 'frames', 'time', 'filter', 'moon', 'judged'),
+          'files': ('name', 'clock', 'exposure', 'filter', 'judged'), 'folders': ('name', 'frames', 'time', 'last')}  # what a folder holds: the columns it has
+EXTRA = ('night', 'modified', 'type', 'size')  # in every folder, once the user asks for them
+VIEWS = [('details', 'Колони', 20), ('list', 'Списък', 18), ('rows', 'Редове с картинка', 68), ('medium', 'Албум · средни', 130), ('large', 'Албум · големи', 200), ('huge', 'Албум · много големи', 430)]
+ALBUM = ('medium', 'large', 'huge')
+NUMBERS = {'nights', 'frames', 'time', 'exposure', 'size'}  # columns that stand at the right
+WORDS = {'approved': 'одобрен', 'excluded': 'изключен', 'review': 'за преглед'}
 SIZES = [(16 * 1024, 'Много малки (до 16 KB)'), (1024 ** 2, 'Малки (16 KB – 1 MB)'), (128 * 1024 ** 2, 'Средни (1 – 128 MB)'),
          (1024 ** 3, 'Големи (128 MB – 1 GB)'), (4 * 1024 ** 3, 'Огромни (1 – 4 GB)'), (float('inf'), 'Гигантски (над 4 GB)')]  # Explorer's own
 
@@ -29,15 +41,35 @@ def modified(e):
         return time
 
 
-def type_text(e):
-    if e['kind'] == 'folder':
-        return 'Папка с файлове'
-    suffix = e['name'].rpartition('.')[2].upper() if '.' in e['name'] else ''
-    return {'link': 'Връзка', 'analysis': 'Анализ'}.get(e['kind']) or f'Файл {suffix}'.strip()
+def exposure_text(value):
+    try:
+        return f'{float(value):g} s' if value not in (None, '') else ''
+    except ValueError:
+        return str(value)
+
+
+def size_text(n):
+    if n is None:
+        return ''
+    for unit in ('B', 'KB', 'MB', 'GB'):
+        if n < 1024 or unit == 'GB':
+            return f'{n:.0f} {unit}' if unit == 'B' else f'{n:.1f} {unit}'.replace('.', ',')
+        n /= 1024
+
+
+def shown(key, hidden):
+    """Whether a column is wanted. The saved list names the hidden ones, and with a „+“ those of EXTRA that are shown."""
+    return '+' + key in hidden if key in EXTRA else key not in hidden
+
+
+def toggled(key):
+    return '+' + key if key in EXTRA else key
 
 
 class Rows(QStyledItemDelegate):
-    """Draws and renames a row or a tile. A judged frame's dot sits on its icon; a group's header spans the list."""
+    """Draws and renames an entry: a row of the columns, a row with a picture, a tile of the album. A group's header spans the list."""
+    ROW, LINE, GAP = 26, 58, 10  # a row of the columns, a row with a picture, the space between tiles
+
     def __init__(self, panel, view):
         super().__init__(view)
         self.panel = panel
@@ -45,22 +77,81 @@ class Rows(QStyledItemDelegate):
     def entry(self, index):
         return self.panel.rows[index.siblingAtColumn(0).data(Qt.UserRole)]
 
+    # Sizes --------------------------------------------------------------------------------
+    def tile(self, frame):
+        """(width, height) of a tile and (width, height) of its picture: so many across that they fill the list."""
+        size = next(size for name, _, size in VIEWS if name == self.panel.view)
+        base, gap = (round(size * .59), 6) if frame else (size, self.GAP)
+        area = self.panel.thumbs.width() - 18 - 6  # the scroll bar's place is kept, so the tiles do not jump when it comes
+        across = max(1, (area + gap) // (base + gap))
+        width = area // across
+        return width, (width - gap) * 3 // 4 + (28 if frame else 56), width - gap, (width - gap) * 3 // 4
+
+    def sizeHint(self, option, index):
+        panel, view = self.panel, self.panel.view
+        if view == 'details':
+            return QSize(super().sizeHint(option, index).width(), self.ROW)
+        e = self.entry(index)
+        if e['kind'] == 'group':
+            return QSize(230 if view == 'list' else panel.thumbs.width() - 24, 34 if e.get('night') else 28)
+        if view == 'rows':
+            return QSize(panel.thumbs.width() - 24, self.LINE)
+        if view == 'list':  # reckoned here: Qt would ask for the sign of every row in the folder
+            return QSize(option.fontMetrics.horizontalAdvance(index.data()) + 38, max(22, option.fontMetrics.height() + 4))
+        return QSize(*self.tile(e['kind'] != 'folder')[:2])
+
+    def initStyleOption(self, option, index):
+        """The sign beside the name, and the text of the other columns."""
+        super().initStyleOption(option, index)
+        view, e = self.panel.view, self.entry(index)
+        if view not in ('details', 'list') or e['kind'] == 'group':
+            return
+        if not index.column():
+            size = 20 if view == 'details' else 18
+            option.icon, option.decorationSize = signs.icon(self.panel.role(e), size, signs.night_of(e) if e['kind'] == 'folder' else ''), QSize(size, size)
+            option.features |= QStyleOptionViewItem.HasDecoration
+            return
+        key = COLUMNS[index.column()][0] if index.column() < len(COLUMNS) else ''
+        option.text = self.panel.text(e, index.column())
+        option.features |= QStyleOptionViewItem.HasDisplay
+        option.palette.setColor(QPalette.Text, QColor(theme.ink('#c4c4c4')))
+        if key in NUMBERS:
+            option.displayAlignment = Qt.AlignRight | Qt.AlignVCenter
+            option.text += '\u2002'  # air before the next column
+        elif key == 'judged' and option.text:
+            option.text = '\u2003 ' + option.text  # after the dot
+
+    def helpEvent(self, event, view, option, index):
+        """The whole name, what it is and how it was judged, under the mouse."""
+        e = self.entry(index) if index.isValid() and event.type() == QEvent.ToolTip else {'kind': 'group'}
+        if e['kind'] == 'group':
+            return super().helpEvent(event, view, option, index)
+        place = self.panel.text(e, len(COLUMNS)) if self.panel.found else ''
+        QToolTip.showText(event.globalPos(), '\n'.join(x for x in (e['name'], tr(self.panel.type_of(e)), tr(WORDS.get(self.panel.decisions.get(e.get('id')), '')), place) if x), view)
+        return True
+
+    # Drawing ------------------------------------------------------------------------------
     def paint(self, p, option, index):
         e = self.entry(index)
         if e['kind'] == 'group':
-            return self._header(p, option.rect, e)
+            return self._night(p, option.rect, e) if e.get('night') else self._header(p, option.rect, e)
+        if self.panel.view == 'rows':
+            return self._row(p, option, index, e)
+        if self.panel.view not in ('details', 'list'):
+            return self._tile(p, option, index, e)
         super().paint(p, option, index)
-        if index.column() == 0 and (colour := index.data(MARK)):
+        decision, r = self.panel.decisions.get(e.get('id')), option.rect
+        if self.panel.view == 'details' and index.column() < len(COLUMNS) and COLUMNS[index.column()][0] == 'judged':
+            if e['kind'] == 'folder':
+                bar = self.panel.judged(e)
+                bar and signs.draw_bar(p, QRectF(r.left() + 6, r.center().y() - 2, r.width() - 16, 6), *bar)
+            elif e.get('id'):
+                signs.draw_dot(p, QPointF(r.left() + 10, r.center().y() + 1), decision)
+        elif decision and not index.column() and (self.panel.view == 'list' or self.panel.details.isColumnHidden(PLACE['judged'])):
             full = QStyleOptionViewItem(option)
             self.initStyleOption(full, index)
             icon = full.widget.style().subElementRect(QStyle.SE_ItemViewItemDecoration, full, full.widget)
-            size = 7 if icon.width() < 40 else 12
-            p.save()
-            p.setRenderHint(QPainter.Antialiasing)
-            p.setPen(QPen(QColor(theme.ink(theme.PANEL)), 1.5))
-            p.setBrush(QColor(theme.ink(colour)))
-            p.drawEllipse(QRectF(icon.right() - size + 3, icon.bottom() - size + 3, size, size))
-            p.restore()
+            signs.draw_dot(p, QPointF(icon.right() - 1, icon.bottom() - 1), decision)
 
     @staticmethod
     def _header(p, rect, e):
@@ -71,6 +162,105 @@ class Rows(QStyledItemDelegate):
         p.drawText(rect.adjusted(8, 0, -8, 0), Qt.AlignVCenter, text)
         p.setPen(QColor(theme.ink('#3a3a3a')))
         p.drawLine(rect.left() + 20 + p.fontMetrics().horizontalAdvance(text), rect.center().y(), rect.right() - 8, rect.center().y())
+        p.restore()
+
+    def _write(self, p, rect, text, colour, bold=False, align=Qt.AlignLeft, size=0, cut=Qt.ElideMiddle):
+        """A line of text, cut when it has no room (a name in the middle, facts at their end); gives the width it took."""
+        font = QFont(self.panel.font())
+        if bold:
+            font.setWeight(QFont.DemiBold)
+        if size:
+            font.setPointSizeF(size)
+        p.setFont(font)
+        p.setPen(QColor(theme.ink(colour)))
+        text = p.fontMetrics().elidedText(text, cut, rect.width())
+        p.drawText(rect, align | Qt.AlignVCenter, text)
+        return p.fontMetrics().horizontalAdvance(text)
+
+    def _night(self, p, r, e):
+        """The head of a night in the album: its date, its frames and its Moon."""
+        p.save()
+        folder = e['night']
+        if e is not self.panel.rows[0]:
+            p.setPen(QColor(theme.ink('#303133')))
+            p.drawLine(r.left() + 6, r.top() + 2, r.right() - 6, r.top() + 2)
+        self._write(p, QRect(r.left() + 6, r.top() + 8, 12, 20), '›' if e['closed'] else '⌄', '#8f8f8f')
+        wide = self._write(p, QRect(r.left() + 20, r.top() + 8, r.width() - 80, 20), signs.shown_name(folder), '#f0f0f0', bold=True)
+        self._write(p, QRect(r.left() + 30 + wide, r.top() + 8, max(0, r.width() - wide - 100), 20), self.panel.about(folder, 'frames', 'time', 'filter'), '#a4a4a4', cut=Qt.ElideRight)
+        lit = kinds.moon(signs.night_of(folder))
+        if lit:
+            signs.draw_moon(p, QRectF(r.right() - 54, r.top() + 12, 12, 12), signs.night_of(folder))
+            self._write(p, QRect(r.right() - 38, r.top() + 8, 38, 20), f'{lit[0]:.0%}'.replace('%', ' %'), '#a4a4a4')
+        p.restore()
+
+    def _picture(self, p, box, index, e, sign):
+        """The frame's picture (an object's: from its last stack), or its sign until there is one."""
+        pixmap = index.data(PICTURE)
+        if pixmap:
+            return signs.draw_cover(p, QRectF(box), pixmap, 4 if sign == 'plain' else 6)
+        size = min(48, box.height() - 4)
+        if sign != 'plain':
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.ink('#1a1d22')))
+            p.drawRoundedRect(QRectF(box), 6, 6)
+            size = min(48, box.height() * 2 // 3)
+        p.drawPixmap(QPoint(box.center().x() - size // 2 + 1, box.center().y() - size // 2 + 1), signs.picture(self.panel.role(e), size, signs.night_of(e) if e['kind'] == 'folder' else ''))
+
+    def _row(self, p, option, index, e):
+        """A picture, the name over what is known, the time or the judgement at the right."""
+        panel, r, folder = self.panel, option.rect, e['kind'] == 'folder'
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        if option.state & QStyle.State_Selected:
+            p.fillRect(r, QColor(theme.ink(theme.SELECT)))
+        else:
+            p.setPen(QColor(theme.ink('#303133')))
+            p.drawLine(r.left() + 84, r.bottom(), r.right() - 8, r.bottom())
+        self._picture(p, QRect(r.left() + 8, r.top() + 6, 68, 46), index, e, 'plain')
+        left, right = r.left() + 88, r.right() - 10
+        clock, info = panel.clock(e), e.get('info') or {}
+        total = signs.span(e['details']['totalExposure']) if folder and (e.get('details') or {}).get('totalExposure') else ''
+        room = right - left - (p.fontMetrics().horizontalAdvance(total) + 14 if total else 0)
+        wide = self._write(p, QRect(left, r.top() + 8, room, 20), clock or signs.shown_name(e), '#f0f0f0', bold=True, size=10.5)
+        lit = panel.role(e) == 'night' and kinds.moon(signs.night_of(e))
+        if lit and room - wide > 90:
+            self._write(p, QRect(left + wide + 12, r.top() + 9, room - wide - 12, 20), f"{tr('Луна')} {lit[0] * 100:.0f} %", '#8f8f8f')
+        self._write(p, QRect(left, r.top() + 8, right - left, 20), total, '#e4e4e4', align=Qt.AlignRight)
+        judged = panel.role(e) == 'night' and panel.judged(e)
+        if judged:
+            signs.draw_bar(p, QRectF(right - 80, r.top() + 37, 80, 6), *judged)
+        elif e.get('id'):
+            decision = panel.decisions.get(e['id'])
+            wide = self._write(p, QRect(right - 90, r.top() + 29, 90, 20), tr(WORDS.get(decision, 'неоценен')), '#a4a4a4', align=Qt.AlignRight)
+            signs.draw_dot(p, QPointF(right - wide - 10, r.top() + 40), decision)
+        under = panel.about(e, 'nights', 'frames', 'filter', 'last') if folder else ' · '.join(x for x in (exposure_text(info.get('exposure')), info.get('filter'), e['displayName'] if clock else tr(panel.type_of(e)), '' if clock else size_text(e.get('bytes'))) if x)
+        self._write(p, QRect(left, r.top() + 29, right - left - (100 if judged or e.get('id') else 0), 20), under, '#a4a4a4', cut=Qt.ElideRight if folder else Qt.ElideMiddle)
+        p.restore()
+
+    def _tile(self, p, option, index, e):
+        """The album: an object with its picture, sign and name; a frame with its judgement and time."""
+        panel, r, folder = self.panel, option.rect, e['kind'] == 'folder'
+        _, _, w, h = self.tile(not folder)
+        box = QRect(r.left() + (r.width() - w) // 2, r.top() + 3, w, h)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        decision = panel.decisions.get(e.get('id'))
+        p.setOpacity(.35 if decision == 'excluded' else 1)
+        self._picture(p, box, index, e, '')
+        p.setOpacity(1)
+        if option.state & QStyle.State_Selected:
+            p.setPen(QPen(QColor(theme.ink(theme.ACCENT)), 2.5))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(QRectF(box).adjusted(1, 1, -1, -1), 6, 6)
+        if folder:
+            p.drawPixmap(QPoint(box.left() + 2, box.bottom() + 7), signs.picture(panel.role(e), 16, signs.night_of(e)))
+            self._write(p, QRect(box.left() + 22, box.bottom() + 5, w - 22, 20), signs.shown_name(e), '#f0f0f0', bold=True, size=10)
+            self._write(p, QRect(box.left() + 2, box.bottom() + 25, w - 2, 18), panel.about(e, 'nights' if panel.facts.get(e['relativePath'], {}).get('nights') and e.get('icon') == 'object' else 'frames', 'time'), '#a4a4a4')
+        else:
+            if e.get('id'):
+                signs.draw_dot(p, QPointF(box.left() + 5, box.bottom() + 13), decision, 6)
+            at = 12 if e.get('id') else 0
+            self._write(p, QRect(box.left() + at, box.bottom() + 3, w - at, 20), panel.clock(e) or signs.shown_name(e), '#a4a4a4')
         p.restore()
 
     # Renaming in place --------------------------------------------------------------------
@@ -101,7 +291,14 @@ class Rows(QStyledItemDelegate):
     def updateEditorGeometry(self, editor, option, index):
         self.initStyleOption(option, index)
         place = option.widget.style().subElementRect(QStyle.SE_ItemViewItemText, option, option.widget)
-        editor.setGeometry(place if option.widget is self.panel.details else QRect(option.rect.left(), place.top(), option.rect.width(), 22))
+        r, view = option.rect, self.panel.view
+        if view == 'rows':
+            place = QRect(r.left() + 84, r.top() + 6, r.width() - 92, 22)
+        elif view not in ('details', 'list'):  # under the tile's picture
+            place = QRect(r.left(), r.bottom() - (51 if self.entry(index)['kind'] == 'folder' else 25), r.width(), 22)
+        elif view == 'list':
+            place = QRect(r.left(), place.top(), r.width(), 22)
+        editor.setGeometry(place)
 
     def eventFilter(self, editor, event):
         if event.type() == QEvent.ShortcutOverride:  # while a name is typed every key is the name's, Enter and Del too

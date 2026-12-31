@@ -1,47 +1,40 @@
 """The archive as a Windows Explorer, in the right-hand panel.
 
-Tabs, then the command bar: Create ▾ | cut, copy, paste, rename, to group, trash | Sort ▾ (with
-groups) | View ▾ (icons, list, details, tree and preview pane). The folder levels come from the
-archive structure (Backend/Archive/structure.py), as in Beta 1.x.
+Tabs, the way back and the path, then the command bar of quiet signs: create, import | cut, copy, paste, rename,
+to group, trash | sort (with groups), view (columns, list, rows with a picture, album, tree and preview pane).
+The folder levels come from the archive structure (Backend/Archive/structure.py), as in Beta 1.x; what each kind
+of folder shows is in LEVELS, and what a file, an object or a night is, in Backend/Archive/kinds.py.
 """
 from __future__ import annotations
 import base64
+import datetime as dt
 import uuid
 from pathlib import Path
 from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QMimeData, QPoint, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QCursor, QDrag, QGuiApplication, QIcon, QImage, QPixmap, QShortcut
+from PySide6.QtGui import QColor, QCursor, QDrag, QGuiApplication, QIcon, QImage, QPalette, QPixmap, QShortcut, QTransform
 from PySide6.QtWidgets import (QAbstractItemView, QFrame, QSizePolicy, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QProgressBar, QSplitter, QStackedWidget, QTabBar, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
-from Interface import icons
-from Interface.archive_list import ASKED, MARK, SIZES, Preview, Rows, drag_picture, modified, natural, type_text
+from Interface import archive_signs as signs, icons, theme
+from Interface.archive_list import (ALBUM, ASKED, COLUMNS, EXTRA, LEVELS, NUMBERS, PICTURE, PLACE, SIZES, TITLES, VIEWS, WORDS, Preview, Rows, drag_picture,
+                                    exposure_text, modified, natural, shown, size_text, toggled)
+from Interface.archive_path import Path as Crumbs
+from Interface.rail import plain, quiet
 from Interface.startup import Bars
 from Interface.translate import tr
-from Interface.worker import background, settle
+from Interface.worker import background, frame_path, settle
+from Backend.Archive import kinds
+from Backend.Archive.foreign import is_foreign
 
 CLIP = 'application/x-astro-archive-clip'  # marks what was copied here on the Windows clipboard
-COLUMNS = [('name', 'Име'), ('modified', 'Променен'), ('type', 'Тип'), ('night', 'Нощ'), ('exposure', 'Експ.'), ('filter', 'Филтър'), ('size', 'Размер')]
-VIEWS = [('huge', 'Много големи икони', 256), ('large', 'Големи икони', 160), ('medium', 'Средни икони', 96), ('list', 'Списък', 16), ('details', 'Подробности', 16)]
-KEYS = dict(huge=1, large=2, medium=3, list=5, details=6)  # Ctrl+Shift+number, as in Explorer
+KEYS = dict(huge=1, large=2, medium=3, list=5, details=6, rows=8)  # Ctrl+Shift+number, as in Explorer
+GROUPS = ('name', 'type', 'night', 'filter', 'exposure', 'judged', 'size', 'modified')
 FOUND_LIMIT = 200  # rows shown from a search in the whole archive (the footer says how many there are)
-DECISIONS = {'approved': ('●', '#5fd39a', 'одобрен'), 'excluded': ('●', '#888888', 'изключен'), 'review': ('●', '#f0b35a', 'за преглед')}
 
 
-def flat(text, tip='', icon=None):
-    """A borderless command-bar button with Explorer's own icon."""
-    b = QToolButton()
-    b.setObjectName('flat')
-    b.setText(text)
-    b.setToolTip(tip or text)
-    if icon:
-        b.setIcon(icons.explorer(icon))
-        b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if text else Qt.ToolButtonIconOnly)
-    b.setAutoRaise(True)
-    b.full_min = b.sizeHint().width() + 14  # never shortened to "Со…не": below this it shows only its icon
-    if text and icon:
-        b.setToolButtonStyle(Qt.ToolButtonIconOnly)
-        b.icon_min = b.sizeHint().width() + 14
-        b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-    b.setMinimumWidth(getattr(b, 'icon_min', b.full_min))  # labelled ones may shrink to their icon
+def flat(icon, tip, text=''):
+    """A command of the bar: a sign, for the two that open a menu of actions with its word."""
+    b = quiet(QToolButton(), icon, text) if text else plain(QToolButton(), icon)
+    b.setToolTip(tip)
     return b
 
 
@@ -76,22 +69,6 @@ def compact_tree(tree):
     """)
 
 
-def exposure_text(value):
-    try:
-        return f'{float(value):g} s' if value not in (None, '') else ''
-    except ValueError:
-        return str(value)
-
-
-def size_text(n):
-    if n is None:
-        return ''
-    for unit in ('B', 'KB', 'MB', 'GB'):
-        if n < 1024 or unit == 'GB':
-            return f'{n:.0f} {unit}' if unit == 'B' else f'{n:.1f} {unit}'.replace('.', ',')
-        n /= 1024
-
-
 class ArchivePanel(QWidget):
     openImage = Signal(str, str)       # path, title
     openAnalysis = Signal(str)         # a saved quality analysis (.json)
@@ -108,7 +85,12 @@ class ArchivePanel(QWidget):
         self.rows = []  # the entries shown, in their order; an item holds its number here (Qt copies a whole dict at every read)
         self.found, self.found_total, self._looking = [], 0, None  # what the search found in the whole archive
         self.sort, self.ascending, self.view, self.tree_on = 'name', True, 'details', True
-        self.group, self.closed, self.fitted = None, set(), False  # grouped by; the closed groups; the columns were fitted once
+        self.group, self.closed = None, set()  # grouped by; the closed groups
+        self.here, self.level = 'files', None  # what the open folder holds, and what the list has columns for (a key of LEVELS)
+        self.sums, self.facts, self.stacks = {}, {}, {}  # the totals of the open folder, what is known of its folders, the last stack of each object
+        self.inside = None  # {night's folder: its frames}, for the album of an object
+        self.widths, self.fitting = {}, False  # the columns' widths the user gave, by level; the panel itself changes them now
+        self.pictures, self.followed = {}, None  # the small pictures made already; the folder the tree was opened to
         self.note = ''  # said in the footer until the next choice or folder, also when the list is read again meanwhile
         self.tasks, self.stopped = {}, False  # the running archive tasks (whether each can be stopped), for their progress and "Спри"
         self.clip = None  # ('cut'|'copy', archive, [relative])
@@ -123,27 +105,25 @@ class ArchivePanel(QWidget):
     def _build(self):
         top = QHBoxLayout()
         top.setContentsMargins(6, 6, 6, 4)
-        self.b_tree = flat('', 'Скрий или покажи дървото', 'pane')
-        self.b_up = flat('', 'Нагоре', 'up')
-        self.address = QLabel()
-        self.address.setObjectName('muted')
-        self.address.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # never pushes the search box away
+        top.setSpacing(1)
+        self.b_back, self.b_forward, self.b_up = (plain(QToolButton(), sign, tip, side=26) for sign, tip in (('goback', 'Назад · Alt+←'), ('goforth', 'Напред · Alt+→'), ('up', 'Нагоре · Alt+↑')))
+        self.crumbs = Crumbs(self.go)
         self.address_text = ''
         self.search = QLineEdit()
         self.search.setPlaceholderText('Търси в архива')
         self.search.setToolTip('Търси в целия архив по име, обект, нощ, филтър и телескоп')
         self.search.setClearButtonEnabled(True)
-        self.search.setFixedWidth(150)
+        self.search.setFixedWidth(130)
         self.typing = QTimer(self, singleShot=True, interval=250)  # the archive is asked once the typing pauses
-        for w in (self.b_tree, self.b_up):
+        for w in (self.b_back, self.b_forward, self.b_up):
             top.addWidget(w)
-        top.addWidget(self.address, 1)
+        top.addWidget(self.crumbs, 1)
         top.addWidget(self.search)
 
         bar = QHBoxLayout()
         bar.setContentsMargins(6, 0, 6, 4)
         bar.setSpacing(2)
-        self.b_new = flat('Създай ▾', 'Създай', 'new')
+        self.b_new = flat('plus', 'Създай', 'Създай')
         new_menu = QMenu(self)
         new_menu.addAction('Нова папка', self.new_folder)
         new_menu.addSeparator()
@@ -153,7 +133,7 @@ class ArchivePanel(QWidget):
         new_menu.addAction('Добави кадри…', lambda: self.import_files())
         self.b_new.setMenu(new_menu)
         self.b_new.setPopupMode(QToolButton.InstantPopup)
-        self.b_import = flat('Внеси ▾', 'Внеси файлове', 'download')
+        self.b_import = flat('bring', 'Внеси файлове', 'Внеси')
         import_menu = QMenu(self)
         import_menu.addAction('Файлове или папка…', self.import_files)
         from Interface import source_import
@@ -163,20 +143,18 @@ class ArchivePanel(QWidget):
         import_menu.addAction('Наблюдавани папки…', self.watch_folders)
         self.b_import.setMenu(import_menu)
         self.b_import.setPopupMode(QToolButton.InstantPopup)
-        self.b_cut, self.b_copy, self.b_paste = flat('', 'Изрежи', 'cut'), flat('', 'Копирай', 'copy'), flat('', 'Постави', 'paste')
-        self.b_rename, self.b_group, self.b_trash = flat('', 'Преименувай', 'rename'), flat('', 'Добави към група', 'group'), flat('', 'В кошчето', 'trash')
-        self.b_sort = flat('Сортиране ▾', 'Сортиране', 'sort')
-        self.b_sort.setPopupMode(QToolButton.InstantPopup)
-        self.b_view = flat('Преглед ▾', 'Преглед', 'view')
-        self.b_view.setPopupMode(QToolButton.InstantPopup)
-        # Explorer's groups, with a thin upright line between them.
-        for group in ((self.b_new, self.b_import), (self.b_cut, self.b_copy, self.b_paste, self.b_rename, self.b_group, self.b_trash), (self.b_sort,), (self.b_view,)):
-            if bar.count():
-                bar.addWidget(line(vertical=True))
-            for w in group:
-                bar.addWidget(w)
+        self.b_cut, self.b_copy, self.b_paste = flat('cut', 'Изрежи'), flat('copy', 'Копирай'), flat('paste', 'Постави')
+        self.b_rename, self.b_group, self.b_trash = flat('rename', 'Преименувай'), flat('togroup', 'Добави към група'), flat('trash', 'В кошчето')
+        self.b_sort, self.b_view = flat('sort', 'Сортиране'), flat('view', 'Преглед')
+        for b in (self.b_sort, self.b_view):
+            b.setPopupMode(QToolButton.InstantPopup)
+        # What is done stands at the left, how the files are shown at the right.
+        for w in (self.b_new, self.b_import, line(vertical=True), self.b_cut, self.b_copy, self.b_paste, self.b_rename, self.b_group, self.b_trash):
+            bar.addWidget(w)
         bar.addStretch(1)
-        self.bar, self.labelled = bar, (self.b_new, self.b_import, self.b_sort, self.b_view)
+        for w in (self.b_sort, self.b_view):
+            bar.addWidget(w)
+        self.bar, self.words = bar, bar.sizeHint().width()  # with the names of „Създай“ and „Внеси“
 
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
@@ -184,7 +162,10 @@ class ArchivePanel(QWidget):
         self.tree.setMinimumWidth(120)
         self.details = QTreeWidget()
         self.details.setRootIsDecorated(False)
-        self.details.setHeaderLabels([*(title for _, title in COLUMNS), 'Папка'])
+        self.details.setColumnCount(len(COLUMNS) + 1)  # the last: the folder of a found file
+        self.details.setUniformRowHeights(True)
+        self.details.setTextElideMode(Qt.ElideMiddle)
+        self.details.setIconSize(QSize(20, 20))
         self.details.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.details.setAlternatingRowColors(True)
         self.details.header().setSectionsClickable(True)
@@ -192,7 +173,8 @@ class ArchivePanel(QWidget):
         self.details.header().setStretchLastSection(False)
         self.details.header().setContextMenuPolicy(Qt.CustomContextMenu)
         self.details.header().customContextMenuRequested.connect(self._columns_menu)
-        self.apply_columns()
+        self.details.header().setMinimumSectionSize(24)
+        self.details.header().sectionResized.connect(self._column_moved)
         self.loading = Bars(self.details.viewport(), visible=False)  # while another archive is read, if that takes long enough to be seen
         self.slow = QTimer(self, singleShot=True, interval=200, timeout=self.loading.show)
         over = QVBoxLayout(self.details.viewport())
@@ -200,6 +182,7 @@ class ArchivePanel(QWidget):
         over.addWidget(self.loading)
         self.thumbs = QListWidget()
         self.thumbs.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.refit = QTimer(self, singleShot=True, interval=0, timeout=self._fit_name)  # goes with the panel, unlike QTimer.singleShot
         self.scrolled = QTimer(self, singleShot=True, interval=100, timeout=self._thumbnails)
         self.thumbs.verticalScrollBar().valueChanged.connect(lambda _: self.scrolled.start())
         self.thumbs.verticalScrollBar().rangeChanged.connect(lambda *_: self.scrolled.start())
@@ -239,7 +222,7 @@ class ArchivePanel(QWidget):
         self.places = {0: dict(folders=self.history.folders)}  # what each tab shows, and the folders visited in it
         self.tabs.currentChanged.connect(self._tab_shown)
         self.tabs.tabCloseRequested.connect(self.close_tab)
-        b_plus = flat('', 'Нов раздел · Ctrl+T', 'new')
+        b_plus = flat('plus', 'Нов раздел · Ctrl+T')
         b_plus.clicked.connect(lambda: self.new_tab())
         self.tab_row = QWidget(visible=False)
         row = QHBoxLayout(self.tab_row)
@@ -269,7 +252,8 @@ class ArchivePanel(QWidget):
         lay.addWidget(line())
         lay.addLayout(below)
 
-        self.b_tree.clicked.connect(self.toggle_tree)
+        self.b_back.clicked.connect(lambda: self.navigate(-1))
+        self.b_forward.clicked.connect(lambda: self.navigate(1))
         self.b_up.clicked.connect(self.up)
         self.search.textChanged.connect(self._typed)
         self.search.returnPressed.connect(lambda: self.stack.currentWidget().setFocus())
@@ -339,13 +323,11 @@ class ArchivePanel(QWidget):
             return True
         if held:
             return self._drag_over(view.parent(), event)
-        if event.type() == QEvent.Resize and view.parent() is self.thumbs and self.group:
-            for i, e in enumerate(self.rows):
-                if e['kind'] == 'group' and (item := self.thumbs.item(i)):
-                    item.setSizeHint(self._tile(True))
+        if event.type() == QEvent.Resize and event.size().width() != event.oldSize().width() and view.parent() is not self.tree:
+            self.thumbs.scheduleDelayedItemsLayout() if view.parent() is self.thumbs else self.refit.start()
         if event.type() == QEvent.Wheel and event.modifiers() & Qt.ControlModifier and view.parent() is not self.tree:  # larger or smaller, as in Explorer
             views = [key for key, *_ in VIEWS]
-            self.set_view(views[max(0, min(len(views) - 1, views.index(self.view) + (-1 if event.angleDelta().y() > 0 else 1)))])
+            self.set_view(views[max(0, min(len(views) - 1, views.index(self.view) + (1 if event.angleDelta().y() > 0 else -1)))])
             return True
         if event.type() == QEvent.MouseButtonPress and view.parent() in (self.details, self.thumbs):  # the first hold marks; only what is marked already moves
             item = view.parent().itemAt(event.position().toPoint())
@@ -380,11 +362,12 @@ class ArchivePanel(QWidget):
                 a.setData(key)
         sort = QMenu(self)
         choices(sort, COLUMNS, self.set_sort)
+        sort.aboutToShow.connect(self._tick)
         sort.addSeparator()
         choices(sort, [(True, 'Възходящо'), (False, 'Низходящо')], lambda up: self.set_sort(self.sort, up))
         sort.addSeparator()
         self.group_menu = sort.addMenu('Групиране по')
-        choices(self.group_menu, [('', 'Без групи'), *COLUMNS], self.set_group)
+        choices(self.group_menu, [('', 'Без групи'), *((key, dict(COLUMNS)[key]) for key in GROUPS)], self.set_group)
         self.b_sort.setMenu(sort)
         view = QMenu(self)
         choices(view, [(key, f'{label}\tCtrl+Shift+{KEYS[key]}') for key, label, _ in VIEWS], self.set_view)
@@ -403,9 +386,13 @@ class ArchivePanel(QWidget):
             for a in menu.actions():
                 if a.data() is not None:
                     a.setChecked(any(a.data() == value and type(a.data()) is type(value) for value in on))
+        for a in self.b_sort.menu().actions():  # only what this kind of folder has
+            if isinstance(a.data(), str):
+                a.setVisible(a.data() in LEVELS[self.level or 'files'] + EXTRA)
+                a.setText(tr(TITLES.get((self.level, a.data()), dict(COLUMNS)[a.data()])))
         self.a_tree.setChecked(self.tree_on)
         self.a_preview.setChecked(not self.preview.isHidden())
-        self.details.header().setSortIndicator([key for key, _ in COLUMNS].index(self.sort), Qt.AscendingOrder if self.ascending else Qt.DescendingOrder)
+        self.details.header().setSortIndicator(PLACE[self.sort], Qt.AscendingOrder if self.ascending else Qt.DescendingOrder)
 
     # Navigation -------------------------------------------------------------------------
     def archives(self):
@@ -435,6 +422,36 @@ class ArchivePanel(QWidget):
             item.setExpanded((a['id'], '') in self.opened)
         self.tree.doItemsLayout()
         self.tree.verticalScrollBar().setValue(scroll)
+        self._follow()
+
+    def _follow(self):
+        """The tree marks the open folder; when it is another one, the tree opens to it."""
+        place, path = (self.archive, self.relative), ''
+        item = next((i for i in map(self.tree.topLevelItem, range(self.tree.topLevelItemCount())) if i.data(0, Qt.UserRole)[0] == self.archive), None)
+        if not item or not self.tree_on:
+            return
+        for part in [p for p in self.relative.split('/') if p]:
+            if self.followed != place:
+                item.setExpanded(True)
+            path = f'{path}/{part}'.strip('/')
+            child = next((c for c in map(item.child, range(item.childCount())) if (c.data(0, Qt.UserRole) or ('', ''))[1] == path), None)
+            if not child or not item.isExpanded():  # closed by the user: the nearest folder in sight is marked
+                break
+            item = child
+        else:
+            if self.followed != place:
+                item.setExpanded(True)
+        self.followed = place
+        self.tree.setCurrentItem(item)
+
+    def _calm(self):
+        """Windows marks a chosen row in its own colour (green, red…); here it is the theme's."""
+        colour = QColor(theme.ink(theme.SELECT))
+        for view in (self.tree, self.details, self.thumbs):
+            if view.palette().color(QPalette.Accent) != colour:
+                palette = view.palette()
+                palette.setColor(QPalette.Accent, colour)
+                view.setPalette(palette)
 
     def _nearest(self, archive, relative):
         """The folder, or the nearest one above it when it was moved, renamed or removed meanwhile."""
@@ -457,8 +474,8 @@ class ArchivePanel(QWidget):
                 return
             for e in entries:
                 if e['kind'] == 'folder':
-                    child = QTreeWidgetItem([e['displayName']])
-                    child.setIcon(0, icons.archive_icon(icons.archive_role(self._settings(archive), e['relativePath'])))
+                    child = QTreeWidgetItem([signs.shown_name(e)])
+                    child.setIcon(0, signs.icon(signs.role(self._settings(archive), e), 14, signs.night_of(e)))
                     child.setData(0, Qt.UserRole, (archive, e['relativePath']))
                     child.addChild(QTreeWidgetItem(['…']))
                     item.addChild(child)
@@ -518,7 +535,13 @@ class ArchivePanel(QWidget):
             self.fill()
             self.slow.start() if self.isVisible() else self.loading.show()
         name = next((a['name'] for a in self.archives() if a['id'] == archive), archive)
-        self.address_text = ' › '.join([name, *[p for p in relative.split('/') if p]])
+        parts, path = [(name, archive, '')], ''
+        for part in [p for p in relative.split('/') if p]:
+            path = f'{path}/{part}'.strip('/')
+            level = icons.archive_role(self._settings(archive), path)
+            parts.append((signs.shown_name(dict(kind='folder', name=part, displayName=part, icon=level)), archive, path))
+        self.crumbs.show_path(parts)
+        self.address_text = ' › '.join(part[0] for part in parts)
         self._address()
         # Listing a big archive sums up every folder (77 000 frames take seconds), so it runs off the
         # interface thread; the window shows at once and the list fills in when it is ready.
@@ -527,20 +550,30 @@ class ArchivePanel(QWidget):
             self.note = ''
             self.footer.setText('Зареждане…')
 
+        browse, album = self.app.catalog.browse, self.view in ALBUM
+
         def work():
-            revision = self.app.catalog.browse.get(archive)['revision']  # before the listing: at worst it is read once more
+            revision = browse.get(archive)['revision']  # before the listing: at worst it is read once more
             entries = self._list(archive, relative)
-            ids = [e['id'] for e in entries if e.get('id')]
-            return revision, entries, {r['id']: r.get('decision') for i in range(0, len(ids), 20000)  # the most ids one query takes
-                             for r in self.app.catalog.query(dict(ids=ids[i:i + 20000]), slim=True)}
+            here = self._level_of(archive, entries)
+            inside = self._nights(archive, entries) if album and here == 'nights' else None
+            known = dict(here=here, sums=browse.group(archive, relative), facts=browse.beneath(archive, relative) if here != 'files' else {}, inside=inside,
+                         stacks=browse.last_stacks({self._object(e) for e in entries if e['kind'] == 'folder'}) if here == 'objects' else {})
+            files = entries + [e for night in (inside or {}).values() for e in night]
+            return revision, entries, self.app.catalog.decisions([e['id'] for e in files if e.get('id')]), known
 
         def done(result):
             if self._ticket is ticket:  # a later click wins over an older, slower answer
                 self._ticket = None
                 self._arrived()
-                self.revision, self.entries, self.decisions = result
+                self.revision, self.entries, self.decisions, known = result
+                vars(self).update(known)
                 self.look()
                 self.history.visited(archive,relative,self.address_text,history_delta)
+                self._ways()
+                self._follow()
+                if self.view in ALBUM and self.here == 'nights' and self.inside is None:  # the view was changed meanwhile
+                    self.go(archive, relative, quiet=True)
 
         def failed(error):
             if self._ticket is ticket:
@@ -560,36 +593,57 @@ class ArchivePanel(QWidget):
                 self.footer.setText(error)
         background(work, done, failed)
 
+    def _level_of(self, archive, entries):
+        """What a folder holds, a key of LEVELS."""
+        folders = [e for e in entries if e['kind'] == 'folder']
+        role = folders and icons.archive_role(self._settings(archive), folders[0]['relativePath'])
+        return {'object': 'objects', 'day': 'nights'}.get(role, 'folders') if 2 * len(folders) >= len(entries) and folders else 'files'
+
+    def _nights(self, archive, entries):
+        """The frames in each of these folders, by the records alone."""
+        catalog, found = self.app.catalog, {e['relativePath']: [] for e in entries if e['kind'] == 'folder'}
+        for relative in catalog.browse.get(archive)['files']:
+            folder = relative
+            while folder and folder not in found:
+                folder = folder.rpartition('/')[0]
+            if folder:
+                found[folder].append(catalog.entry(archive, relative))
+        return found
+
+    @staticmethod
+    def _object(e):
+        """The object of a folder as the headers name it."""
+        name = (e.get('info') or {}).get('object') or ''
+        return name if name and ', ' not in name else e['name']
+
+    def _ways(self):
+        for button, delta in ((self.b_back, -1), (self.b_forward, 1)):
+            button.setEnabled(self.history.destination(delta) is not None)
+
     def _arrived(self):
         self.slow.stop()
         self.loading.hide()
 
     def _address(self):
-        """The path, cut from the left when it does not fit (the current folder stays visible)."""
-        self.address.setText(self.address.fontMetrics().elidedText(self.address_text, Qt.ElideLeft, max(0, self.address.width())))
-        self.address.setToolTip(self.address_text)
+        """The open folder on its tab."""
         at = self.tabs.currentIndex()
         self.places[self.tabs.tabData(at)]['place'] = self.archive, self.relative
         self.tabs.setTabText(at, tr(self.address_text.rpartition(' › ')[2]).replace('&', '&&'))
         self.tabs.setTabToolTip(at, tr(self.address_text))
 
     def resizeEvent(self, event):
-        """When the panel is too narrow for Create, Sort and View with their names, they show only icons."""
+        """When the panel is too narrow for the names of „Създай“ and „Внеси“, they show only their signs."""
         super().resizeEvent(event)
-        QTimer.singleShot(0, self._address)  # after the layout has given the label its new width
-        buttons = [self.bar.itemAt(i).widget() for i in range(self.bar.count()) if isinstance(self.bar.itemAt(i).widget(), QToolButton)]
-        needed = sum(b.full_min for b in buttons) + self.bar.spacing() * self.bar.count() + 12 + 3
-        compact = self.width() < needed
-        for b in self.labelled:
-            b.setToolButtonStyle(Qt.ToolButtonIconOnly if compact else Qt.ToolButtonTextBesideIcon)
+        for b in (self.b_new, self.b_import):
+            b.setToolButtonStyle(Qt.ToolButtonIconOnly if self.width() < self.words else Qt.ToolButtonTextBesideIcon)
 
-    def import_files(self, paths=None):
+    def import_files(self, paths=None, archive=None):
         from Interface.import_dialog import ImportDialog
         if not self.archives():
             self.create_archive()
             if not self.archives():
                 return False
-        dialog = ImportDialog(self.app, self.archive, paths, self)
+        dialog = ImportDialog(self.app, archive or self.archive, paths, self)
         done = dialog.exec()
         if done:
             self.go(dialog.archive_id())
@@ -623,30 +677,98 @@ class ArchivePanel(QWidget):
         self.go(self.archive, self.relative)
 
     # Showing ----------------------------------------------------------------------------
+    def role(self, e):
+        """What it is, a key of signs.KINDS; found out once."""
+        if 'role' not in e:
+            e['role'] = signs.role(self._settings(e.get('archiveId') or self.archive), e)
+        return e['role']
+
+    def type_of(self, e):
+        return signs.word(self.role(e), e['name'])
+
+    def judged(self, e):
+        """(approved, excluded, for review, all) of a folder's frames, or None."""
+        known = self.facts.get(e['relativePath'])
+        return known and (known['approved'], known['excluded'], known['review'], known['all'])
+
+    @staticmethod
+    def clock(e):
+        """When a frame was taken, by the computer's clock."""
+        observed = e['kind'] != 'folder' and (e.get('info') or {}).get('observed') or ''
+        if 'T' not in observed:
+            return ''
+        try:
+            taken = dt.datetime.fromisoformat(observed.replace('Z', '+00:00'))
+            return f'{(taken if taken.tzinfo else taken.replace(tzinfo=dt.timezone.utc)).astimezone():%H:%M:%S}'
+        except (ValueError, OSError, OverflowError):
+            return ''
+
+    def about(self, e, *keys):
+        """What is known about a folder, in a line."""
+        details, info, nights = e.get('details') or {}, e.get('info') or {}, self.facts.get(e['relativePath'], {}).get('nights')
+        known = dict(nights=e.get('icon') == 'object' and nights and signs.count(nights, 'нощ', 'нощи'), frames=details.get('frames') and signs.count(details['frames'], 'кадър', 'кадъра'),
+                     time=details.get('totalExposure') and signs.span(details['totalExposure']), filter=info.get('filter'),
+                     last=self.role(e) != 'night' and details.get('lastObservation') and f"{tr('последно')} {signs.night_name(details['lastObservation'])}")
+        return ' · '.join(known[key] for key in keys if known[key])
+
     def _value(self, e, key):
-        info = e.get('info') or {}
-        if key == 'night':
-            return info.get('night') or ((e.get('details') or {}).get('lastObservation') or '')[:10]
+        """What a column is sorted and grouped by."""
+        info, details, folder = e.get('info') or {}, e.get('details') or {}, e['kind'] == 'folder'
+        if key in ('night', 'last'):
+            return info.get('night') or (details.get('lastObservation') or '')[:10]
         if key == 'exposure':
             try:
                 return float(info.get('exposure') or 0)
             except ValueError:
                 return 0
-        if key == 'filter':
-            return info.get('filter', '')
+        if key == 'nights':
+            return self.facts.get(e['relativePath'], {}).get('nights', 0)
+        if key in ('frames', 'time'):
+            return folder and details.get('frames' if key == 'frames' else 'totalExposure') or 0
+        if key == 'moon':
+            return (kinds.moon(signs.night_of(e)) or (0,))[0] if folder else 0
+        if key == 'judged':
+            good, out, ask, all_ = folder and self.judged(e) or (0, 0, 0, 1)
+            return (good + out + ask) / max(1, all_) if folder else (*WORDS, None).index(self.decisions.get(e.get('id')))
+        if key == 'clock':
+            return info.get('observed') or ''
         if key == 'size':
             return e.get('bytes') or 0
-        if key == 'modified':
-            return modified(e)
-        return type_text(e) if key == 'type' else natural(e.get('displayName', ''))
+        return {'filter': lambda: info.get('filter', ''), 'modified': lambda: modified(e), 'type': lambda: self.type_of(e)}.get(key, lambda: natural(e.get('displayName', '')))()
+
+    def text(self, e, at):
+        """What stands in a column, by its number."""
+        if at == len(COLUMNS):
+            return ' › '.join(e['relativePath'].split('/')[:-1])
+        key = COLUMNS[at][0]
+        folder, info = e['kind'] == 'folder', e.get('info') or {}
+        if key == 'name':
+            return signs.shown_name(e)
+        if key in ('nights', 'frames'):
+            return str(self._value(e, key) or '')
+        if key == 'time':
+            return signs.span(self._value(e, key)) if self._value(e, key) else ''
+        if key == 'moon':
+            return f'{self._value(e, key) * 100:.0f} %' if self.role(e) == 'night' else ''
+        if key == 'judged':
+            return '' if folder else tr(WORDS.get(self.decisions.get(e.get('id')), ''))
+        if key == 'filter':
+            return info.get('filter') or ('—' if folder and self.level == 'objects' else '')
+        if key == 'size':
+            return size_text(e.get('bytes') or (None if folder else 0))
+        return {'clock': lambda: self.clock(e), 'exposure': lambda: '' if folder else exposure_text(info.get('exposure')), 'last': lambda: signs.night_name(self._value(e, key)),
+                'night': lambda: signs.night_name(self._value(e, key)), 'modified': lambda: f'{modified(e):%d.%m.%Y %H:%M}', 'type': lambda: tr(self.type_of(e))}[key]()
 
     def _group_of(self, e):
         """(order, title) of the entry's group."""
         value = self._value(e, self.group)
         if self.group == 'size':
             return next((i, title) for i, (limit, title) in enumerate(SIZES) if value <= limit)
-        title = {'name': lambda: e['displayName'][:1].upper(), 'modified': lambda: f'{value:%d.%m.%Y}', 'exposure': lambda: exposure_text(value or None)}.get(self.group, lambda: value)()
-        return (f'{value:%Y-%m-%d}' if self.group == 'modified' else value if self.group == 'exposure' else title), title or 'Без стойност'
+        if self.group == 'judged':
+            decision = self.decisions.get(e.get('id'))
+            return (*WORDS, None).index(decision), WORDS.get(decision, 'неоценен')
+        title = {'name': lambda: signs.shown_name(e)[:1].upper(), 'modified': lambda: f'{value:%d.%m.%Y}', 'exposure': lambda: exposure_text(value or None), 'night': lambda: signs.night_name(value)}.get(self.group, lambda: value)()
+        return (f'{value:%Y-%m-%d}' if self.group == 'modified' else value if self.group in ('exposure', 'night') else title), title or 'Без стойност'
 
     def _stop_looking(self):
         self.typing.stop()
@@ -697,9 +819,21 @@ class ArchivePanel(QWidget):
         """The open folder's entries; with a search, what was found in the archive before them. Groups add a header each."""
         text = self.search.text().strip().casefold()
         places = {e['relativePath'] for e in self.found}
-        rows = self.found + [e for e in self.entries if text in e['displayName'].casefold() and e['relativePath'] not in places]
-        rows.sort(key=lambda e: self._value(e, self.sort), reverse=not self.ascending)
+        rows = self.found + [e for e in self.entries if (text in e['displayName'].casefold() or text in signs.shown_name(e).casefold()) and e['relativePath'] not in places]
+        nights = self.inside if self.view in ALBUM and self.here == 'nights' and not text else None
+        order = lambda e: self._value(e, self.sort)
+        if nights and self.group:  # all the frames, in the user's own groups
+            rows = [frame for e in rows for frame in (nights.get(e['relativePath']) or [e])]
+        rows.sort(key=order, reverse=not self.ascending)
         rows.sort(key=lambda e: e['kind'] != 'folder')  # folders stay first
+        if nights and not self.group:  # one night under another, each with its frames
+            shelf = []
+            for e in rows:
+                frames, title = nights.get(e['relativePath']), signs.shown_name(e)
+                closed = title in self.closed
+                shelf += [dict(kind='group', relativePath='', displayName=title, count=len(frames), members=frames, closed=closed, night=e)] if frames else [e]
+                shelf += sorted(frames, key=lambda f: self._value(f, 'clock') or f['name']) if frames and not closed else []
+            return shelf
         if not self.group:
             return rows
         groups = {}
@@ -712,57 +846,52 @@ class ArchivePanel(QWidget):
         return rows
 
     def fill(self, chosen=None):
+        self._calm()
         tiles = self.view != 'details'
-        shown = self.thumbs if tiles else self.details
+        view = self.thumbs if tiles else self.details
         chosen, place = {(e.get('archiveId'), e['relativePath']) for e in (self.chosen() if chosen is None else chosen)}, (self.archive, self.relative)
-        scroll = shown.verticalScrollBar().value() if place == self.filled else None
-        self.filled = place
-        for view in (self.details, self.thumbs):
-            view.blockSignals(True)
-            view.clearSelection()  # at once: clear() alone reports the choice anew for every removed row
-            view.clear()
-        rows = self.rows = self.visible()
-        settings, items = self._settings(self.archive), []
+        scroll = view.verticalScrollBar().value() if place == self.filled else None
+        moved, self.filled = place != self.filled, place
+        for w in (self.details, self.thumbs):
+            w.blockSignals(True)
+            w.clearSelection()  # at once: clear() alone reports the choice anew for every removed row
+            w.clear()
+        level = 'files' if self.found else self.here
+        if level != self.level:
+            self.level, moved = level, True
+            if self.sort not in LEVELS[level] + EXTRA:
+                self.sort = 'name'
+            self.apply_columns()
+        items, rows = [], self.visible()
+        self.rows = rows
         self.details.setColumnHidden(len(COLUMNS), not self.found)
-        for i, e in enumerate(rows):
-            folder, group, info = e['kind'] == 'folder', e['kind'] == 'group', e.get('info') or {}
-            mark = DECISIONS.get(self.decisions.get(e.get('id')))
-            place = ' › '.join(e['relativePath'].split('/')[:-1])
-            tip = place if self.found else mark[2] if mark else ''  # the folder's column may be out of sight in a narrow panel
-            if tiles:  # only the view in sight is filled; set_view() fills the other
-                item, at = QListWidgetItem(e['displayName']), ()
-                if group or self.view != 'list':  # the names of a plain list set its columns' width
-                    item.setSizeHint(self._tile(group))
-            else:
-                item, at = QTreeWidgetItem([e['displayName'], *([''] * len(COLUMNS) if group else [f'{modified(e):%d.%m.%Y %H:%M}', type_text(e), '' if folder else self._value(e, 'night'),
-                                           exposure_text(info.get('exposure')), info.get('filter', ''), size_text(e.get('bytes') or (None if folder else 0)), place])]), (0,)
-                item.setTextAlignment(len(COLUMNS) - 1, Qt.AlignRight | Qt.AlignVCenter)
+        for i, e in enumerate(rows):  # an item has its number and its name; the rest is found by Rows for what is in sight
+            name = e['displayName'] if e['kind'] == 'group' else signs.shown_name(e)
+            item, at = (QListWidgetItem(name), ()) if tiles else (QTreeWidgetItem([name]), (0,))  # only the view in sight is filled; set_view() fills the other
             item.setData(*at, Qt.UserRole, i)
-            if group:
+            if e['kind'] == 'group':
                 item.setFlags(Qt.ItemIsEnabled)
             else:
                 item.setFlags(item.flags() | Qt.ItemIsEditable)
-                item.setIcon(*at, icons.archive_icon(icons.archive_role(settings, e['relativePath'], e['kind']), 18 if self.view in ('details', 'list') else 36))
-                item.setToolTip(*at, tip)
-                item.setData(*at, MARK, mark and mark[1])
             items.append(item)
         if tiles:
+            self.thumbs.setUniformItemSizes(self.view != 'list' and len({e['kind'] if e['kind'] in ('folder', 'group') else 'file' for e in rows}) == 1)
             for item in items:
                 self.thumbs.addItem(item)
         else:
             self.details.addTopLevelItems(items)
             for item, e in zip(items, rows):
-                item.setFirstColumnSpanned(e['kind'] == 'group')
-            if items and not self.fitted:
-                self.fitted = True
+                if e['kind'] == 'group':
+                    item.setFirstColumnSpanned(True)
+            if items and moved:
                 self._fit_columns()
         self._count()
-        self._choose(shown, [i for i, e in enumerate(rows) if e['kind'] != 'group' and (e.get('archiveId'), e['relativePath']) in chosen])
+        self._choose(view, [i for i, e in enumerate(rows) if e['kind'] != 'group' and (e.get('archiveId'), e['relativePath']) in chosen])
         if scroll is not None:  # after the choice, which scrolls to its first row
-            shown.doItemsLayout()
-            shown.verticalScrollBar().setValue(scroll)
-        for view in (self.details, self.thumbs):
-            view.blockSignals(False)
+            view.doItemsLayout()
+            view.verticalScrollBar().setValue(scroll)
+        for w in (self.details, self.thumbs):
+            w.blockSignals(False)
         if chosen:
             self._selection()
         else:
@@ -783,21 +912,28 @@ class ArchivePanel(QWidget):
         view.selectionModel().select(choice, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
 
     def _thumbnails(self):
-        """Pictures only for the tiles in sight; the others get theirs when scrolled to."""
+        """Pictures only for what is in sight; the others get theirs when scrolled to."""
         if self.view in ('details', 'list'):
             return
-        area, edge = self.thumbs.viewport().rect(), int(self.thumbs.iconSize().width() * self.devicePixelRatio())
+        area, delegate = self.thumbs.viewport().rect(), self.thumbs.itemDelegate()
         for i in range(self.thumbs.count()):
-            item = self.thumbs.item(i)
-            if item.data(ASKED) or not self.rows[i].get('id') or not area.intersects(self.thumbs.visualItemRect(item)):
+            item, e = self.thumbs.item(i), self.rows[i]
+            ident = e.get('id') or (self.stacks.get(self._object(e)) if e['kind'] == 'folder' else None)
+            if not ident or item.data(ASKED) or not area.intersects(self.thumbs.visualItemRect(item)):
                 continue
+            if not self.app.catalog.here(ident):
+                continue  # a look at a folder must not bring all of it from another computer
             item.setData(ASKED, True)
+            wide = 68 if self.view == 'rows' else delegate.tile(e['kind'] != 'folder')[2]
+            edge = int(wide * self.devicePixelRatio() * 1.8)  # an upright picture fills the width too
             def done(pixmap, item=item):
+                if self.view == 'rows' and pixmap.height() > pixmap.width():  # so that nearly all of it is seen in the low row
+                    pixmap = pixmap.transformed(QTransform().rotate(90))
                 try:
-                    item.setIcon(QIcon(pixmap))
+                    item.setData(PICTURE, pixmap)
                 except RuntimeError:
                     pass  # the list was redrawn meanwhile
-            self._load_picture(self.rows[i], edge, done)
+            self._load_picture(dict(e, id=ident), edge, done)
 
     def set_sort(self, key, ascending=None):
         self.sort = key
@@ -813,31 +949,41 @@ class ArchivePanel(QWidget):
 
     def set_view(self, key):
         chosen = self.chosen()
-        self.view, size = key, next(size for name, _, size in VIEWS if name == key)
-        tiles = size > 16
-        self.thumbs.setViewMode(QListWidget.IconMode if tiles else QListWidget.ListMode)  # resets the rest, so it is first
-        self.thumbs.setFlow(QListWidget.LeftToRight if tiles else QListWidget.TopToBottom)
-        self.thumbs.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff if tiles else Qt.ScrollBarAsNeeded)
-        self.thumbs.setWrapping(True)
-        self.thumbs.setWordWrap(tiles)
+        self.view, album = key, key in ALBUM
+        self.thumbs.setViewMode(QListWidget.IconMode if album else QListWidget.ListMode)  # resets the rest, so it is first
+        self.thumbs.setFlow(QListWidget.LeftToRight if album else QListWidget.TopToBottom)
+        self.thumbs.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded if key == 'list' else Qt.ScrollBarAlwaysOff)
+        self.thumbs.setVerticalScrollMode(QAbstractItemView.ScrollPerItem if key == 'list' else QAbstractItemView.ScrollPerPixel)
+        self.thumbs.setWrapping(key != 'rows')
         self.thumbs.setTextElideMode(Qt.ElideMiddle)
         self.thumbs.setResizeMode(QListWidget.Adjust)
         self.thumbs.setMovement(QListWidget.Static)
         self.thumbs.viewport().setAcceptDrops(True)  # Static turns it off
-        self.thumbs.setIconSize(QSize(size, size * 3 // 4 if tiles else size))
+        self.thumbs.setIconSize(QSize(18, 18))
         self.stack.setCurrentWidget(self.details if key == 'details' else self.thumbs)
         self._tick()
         self.fill(chosen)
+        if key == 'details':
+            self._fit_columns()
+        if album and self.here == 'nights' and self.inside is None and not self._ticket:
+            self.go(self.archive, self.relative, quiet=True)  # the nights are shown with their frames
 
     def toggle_tree(self):
         self.tree_on = not self.tree_on
         self.tree.setVisible(self.tree_on)
+        self._follow()
         self._tick()
 
     def apply_columns(self):
-        """The columns the user hid, here or in Settings → Изглед (the name always stays)."""
-        for i, (key, _) in enumerate(COLUMNS[1:], 1):
-            self.details.setColumnHidden(i, key in self._hidden_columns())
+        """The columns of this kind of folder, without those the user hid, here or in Settings → Архиви (the name always stays)."""
+        level, hidden, self.fitting = self.level or 'files', self._hidden_columns(), True
+        self.details.setHeaderLabels([*(TITLES.get((level, key), title) for key, title in COLUMNS), 'Папка'])
+        for at, (key, _) in enumerate(COLUMNS):
+            self.details.headerItem().setTextAlignment(at, (Qt.AlignRight if key in NUMBERS else Qt.AlignLeft) | Qt.AlignVCenter)
+            if at:
+                self.details.setColumnHidden(at, not (key in LEVELS[level] + EXTRA and shown(key, hidden)))
+        self.fitting = False
+        self._tick()
 
     # Selection and actions --------------------------------------------------------------
     def chosen(self):
@@ -863,8 +1009,9 @@ class ArchivePanel(QWidget):
 
     def _buttons(self):
         some = bool(self.stack.currentWidget().selectedItems())
+        own = not is_foreign(self.archive or '')  # nothing is changed on another computer
         for b in (self.b_cut, self.b_copy, self.b_rename, self.b_group, self.b_trash):
-            b.setEnabled(some)
+            b.setEnabled(some and (own or b is self.b_copy))
         self.b_paste.setEnabled(self.can_paste)
 
     def _choice_changed(self):
@@ -890,15 +1037,21 @@ class ArchivePanel(QWidget):
         elif e['kind'] in ('analysis', 'link'):
             path = str(self.app.catalog.root(self.archive) / e['relativePath'])
             (self.openAnalysis if e['kind'] == 'analysis' else self.openLink).emit(path)
-        elif not builtin and (exe := self._default_program(e)):
+        else:
             try:
-                open_with.launch(dict(exe=exe, command=f'"{exe}" "%1"'), [self.file_path(e)])
-            except OSError as error:
-                QMessageBox.warning(self, 'Отвори с', f'Програмата не се пусна: {error}')
-        elif e.get('id'):
-            self.openImage.emit(str(self.app.catalog.path(e['id'])), e['displayName'])
-        else:  # a table, a video, notes…: with the program Windows opens it with
-            open_with.start(self.file_path(e))
+                path = self.file_path(e)
+            except (OSError, ValueError) as error:  # gone, or the other computer does not answer
+                QMessageBox.warning(self, e['displayName'], str(error))
+                return
+            if not builtin and (exe := self._default_program(e)):
+                try:
+                    open_with.launch(dict(exe=exe, command=f'"{exe}" "%1"'), [path])
+                except OSError as error:
+                    QMessageBox.warning(self, 'Отвори с', f'Програмата не се пусна: {error}')
+            elif e.get('id'):
+                self.openImage.emit(str(path), e['displayName'])
+            else:  # a table, a video, notes…: with the program Windows opens it with
+                open_with.start(path)
 
     def open_chosen(self):
         """Enter: one folder is entered; of several, the files are opened (up to 12, as from the menu)."""
@@ -923,6 +1076,7 @@ class ArchivePanel(QWidget):
         if tab:
             archive, relative = tab['place']
             self.history.use_folders(tab['folders'])
+            self._ways()
             self.go(archive, self._nearest(archive, relative))
 
     def _over_tab(self, event):
@@ -965,12 +1119,6 @@ class ArchivePanel(QWidget):
             members = {id(member) for member in e['members']}
             self._choose(view, [i for i, row in enumerate(self.rows) if id(row) in members])
 
-    def _tile(self, header=False):
-        size = self.thumbs.iconSize()
-        if header:
-            return QSize(self.thumbs.viewport().width() - 4 if self.view != 'list' else 230, 28)
-        return QSize(size.width() + 24, size.height() + 32)
-
     def _hidden_columns(self):
         custom = (self.app.settings.value.get('preferences') or {}).get('customization') or {}
         return set(custom.get('hiddenColumns') or [])
@@ -980,30 +1128,67 @@ class ArchivePanel(QWidget):
         menu, hidden, settings = QMenu(self), self._hidden_columns(), self.app.settings
         def toggle(key):
             custom = settings.value.setdefault('preferences', {}).setdefault('customization', {})
-            custom['hiddenColumns'] = sorted(hidden ^ {key})
+            custom['hiddenColumns'] = sorted(hidden ^ {toggled(key)})
             settings.save()
             self.apply_columns()
-        menu.addAction('Побери ширините', self._fit_columns)
+            self.fill()
+            self._fit_columns()
+        def fit():
+            self.widths.pop(self.level, None)
+            self._fit_columns()
+        menu.addAction('Побери ширините', fit)
         menu.addSeparator()
-        for key, title in COLUMNS:
-            a = menu.addAction(title, lambda k=key: toggle(k))
+        for key in LEVELS[self.level] + EXTRA:
+            a = menu.addAction(TITLES.get((self.level, key), dict(COLUMNS)[key]), lambda k=key: toggle(k))
             a.setCheckable(True)
-            a.setChecked(key not in hidden)
+            a.setChecked(shown(key, hidden))
             a.setEnabled(key != 'name')
         menu.exec(self.details.header().mapToGlobal(pos))
 
+    def _column_moved(self, at, _, width):
+        if not self.fitting and width and at < len(COLUMNS):
+            self.widths.setdefault(self.level, {})[COLUMNS[at][0]] = width
+            self.refit.start()
+
     def _fit_columns(self):
-        for c in range(len(COLUMNS)):
-            self.details.resizeColumnToContents(c)
-        self.details.setColumnWidth(0, max(180, self.details.columnWidth(0)))
+        """Each column as wide as its text, or as the user made it; the name has the rest."""
+        self.fitting, own = True, self.widths.get(self.level, {})
+        cells, head = self.details.fontMetrics(), self.details.header().fontMetrics()
+        for at in range(1, len(COLUMNS) + 1):
+            if not self.details.isColumnHidden(at):
+                key = COLUMNS[at][0] if at < len(COLUMNS) else ''
+                title = head.horizontalAdvance(self.details.headerItem().text(at)) + (14 if key == self.sort else 0)
+                text = max((cells.horizontalAdvance(self.text(e, at)) for e in self.rows[:200] if e['kind'] != 'group'), default=0)
+                self.details.setColumnWidth(at, own.get(key) or max(title, text + (16 if key == 'judged' else 0), 58 if key == 'judged' else 0) + 14)  # the dot; the bar
+        self.fitting = False
+        self._fit_name()
+
+    def _fit_name(self):
+        """The name takes what the other columns leave (the folder of a found file may go out of sight)."""
+        self.fitting = True
+        others = sum(self.details.columnWidth(at) for at in range(1, len(COLUMNS)) if not self.details.isColumnHidden(at))
+        need = max((self.details.fontMetrics().horizontalAdvance(self.text(e, 0)) for e in self.rows[:200] if e['kind'] != 'group'), default=0) + 40
+        self.details.setColumnWidth(0, self.widths.get(self.level, {}).get('name') or max(min(need, 180), self.details.viewport().width() - others))
+        self.fitting = False
 
     def _count(self):
-        rows, chosen = [e for e in self.rows if e['kind'] != 'group'], self.chosen()
-        text = f"{len(rows)} елемента · {sum(e['kind'] != 'folder' for e in rows)} файла"
+        rows, chosen, files = [e for e in self.rows if e['kind'] != 'group'], self.chosen(), 0
         if self.found and self.found_total > len(self.found):
             text = f'Намерени: {self.found_total} · показани са първите {len(rows)}'
+        elif self.search.text().strip():
+            text = f"{len(rows)} елемента · {sum(e['kind'] != 'folder' for e in rows)} файла"
+        else:
+            sums, folders = self.sums or {}, sum(e['kind'] == 'folder' for e in self.entries)
+            files = len(self.entries) - folders
+            words = {'objects': ('обект', 'обекта'), 'nights': ('нощ', 'нощи')}.get(self.here, ('папка', 'папки'))
+            good = self.here == 'files' and sum(self.decisions.get(e.get('id')) == 'approved' for e in self.entries)
+            parts = [folders and signs.count(folders, *words), files != sums.get('frames') and files and signs.count(files, 'файл', 'файла'),
+                     sums.get('frames') and signs.count(sums['frames'], 'кадър', 'кадъра'), sums.get('exposure') and signs.span(sums['exposure']),
+                     self.here in ('nights', 'files') and (sums.get('info') or {}).get('filter'), good and f"{tr('одобрени')} {good}"]
+            text = ' · '.join(part for part in parts if part) or tr('Празна папка')
         if chosen:
-            text += f"   |   Избрани: {len(chosen)} · {size_text(sum(e.get('bytes') or 0 for e in chosen))}"
+            total = sum(float(self._value(e, 'time' if e['kind'] == 'folder' else 'exposure')) for e in chosen)
+            text += f"   |   {tr('Избрани')}: " + ' · '.join(filter(None, (str(len(chosen)), total and signs.span(total), size_text(sum(e.get('bytes') or 0 for e in chosen)))))
         self.footer.setText(self.note or text)
 
     # The preview pane
@@ -1020,22 +1205,40 @@ class ArchivePanel(QWidget):
         size = size_text(sum(e.get('bytes') or 0 for e in chosen))
         if len(chosen) > 1:
             total = sum(self._value(e, 'exposure') for e in chosen if e.get('id'))
-            return self.preview.show_rows(f'Избрани: {len(chosen)}', [('Размер', size), ('Експозиция', exposure_text(total or None))])
+            return self.preview.show_rows(f'Избрани: {len(chosen)}', [('Размер', size), ('Експозиция', signs.span(total) if total else '')])
         e, info = chosen[0], chosen[0].get('info') or {}
-        self.preview.show_rows(e['displayName'], [('Обект', info.get('object')), ('Нощ', self._value(e, 'night')), ('Експ.', exposure_text(info.get('exposure'))), ('Филтър', info.get('filter')),
-                               ('Телескоп', info.get('telescope')), ('Размер', size), ('Променен', f'{modified(e):%d.%m.%Y %H:%M}'), ('Тип', type_text(e)),
-                               ('Подбор', DECISIONS.get(self.decisions.get(e.get('id')), ('', '', ''))[2])])
+        folder, details = e['kind'] == 'folder', e.get('details') or {}
+        lit = self.role(e) == 'night' and kinds.moon(signs.night_of(e))
+        rows = [('Тип', self.type_of(e)), ('Обект', info.get('object')), ('Нощ', '' if folder and not lit else signs.night_name(self._value(e, 'night'))), ('Час', self.clock(e)), ('Луна', f'{lit[0] * 100:.0f} %' if lit else ''),
+                ('Кадри', details.get('frames') if folder else ''), ('Време', self.text(e, PLACE['time'])), ('Експ.', '' if folder else exposure_text(info.get('exposure'))), ('Филтър', info.get('filter')), ('Телескоп', info.get('telescope')),
+                ('Размер', size), ('Променен', f'{modified(e):%d.%m.%Y %H:%M}'), ('Подбор', WORDS.get(self.decisions.get(e.get('id'))))]
+        title = signs.shown_name(e)
+        self.preview.show_rows(title, [(name, tr(value) if name in ('Тип', 'Подбор') and value else value) for name, value in rows if value != title])
+        self.preview.set_picture(signs.picture(self.role(e), 96, signs.night_of(e) if folder else ''))  # until its picture comes, or instead of one
         self.pictured.start()
 
     def _picture(self):
         chosen = self.chosen()
-        if len(chosen) == 1 and chosen[0].get('id'):
-            self._load_picture(chosen[0], 900, lambda pixmap: self.chosen() == chosen and self.preview.set_picture(pixmap))
+        ident = len(chosen) == 1 and (chosen[0].get('id') or self.stacks.get(self._object(chosen[0])))
+        if ident:
+            self._load_picture(dict(chosen[0], id=ident), 900, lambda pixmap: self.chosen() == chosen and self.preview.set_picture(pixmap))
 
     def _load_picture(self, e, edge, done):
+        key = e['id'], e['modified'], edge
+        if key in self.pictures:
+            return done(self.pictures[key])
+
         def work():
             return base64.b64decode(self.app.viewer.preview_file(self.file_path(e), edge)['image'].split(',', 1)[1])
-        background(work, lambda raw: done(QPixmap.fromImage(QImage.fromData(raw))))
+
+        def made(raw):
+            if len(self.pictures) > 600:  # a few dozen MB of small pictures
+                self.pictures.clear()
+            pixmap = QPixmap.fromImage(QImage.fromData(raw))
+            if edge < 900:
+                self.pictures[key] = pixmap
+            done(pixmap)
+        background(work, made)
 
     # Long work: how far it is, and a button that stops it
     def wait(self, started, stoppable=False):
@@ -1067,7 +1270,7 @@ class ArchivePanel(QWidget):
 
     def may_rename(self, e):
         """A slow second click renames only the one chosen entry; F2 also several."""
-        return e['kind'] not in ('group', 'link', 'analysis') and (self.renaming or self.alone)
+        return e['kind'] not in ('group', 'link', 'analysis') and (self.renaming or self.alone) and not is_foreign(self.archive or '')
 
     def rename_entries(self, chosen, name):
         """The typed name for these entries; several get "name (1)", "name (2)"… as in Explorer."""
@@ -1134,10 +1337,10 @@ class ArchivePanel(QWidget):
 
     def _drag_icon(self, view):
         """The picture of the frame under the mouse, or its icon in the lists without pictures."""
-        if self.view not in ('details', 'list') and view.currentItem():
-            return view.currentItem().icon()
-        e = self.dragged[0]
-        return icons.archive_icon(icons.archive_role(self._settings(self.archive), e['relativePath'], e['kind']), 56)
+        e, item = self.dragged[0], view.currentItem()
+        if self.view not in ('details', 'list') and item and item.data(PICTURE):
+            return QIcon(item.data(PICTURE))
+        return signs.icon(self.role(e), 56, signs.night_of(e) if e['kind'] == 'folder' else '')
 
     def say(self, text):
         """What letting the dragged entries go here will do, under the mouse."""
@@ -1161,7 +1364,7 @@ class ArchivePanel(QWidget):
     def file_path(self, e):
         catalog = self.app.catalog
         if e.get('id'):
-            return catalog.path(e['id'])
+            return frame_path(catalog, e['id'])
         return catalog.resolve(self.archive, e['relativePath']) if catalog.is_reference(self.archive) else catalog.root(self.archive) / e['relativePath']
 
     def _open_with(self, files, parent):
@@ -1171,7 +1374,9 @@ class ArchivePanel(QWidget):
         from PySide6.QtWidgets import QFileDialog, QFileIconProvider
         from Backend.Tools import open_with
         menu, provider = QMenu('Отвори с', parent), QFileIconProvider()
-        paths, suffix = [self.file_path(e) for e in files], Path(files[0]['name']).suffix.lower()
+        def paths():
+            return [self.file_path(e) for e in files]  # only when a program is chosen: a foreign frame is brought then
+        suffix = Path(files[0]['name']).suffix.lower()
         default, inside = self._default_program(files[0]), bool(files[0].get('id'))
         def guarded(work):
             try:
@@ -1192,11 +1397,11 @@ class ArchivePanel(QWidget):
         if inside:
             add('Astro Archive', None, lambda: [self.activate(e, builtin=True) for e in files[:12]], QIcon(ASSETS + '/logo.ico'))
         else:
-            add('Програмата на Windows', None, lambda: open_with.start(paths[0]), QIcon())
+            add('Програмата на Windows', None, lambda: open_with.start(paths()[0]), QIcon())
         if default and default.lower() not in {h['exe'].lower() for h in known}:
             known.append(dict(name=open_with.description(default), exe=default, command=f'"{default}" "%1"'))
         for h in known:
-            add(h['name'], h['exe'], lambda h=h: open_with.launch(h, paths), provider.icon(QFileInfo(h['exe'])))
+            add(h['name'], h['exe'], lambda h=h: open_with.launch(h, paths()), provider.icon(QFileInfo(h['exe'])))
         executables = {p['id']: p.get('executable', '') for p in self.app.settings.value.get('programs', [])}
         own = [p for p in self.app.tool_programs.list()['programs'] if executables.get(p['id'], '').lower() not in {h['exe'].lower() for h in known}]
         ids = [e['id'] for e in files if e.get('id')]
@@ -1204,9 +1409,9 @@ class ArchivePanel(QWidget):
             exe = executables.get(program['id'], '')
             add(program['name'] + ('  · само стакове' if program['stacksOnly'] else ''), exe, lambda i=program['id']: self.app.tool_programs.run(i, ids), provider.icon(QFileInfo(exe)))
         menu.addSeparator()
-        other = menu.addAction('Избери друга програма…', lambda: guarded(lambda: open_with.choose_other(paths[0])))
-        other.setEnabled(len(paths) == 1)  # the Windows window takes one file
-        if len(paths) > 1:
+        other = menu.addAction('Избери друга програма…', lambda: guarded(lambda: open_with.choose_other(paths()[0])))
+        other.setEnabled(len(files) == 1)  # the Windows window takes one file
+        if len(files) > 1:
             other.setToolTip('Прозорецът на Windows приема един файл.')
         if suffix:
             always.addSeparator()
@@ -1245,11 +1450,13 @@ class ArchivePanel(QWidget):
                 self.app.catalog.decide([i for i in ids if values[i] == value], value)
         apply(after)
         self.refresh()
-        self.record(f'подбор: {DECISIONS[decision][2]}', lambda: apply(before), lambda: apply(after))
+        self.record(f'подбор: {WORDS[decision]}', lambda: apply(before), lambda: apply(after))
 
     def new_folder(self):
         if not self.archive:
             return
+        if is_foreign(self.archive):
+            return QMessageBox.information(self, 'Нова папка', 'Архивът е на друг компютър и е само за четене.')
         name, ok = QInputDialog.getText(self, 'Нова папка', 'Име на папката')
         if not ok or not name.strip():
             return
@@ -1295,7 +1502,7 @@ class ArchivePanel(QWidget):
         """The entries as files for other programs. A shared archive's files are on another computer: none."""
         data, catalog = QMimeData(), self.app.catalog
         try:
-            if self._settings(self.archive).get('sharedSource'):
+            if is_foreign(self.archive) or self._settings(self.archive).get('sharedSource'):
                 paths = []
             elif catalog.is_reference(self.archive):
                 paths = [self.file_path(e) for e in entries if e['kind'] != 'folder']
@@ -1388,7 +1595,7 @@ class ArchivePanel(QWidget):
         event.setDropAction(Qt.CopyAction)  # the only one offered, so that no other program moves an original
         event.accept()
         archive, folder = place
-        kind = 'copy' if event.modifiers() & Qt.ControlModifier else 'cut'
+        kind = 'copy' if event.modifiers() & Qt.ControlModifier or is_foreign(self.dragged[0]['archiveId']) or is_foreign(archive) else 'cut'
         if event.type() == QEvent.Drop:
             origin, relatives = self.dragged[0]['archiveId'], [e['relativePath'] for e in self.dragged]
             QTimer.singleShot(0, self, lambda: self._put(kind, origin, relatives, archive, folder))  # once the mouse is free
@@ -1402,6 +1609,13 @@ class ArchivePanel(QWidget):
     def _put(self, kind, archive, relatives, target, folder):
         """Move ('cut') or copy entries of one archive into a folder, with a step back for it. When the folder does
         not match the frames, the user says whether their information follows it; when names are taken, what happens to each."""
+        if is_foreign(archive):
+            return self._take(archive, relatives, target)
+        if is_foreign(target):
+            if self._settings(target).get('writable'):
+                source = self.app.catalog.root(archive)
+                return self.import_files([str(source / r) for r in relatives], target)
+            return QMessageBox.information(self, 'Постави', 'Другият компютър не приема файлове в архива си.')
         from Interface import conflicts
         ask = dict(archiveId=archive, relativePaths=relatives, targetArchiveId=target, targetRelativePath=folder, copy=kind == 'copy')
         def plan(**answer):
@@ -1434,6 +1648,26 @@ class ArchivePanel(QWidget):
             self.refresh()
             QMessageBox.warning(self, 'Постави', error)
         plan()
+
+    def _take(self, archive, relatives, target):
+        """Frames of another computer are copied into an own archive, which sorts them by its own structure."""
+        def say(text):
+            self.load()
+            self.note = text
+            self._count()
+        def done(result):
+            new, known, bad = (len(result[k]) for k in ('imported', 'duplicates', 'errors'))
+            say(f'Изтеглени: {new}' + (f' · вече ги има: {known}' if known else '') + (f' · неуспешни: {bad}' if bad else ''))
+            if bad:
+                QMessageBox.warning(self, 'Постави', result['errors'][0]['problem'])
+        def failed(error):
+            say('Спряно. Изтегленото дотук е в архива.' if self.stopped else '')
+            if not self.stopped:
+                QMessageBox.warning(self, 'Постави', error)
+        self.stopped = False
+        self.footer.setText('Изтегляне от другия компютър…')
+        started = self.app.take_frames(dict(archiveId=archive, relativePaths=relatives, targetArchiveId=target))
+        background(lambda: self.wait(started, stoppable=True), done, failed)
 
     def _ask_information(self, kind, changes, unplaced=None):
         """The frames do not match the folder: True leaves the files as they are, False writes the folder's values in them, None stops.

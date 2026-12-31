@@ -222,7 +222,7 @@ pub(crate) fn metadata(path_text:&str)->Result<Map<String,Value>,String> {
     let stem=path.file_stem().map(|s|s.to_string_lossy().to_lowercase()).unwrap_or_default();
     let mut kind=if frames>1.0 || stem.contains("stack") {"stack"} else if is_fits {"frame"} else {"photo"};
     let calibration=get("IMAGETYP").or_else(||get("FRAME")).map(str_of).unwrap_or_default().to_lowercase();
-    for name in ["dark","flat","bias"] { if calibration.contains(name) { kind=name; } }
+    for (word,name) in [("offset","bias"),("bias","bias"),("flat","flat"),("dark","dark")] { if calibration.contains(word) { kind=name; } }  // the last one wins: a dark for the flats is a dark
     let frames_known=kind!="stack" || frame_count.is_some();
     if !frames_known && !TOTALS.iter().any(|k|finite(get(k)).is_some_and(|v|v>=0.0)) { total=None; }
     let telescope=get("TELESCOP").or_else(||get("INSTRUME")).map(str_of).unwrap_or_else(||"Неизвестен телескоп".into());

@@ -9,12 +9,14 @@ import html
 from pathlib import Path
 from PySide6.QtCore import QFile, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QMenu, QMessageBox, QSizePolicy, QVBoxLayout, QWidget)
 from Backend.Archive import packing
 from Backend.Archive.usage import Usage
 from Interface.memory_map import MemoryMap
-from Interface.quality_tool import bulgarian, flow, number, small
+from Interface.fields import fill
+from Interface.icons import RED
+from Interface.quality_tool import bulgarian, number
 from Interface.side_tool import Line, SideTool, gib, hours, muted
 from Interface.translate import tr
 from Interface.worker import background
@@ -133,20 +135,22 @@ class MemoryTool(SideTool):
         self.usage, self.made, self.ids, self.chosen, self.path = Usage(self.app), None, {}, set(), ()
         self.reading, self.again, self.saving, self.estimating, self.estimate_again = False, False, None, False, False
 
-        lay = self.block('Показва')
-        form = QFormLayout()
-        form.setSpacing(3)
-        self.archive, self.colours = QComboBox(), QComboBox()
-        for key, name in MODES:
-            self.colours.addItem(name, key)
-        form.addRow('Архив', self.archive)
-        form.addRow('Цвят', self.colours)
-        lay.addLayout(form)
-        self.legend = QVBoxLayout()
-        self.legend.setSpacing(1)
-        lay.addLayout(self.legend)
+        add, line = self.rail.add, self.rail.line
+        self.b_open = add('eye', 'Отвори', 'Отвори избраните: до 8 файла', lambda: self.host.open_files(self.picked()))
+        self.b_show = add('reveal', 'В архива', 'Покажи избраните в архива', self.show_in_archive)
+        self.b_blink = add('play', 'Преглед', 'Бърз преглед: кадрите един след друг, като филм', self.blink)
+        self.b_link = add('link', 'Свържи', 'Свържи с кадрите: кажи от кои кадри е направен този стак', self.link)
+        self.b_link.hide()
+        line()
+        self.b_pack = add('pack', 'Компрес.', 'Компресирай избраните без загуба на данни; Siril чете файловете направо', self.pack)
+        line()
+        self.b_trash = add('trash', 'Кошче', 'Премести избраните в кошчето', self.trash, RED)
 
-        lay = self.block('Може да се освободи')
+        self.archive, self.colours = QComboBox(), QComboBox()
+        fill(self.colours, MODES)
+        self.left.section('Покажи').pick('Архив', self.archive).pick('Цвят', self.colours)
+        self.legend = self.left.section('')
+        room = self.left.section('Може да се освободи')
         self.free = {}
         for key, name, tip, act in (
                 ('excluded', 'Отхвърлени кадри', 'Избира отхвърлените кадри; после „В кошчето…“', lambda: self.choose([f.id for f in self.made.frames if f.decision == 'excluded'])),
@@ -157,21 +161,10 @@ class MemoryTool(SideTool):
                 ('trash', 'Кошче', 'Отваря кошчето', self.open_trash)):
             self.free[key] = line = Line(name, '…', tip=tip)
             line.clicked.connect(act)
-            lay.addWidget(line)
+            room.put(line)
 
-        lay = self.block('Избрани')
-        self.info = muted('Избери от картата или от списъка горе.', True)
-        lay.addWidget(self.info)
-        self.b_open = small('Отвори', 'Отваря до 8 файла')
-        self.b_show = small('Покажи в архива')
-        self.b_blink = small('Бърз преглед', 'Кадрите един след друг, като филм')
-        self.b_pack = small('Компресирай…', 'Без загуба на данни; Siril чете файловете направо')
-        self.b_trash = small('В кошчето…')
-        self.b_link = small('Свържи с кадрите…', 'Кажи от кои кадри е направен този стак')
-        lay.addLayout(flow(self.b_open, self.b_show, self.b_blink, self.b_pack))
-        lay.addWidget(self.b_trash)
-        lay.addWidget(self.b_link)
-        self.b_link.hide()
+        self.info = QLabel()
+        self.left.section('Избрани').note(self.info)
 
         top = QWidget()
         row = QHBoxLayout(top)
@@ -201,12 +194,6 @@ class MemoryTool(SideTool):
         self.map.program.connect(self._program)
         self.map.asked.connect(self._menu)
         self.links.opened.connect(self._open_link)
-        self.b_open.clicked.connect(lambda: self.host.open_files(self.picked()))
-        self.b_show.clicked.connect(self.show_in_archive)
-        self.b_blink.clicked.connect(self.blink)
-        self.b_pack.clicked.connect(self.pack)
-        self.b_trash.clicked.connect(self.trash)
-        self.b_link.clicked.connect(self.link)
         from Interface.plugin_ui import events
         self.later = QTimer(self, singleShot=True, interval=800, timeout=self.reload)
         events(self.app).archive_changed.connect(self.later.start)
@@ -264,7 +251,7 @@ class MemoryTool(SideTool):
                 self._estimate()
                 return
             self.saving = saving
-            self.free['pack'].value.setText('≈ ' + gib(saving) if saving else '0')
+            self.free['pack'].say('≈ ' + gib(saving) if saving else '0')
             self.free['pack'].set_can(bool(saving))
         background(lambda: self.usage.estimate(frames), self._alive(show), self._alive(lambda error: show(0)))
 
@@ -305,10 +292,7 @@ class MemoryTool(SideTool):
         self.render()
 
     def render(self):
-        while self.legend.count():
-            widget = self.legend.takeAt(0).widget()
-            widget.setParent(None)
-            widget.deleteLater()
+        self.legend.clear()
         if not self.made:
             self.crumbs.setText('Чета архивите…')
             self._selection()
@@ -327,7 +311,7 @@ class MemoryTool(SideTool):
             group = sums[key]
             line = Line(name, f'{len(group)} · {gib(sum(f.size for f in group))}', colour, True, tip)
             line.clicked.connect(lambda ids=[f.id for f in group]: self.choose(ids))
-            self.legend.addWidget(line)
+            self.legend.put(line)
         groups = {}
         for f in self.made.frames:
             groups.setdefault((f.archive, f.object, f.night), []).append(f)
@@ -346,7 +330,7 @@ class MemoryTool(SideTool):
                                  ('reports', len(made.analyses), gib(sum(a['size'] for a in made.analyses if a.get('ident')))),
                                  ('copies', len(made.copies), f'{len(made.copies)} · {gib(size(made.copies))}'),
                                  ('trash', made.trash[0], f'{made.trash[0]} · {gib(made.trash[1])}')):
-            self.free[key].value.setText(text if count else '0')
+            self.free[key].say(text if count else '0')
             self.free[key].set_can(bool(count))
         self._selection()
 
@@ -474,8 +458,8 @@ class MemoryTool(SideTool):
     # Actions
     def _menu(self, point):
         menu = QMenu(self)
-        for b in (self.b_open, self.b_show, self.b_blink, self.b_pack, self.b_trash) + ((self.b_link,) if not self.b_link.isHidden() else ()):
-            menu.addAction(b.text(), b.click).setEnabled(b.isEnabled())
+        for b in self.rail.buttons():
+            menu.addAction(b.icon(), b.toolTip().partition(':')[0], b.click).setEnabled(b.isEnabled())
         menu.exec(point)
 
     def show_in_archive(self):
@@ -563,9 +547,6 @@ class MemoryTool(SideTool):
         self.reload()
 
     def clear_updates(self):
-        if self.app.updates.status()['phase'] in ('downloading', 'installing'):
-            self.warn('Сега се обновява програмата. Опитай по-късно.')
-            return
         paths = [p for p in self.made.updates if p.exists()]
         if not paths:
             return

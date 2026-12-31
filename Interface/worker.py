@@ -1,6 +1,7 @@
 """Run slow engine work off the interface thread and get the answer back on it."""
 from __future__ import annotations
-from PySide6.QtCore import QEventLoop, QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QEventLoop, QObject, QRunnable, Qt, QThread, QThreadPool, Signal
+from PySide6.QtGui import QGuiApplication
 
 
 class _Relay(QObject):
@@ -47,3 +48,15 @@ def settle(work):
     if 'error' in out:
         raise ValueError(out['error'])
     return out['result']
+
+
+def frame_path(catalog, ident):
+    """The file of a frame. One from another computer is waited for with the window alive."""
+    app = QGuiApplication.instance()
+    if QThread.currentThread() is not app.thread() or catalog.here(ident):
+        return catalog.path(ident)
+    app.setOverrideCursor(Qt.BusyCursor)
+    try:
+        return settle(lambda: catalog.path(ident))
+    finally:
+        app.restoreOverrideCursor()

@@ -3,7 +3,8 @@ from html import escape
 from PySide6.QtCore import Qt, QDateTime
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMessageBox, QPushButton, QSpinBox)
+    QMessageBox, QSpinBox)
+from Interface.rail import button, plain
 
 PRIORITIES = {'urgent':'Спешна','high':'Висока','normal':'Нормална','low':'Ниска'}
 STAMP = "yyyy-MM-dd'T'HH:mm"
@@ -167,15 +168,12 @@ def task_rows(page,layout,states):
             info.setToolTip('<br>'.join(map(escape,hint)))
             box.setToolTip(info.toolTip())
             row.addWidget(info)
-            for label,tip,action in [
-                    ('+','Подзадача',lambda _,x=t:edit_task(page,parent_id=x['id'])),
-                    ('⋯','Редактирай',lambda _,x=t:edit_task(page,x)),
-                    ('×','Премахни',lambda _,x=t:remove(x))]:
-                b = QPushButton(label)
-                b.setFixedWidth(30)
-                b.setToolTip(tip)
-                b.clicked.connect(action)
-                if label=='+':
+            for icon,tip,action in [
+                    ('subtask','Подзадача',lambda x=t:edit_task(page,parent_id=x['id'])),
+                    ('edit','Редактирай',lambda x=t:edit_task(page,x)),
+                    ('close','Премахни',lambda x=t:remove(x))]:
+                b = button(plain,icon,tip=tip,run=action,colour='#8f8f8f',side=24)
+                if icon=='subtask':
                     b.setEnabled(not t.get('rule') and state['depth']<7)
                 row.addWidget(b)
             layout.addLayout(row)

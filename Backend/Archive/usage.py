@@ -5,6 +5,7 @@ object and filter: 4 px is a good night for a Seestar and impossible for a 250 m
 """
 from __future__ import annotations
 import json, mmap, re, shutil, statistics
+from Backend.Archive.foreign import is_foreign
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -112,7 +113,7 @@ class Usage:
     def read(self):
         app, made = self.app, Snapshot()
         store, value = app.store, app.settings.value
-        made.archives = {a['id']: a.get('name') or a['id'] for a in value['archives'] if a.get('path') or a.get('storage') == 'reference'}
+        made.archives = {a['id']: a.get('name') or a['id'] for a in value['archives'] if (a.get('path') or a.get('storage') == 'reference') and not is_foreign(a['id'])}
         with store.db() as db:
             for r in db.execute("""SELECT f.id,f.archive,f.relative,f.size,f.mtime,f.added,f.fingerprint,f.c_object,f.c_telescope,f.c_night,
                     f.c_kind,f.c_filter,f.c_exposure,f.c_observed,d.decision,l.ref FROM files f LEFT JOIN decisions d ON d.file=f.id

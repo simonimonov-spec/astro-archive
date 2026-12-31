@@ -10,23 +10,30 @@ Works only in temporary folders, with its own settings and clipboard; no other p
     imported; the words under the mouse and the frame say so, and nothing happens where nothing can;
   - tabs keep their folder and their own way back, and open while files are held over them;
   - the default program of a type is this one until the user picks another;
-  - the trash: several records at once, sizes, sorting, all of it; groups, columns and the preview pane."""
+  - the trash: several records at once, sizes, sorting, all of it; groups, columns and the preview pane;
+  - adding frames without a backup starts with "copy", and a move is asked about once more."""
 from __future__ import annotations
+import os
 from pathlib import Path
 import shutil
 import sys
 import tempfile
 import threading
 import time
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_explorer import Desk, answers, check, failures, said  # noqa: E402
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QThreadPool, QUrl  # noqa: E402
 from PySide6.QtGui import QDrag, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QMouseEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QMessageBox  # noqa: E402
 from Backend.Tools import open_with  # noqa: E402
 from Interface import conflicts  # noqa: E402
+from Interface.archive_list import PLACE  # noqa: E402
+from Interface.import_dialog import ImportDialog  # noqa: E402
 from Interface.trash_dialog import TrashDialog  # noqa: E402
+from check_scan import fits  # noqa: E402
 
 
 class Mouse:
@@ -72,6 +79,75 @@ class Mouse:
         self.desk.qt.sendEvent(self.target, QDropEvent(self.pos, Qt.CopyAction, self.data, Qt.LeftButton, self.keys))
         self.panel.dragged = []
         self.desk.wait()
+
+
+def moving(desk, source):
+    """The import window while the frames have no backup, and after one is made."""
+    app, asked = desk.app, []
+    source.mkdir()
+    entry = next(a for a in app.settings.value['archives'] if a['id'] == 'frames')
+    def window(*names):
+        for name in names:
+            (source / name).write_bytes(fits('M33', '2026-10-05') + os.urandom(3000))
+        entry['importDefault'] = 'move'
+        dialog = ImportDialog(app, 'frames', [str(source / n) for n in names], desk.window)
+        until(lambda: dialog.files)
+        return dialog
+    def until(done):
+        end = time.monotonic() + 20
+        while not done() and time.monotonic() < end:
+            desk.qt.processEvents()
+            time.sleep(.01)
+    def answer(dialog, text):
+        def press(box):
+            asked.append(box.text())
+            next(b for b in box.buttons() if b.text() == text).click()
+        with patch.object(QMessageBox, 'exec', press):
+            dialog.ok.click()
+        until(lambda: not dialog.task)
+    there = lambda name: any(p.endswith('/' + name) for p in desk.files())
+
+    dialog = window('a.fit')
+    check('без резервно копие прозорецът започва с „Копирай“', dialog.mode.checkedId() == 0 and not dialog.remembered.text())
+    dialog.mode.button(1).click()
+    check('„Премести“ казва, че няма копие', dialog.remembered.text() == 'Няма резервно копие')
+    answer(dialog, 'Отказ')
+    check('„Отказ“ не внася нищо', asked == ['Няма резервно копие на кадрите'] and (source / 'a.fit').exists() and not there('a.fit'), asked)
+    answer(dialog, 'Копирай')
+    check('„Копирай“ внася и оставя оригинала', there('a.fit') and (source / 'a.fit').exists(), dialog.result)
+    check('подсказаното „Копирай“ не сменя запомнения избор', entry['importDefault'] == 'move', entry['importDefault'])
+    dialog = window('b.fit')
+    dialog.mode.button(1).click()
+    answer(dialog, 'Премести въпреки това')
+    check('„Премести въпреки това“ мести', there('b.fit') and not (source / 'b.fit').exists(), dialog.result)
+
+    before = app.protection.config
+    app.protection.config = dict(before, targets=[dict(id='x', path=str(source.parent / 'Backup'), backup=0)])
+    try:
+        check('избрана папка без готово копие още не е защита', window('c.fit').mode.checkedId() == 0)
+        app.protection.config['targets'][0]['backup'] = time.time()
+        dialog = window('c.fit')
+        check('с резервно копие изборът се помни', dialog.mode.checkedId() == 1 and dialog.remembered.text() == 'Изборът се запомня')
+        with patch.object(QMessageBox, 'question', staticmethod(lambda *a, **k: asked.append(a[2]) or QMessageBox.No)):
+            dialog.ok.click()
+        app.catalog.remember_mode({'frames'}, 'copy')
+        check('с резервно копие новият избор се записва', entry['importDefault'] == 'copy')
+        check('и въпросът е предишният', asked[-1].startswith('След проверка на копията') and (source / 'c.fit').exists(), asked[-1])
+    finally:
+        app.protection.config = before
+
+
+def english():
+    """The question before a move in English. The last check: the classes of Qt stay swapped after it."""
+    from PySide6 import QtWidgets
+    from Interface import import_dialog, translate
+    translate.install('en')
+    shown = []
+    def read(box):
+        shown.extend([box.text(), box.informativeText(), *(b.text() for b in box.buttons())])
+    with patch.object(import_dialog, 'QMessageBox', QtWidgets.QMessageBox), patch.object(QtWidgets.QMessageBox, 'exec', read):
+        ImportDialog._ask_alone(None)
+    check('на английски въпросът е преведен целият', len(shown) == 5 and not any(translate.CYRILLIC.search(text) for text in shown), shown)
 
 
 def main():
@@ -212,7 +288,7 @@ def main():
         check('над работното поле: отваря, с рамка около него', mouse.over(window, work) and 'Отвори' in mouse.words and sign.isVisible() and sign.size() == window.workspace.size(), mouse.words)
         started, begin = [], panel._start_drag
         panel._start_drag = lambda view: started.append(len(panel.chosen()))
-        for name in ('huge', 'large', 'medium', 'list', 'details'):
+        for name in ('huge', 'large', 'medium', 'rows', 'list', 'details'):
             panel.set_view(name)
             desk.wait()
             view = panel.stack.currentWidget()
@@ -302,7 +378,7 @@ def main():
 
         # Views, groups, the preview pane
         wrong = []
-        for view in ('huge', 'large', 'medium', 'list', 'details'):
+        for view in ('huge', 'large', 'medium', 'rows', 'list', 'details'):
             panel.set_view(view)
             desk.wait()
             for group in ('type', 'size', 'night', 'exposure', 'filter', 'modified', 'name', ''):
@@ -311,7 +387,7 @@ def main():
                 heads = [e for e in panel.rows if e['kind'] == 'group']
                 if len(names) != 8 or bool(heads) != bool(group) or sum(h['count'] for h in heads) != (8 if group else 0):
                     wrong.append((view, group, len(names), len(heads)))
-        check('групите в петте изгледа показват всички файлове', not wrong, wrong)
+        check('групите в шестте изгледа показват всички файлове', not wrong, wrong)
         panel.set_group('type')
         head = next(e for e in panel.rows if e['kind'] == 'group')
         panel.activate(head)
@@ -327,9 +403,9 @@ def main():
         check('текст от файла не се тълкува като страница', '<img' not in panel.preview.text.text() and '<b>M42' not in panel.preview.text.text())
         panel._columns_menu = None
         hidden = desk.app.settings.value.setdefault('preferences', {}).setdefault('customization', {})
-        hidden['hiddenColumns'] = ['type']
+        hidden['hiddenColumns'] = ['filter', '+type']
         panel.apply_columns()
-        check('скрита колона не се вижда', panel.details.isColumnHidden(2) and not panel.details.isColumnHidden(1))
+        check('скрита колона не се вижда, поискана – да', panel.details.isColumnHidden(PLACE['filter']) and not panel.details.isColumnHidden(PLACE['type']))
 
         # The trash
         names = ['light_0.fit', 'light_1.fit', 'същите.txt']
@@ -361,11 +437,13 @@ def main():
         check('„Изпразни кошчето“', not catalog.trash_summary() and not trash.empty.isEnabled(), catalog.trash_summary())
         back('архивът не е пипнат от изпразването')
         trash.close()
+        moving(desk, base / 'Card')
     finally:
         QThreadPool.globalInstance().waitForDone(5000)
         desk.window.close()
         desk.app.close()
         shutil.rmtree(base, ignore_errors=True)
+    english()
     print('\nПровалени: ' + ', '.join(failures) if failures else '\nВсички проверки минаха.')
     return 1 if failures else 0
 

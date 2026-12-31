@@ -86,6 +86,8 @@ def _ways(text):
     for joint in ('\n', '\t', ' › ', ' · '):  # pieces put together: each on its own
         if joint in text:
             yield joint.join(tr(part) for part in text.split(joint))
+    if text != text.strip():
+        yield text.replace(text.strip(), tr(text.strip()))
 
 
 def tr(text):
@@ -139,7 +141,7 @@ def install(language):
     original_tip, original_title = W.QWidget.setToolTip, W.QWidget.setWindowTitle
     W.QWidget.setToolTip = lambda self, text: original_tip(self, tr(text))
     W.QWidget.setWindowTitle = lambda self, text: original_title(self, tr(text))
-    for cls in (W.QLineEdit, W.QPlainTextEdit):
+    for cls in (W.QLineEdit, W.QPlainTextEdit, W.QComboBox):
         original = cls.setPlaceholderText
         cls.setPlaceholderText = (lambda original: lambda self, text: original(self, tr(text)))(original)
     replaced = dict(
@@ -204,8 +206,9 @@ def install(language):
     def box_init(self, *args, **kwargs):
         args = tuple(tr(a) if isinstance(a, str) else a for a in args)
         original_box_init(self, *args, **kwargs)
-    original_box_text = box.setText
-    box.setText = lambda self, text: original_box_text(self, tr(text))
+    for name in ('setText', 'setInformativeText'):
+        original = getattr(box, name)
+        setattr(box, name, (lambda original: lambda self, text: original(self, tr(text)))(original))
     original_box_button = box.addButton
     box.addButton = lambda self, *args: original_box_button(self, *tuple(tr(a) if isinstance(a, str) else a for a in args))
     replaced['QMessageBox'] = type('QMessageBox', (box,), {'__init__': box_init})

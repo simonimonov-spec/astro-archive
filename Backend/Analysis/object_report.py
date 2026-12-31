@@ -5,6 +5,7 @@ filter: only "number" and "duration" are required, and "filter" is the number of
 """
 from __future__ import annotations
 import csv, io, json, statistics
+from Backend.Archive.foreign import OWN
 from Backend.Archive.usage import measures
 
 HEADERS = ('GAIN', 'XBINNING', 'FOCRATIO', 'APERTURE', 'APTDIA', 'FOCALLEN', 'SET-TEMP', 'IMAGETYP', 'INSTRUME')
@@ -42,7 +43,7 @@ def objects(store):
     """The objects with frames or stacks: [(name, frames, stacks)]."""
     with store.db() as db:
         rows = db.execute("""SELECT c_object,sum(c_kind='frame'),sum(c_kind='stack') FROM files
-            WHERE deleted=0 AND c_object IS NOT NULL AND c_object!='' GROUP BY c_object ORDER BY c_object COLLATE NOCASE""").fetchall()
+            WHERE deleted=0 AND """ + OWN + """ AND c_object IS NOT NULL AND c_object!='' GROUP BY c_object ORDER BY c_object COLLATE NOCASE""").fetchall()
     return [(r[0], r[1] or 0, r[2] or 0) for r in rows if r[1] or r[2]]
 
 
@@ -50,7 +51,7 @@ def _read(store, where, args):
     fields = ','.join(f"'$.headers.\"{k}\"'" for k in HEADERS)
     with store.db() as db:
         rows = db.execute(f"""SELECT f.id,c_telescope,c_night,c_kind,c_filter,c_exposure,d.decision,json_extract(meta,'$.frames'),
-            json_extract(meta,{fields}) FROM files f LEFT JOIN decisions d ON d.file=f.id WHERE f.deleted=0 AND {where}""", args).fetchall()
+            json_extract(meta,{fields}) FROM files f LEFT JOIN decisions d ON d.file=f.id WHERE f.deleted=0 AND f.{OWN} AND {where}""", args).fetchall()
     return [dict(id=r[0], telescope=r[1] or '', night=r[2] or '', kind=r[3], filter=r[4] or '', exposure=_number(r[5]), decision=r[6],
                  count=int(_number(r[7]) or 1), headers=dict(zip(HEADERS, json.loads(r[8])))) for r in rows]
 

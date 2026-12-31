@@ -1,10 +1,11 @@
 """The tools „Памет“, „Бърз преглед“ and „Отчет за обект“, and the compressed frames (.fit.fz).
 
-    python Tools/check_tools.py [files] [archive] [tools]
+    python Tools/check_tools.py [files] [archive] [again] [tools]
 
 Works only in a temporary folder, with frames made here. Checks: a compressed frame gives the same pixels
 and header, keeps its id, decision, tag and measurements, and comes back with Ctrl+Z; nothing is lost when
-a frame is locked, holds decimals, changes meanwhile or the task is stopped. Then the three windows are used
+a frame is locked, holds decimals, changes meanwhile or the task is stopped; the original of a compressed frame
+is known when it comes once more, and a source is cleaned only into the trash. Then the three windows are used
 as by hand, and the report is compared with numbers added by hand."""
 from __future__ import annotations
 import json
@@ -25,6 +26,7 @@ from Backend.Archive import packing  # noqa: E402
 from Backend.Fits import packing as packer  # noqa: E402
 from Backend.Fits.images import edit_header, metadata, numbered, pixels  # noqa: E402
 from Backend.Foundation.runtime import digest  # noqa: E402
+import check_cleanup  # noqa: E402
 import check_explorer  # noqa: E402
 
 failures = check_explorer.failures
@@ -193,6 +195,32 @@ def archive(desk, base):
         packing.pack_file = real
     check('кадър, променен по време на работа, остава', not result['entries'] and (folder / 'l_5.fit').exists() and not list(folder.glob('*.fz')))
     (folder / 'l_5.fit').write_bytes(content)
+
+
+def again():
+    """The originals of compressed frames come once more: from the telescope, or by hand."""
+    with check_cleanup.world(0, 0) as (catalog, _, source, _):
+        originals = [frame(source / f'l_{n}.fit', n, minute=n) for n in range(2)] + [frame(source / 'untimed.fit', 7, **{'DATE-OBS': None})]
+        kept = {p.name: p.read_bytes() for p in originals}
+        def bring(*paths):
+            return catalog.import_files([str(p) for p in paths], threading.Event(), QUIET, forced_archive='frames')
+        done = packing.pack(catalog, bring(*originals)['imported'], threading.Event(), QUIET)
+        catalog.empty_trash(True)  # only the compressed frames are left
+        found = bring(*originals)
+        check('оригиналът на компресиран кадър се познава', len(done['entries']) == 3 and not found['imported'] and len(found['duplicates']) == 3, str(found))
+        card = source.parent / 'Card'
+        found = bring(frame(card / 'renamed.fit', 0, minute=0))
+        check('и под друго име', not found['imported'] and len(found['duplicates']) == 1, str(found))
+        found = bring(frame(card / 'l_0.fit', 99, minute=0), frame(card / 'l_1.fit', 1, minute=1, OBSERVER='me'))
+        check('други пиксели или друг хедър от същата секунда са нов кадър', len(found['imported']) == 2, str(found))
+
+        report = check_cleanup.all_clean(catalog, source)
+        items = [i for e in check_cleanup.entries(catalog) for i in e['items']]
+        check('почистване на източника: оригиналите отиват цели в кошчето', report['duplicates'] == 3 and report['cleaned'] and not source.exists()
+              and len(items) == 3 and all(i['stored'] for i in items), str(report))
+        for entry in report['trash']:
+            catalog.restore(entry)
+        check('и се връщат до байт', source.exists() and {p.name: p.read_bytes() for p in source.iterdir()} == kept)
 
 
 def links(desk):
@@ -376,7 +404,9 @@ def tools(desk):
     memory.choose(lights)
     memory.blink()
     blink = window.tools['Бърз преглед']
-    until(lambda: len(blink.rows) == 6 and blink.order and blink.order[0] in blink.pictures)
+    until(lambda: len(blink.rows) == 6 and blink.order)
+    check('Преглед: докато чете, не казва, че няма кадри', blink.whole.made is not None or blink.whole.caption == 'Зареждане…', blink.whole.caption)
+    until(lambda: blink.order[0] in blink.pictures)
     check('Преглед: кадрите са по време', blink.order == lights, str(len(blink.order)))
     def press(code, qt=Qt.Key_unknown, text=''):
         blink.keyPressEvent(QKeyEvent(QEvent.KeyPress, qt, Qt.NoModifier, 0, code, 0, text))
@@ -390,9 +420,16 @@ def tools(desk):
     blink.show_.setCurrentIndex(blink.show_.findData('excluded'))
     check('Преглед: само отхвърлените', blink.order == [lights[1]])
     blink.show_.setCurrentIndex(0)
+    blink.b_loop.setChecked(False)
     press(0, Qt.Key_Home)
     press(0, Qt.Key_Space)
     check('Преглед: филмът стига до края и спира', until(lambda: not blink.film.isActive()) and blink.at == 5)
+    blink.b_loop.setChecked(True)
+    blink.go(4)
+    press(0, Qt.Key_Space)
+    check('Преглед: филмът почва отначало', until(lambda: blink.at == 0) and blink.film.isActive())
+    press(0, Qt.Key_Space)
+    linked(desk, blink, lights, until)
     blink.set_files(lights[:3])
     check('Преглед: избор в архива не сменя кадрите сам', len(blink.rows) == 6 and not blink.b_load.isHidden())
     path = catalog.path(lights[2])
@@ -430,6 +467,43 @@ def tools(desk):
     check('Отчет: снимка и таблица', target.stat().st_size > 5000 and target.with_suffix('.csv').read_text(encoding='utf-8-sig').startswith('Обект,Нощ'))
 
 
+def linked(desk, blink, lights, until):
+    """A plugin's table of frames and the quick view: a frame chosen in one is shown in the other."""
+    from Interface.frames_view import FramesView
+    from Interface.plugin_ui import PluginForm
+    view, asked = FramesView(desk.app), []
+    view.asked.connect(asked.append)
+    rows = [dict(id=i, name=f'{n}.fit', group='cloud' if n in (2, 3) else 'good', count=100 - n) for n, i in enumerate(lights)]
+    view.take(dict(type='frames', id='f', command='choose', value=lights[1], rows=rows, columns=[dict(key='count', label='Звезди')], x=dict(key='count', label='X'), y=dict(key='count', label='Y'),
+                   groups=[dict(id='good', label='Добри', color='#5bd08a', plain=True), dict(id='cloud', label='Облак', color='#ffb454')]))
+    blink.link(view)
+    check('Свързване: същите кадри и същият избран', blink.order == lights and blink.at == 1 and not blink.b_column.isChecked(), str(blink.at))
+    view._pick(lights[3])
+    check('Свързване: избраният в таблицата се показва в прегледа', blink.at == 3)
+    blink.step(1)
+    check('Свързване: и обратно', view.current_frame() == view.table.here == lights[4])
+    check('Свързване: плъгинът научава кой е избран', until(lambda: asked and asked[-1] == lights[4]), str(asked))
+    blink.decide('excluded')
+    check('Свързване: решението се вижда в таблицата', view.row(lights[4])['decision'] == 'excluded' and view.table.item(4, 0).text() == '✕')
+    desk.window._step(desk.window.history.undo)
+    view._only('cloud')
+    check('Свързване: филтърът важи и за прегледа', blink.order == lights[2:4], str(len(blink.order)))
+    view._only('')
+    blink.unlink()
+    view.deleteLater()
+    form, done, real = PluginForm(desk.app, 'p', 'c', lambda: {}), [], desk.app.plugins.input
+    form.render([dict(type='button', id=i, label=i, command=i) for i in 'abc'])
+    desk.app.plugins.input = lambda plugin, place, element, *a: done.append(element) or threading.Event().wait(.05)
+    try:
+        for e, _ in list(form.shown) * 2:
+            form.send(e)
+        check('Плъгин: бързите щраквания се изпълняват поред, нито едно не се губи', until(lambda: len(done) == 6) and done == list('abcabc'), str(done))
+        until(lambda: not form.busy)
+    finally:
+        desk.app.plugins.input = real
+    form.deleteLater()
+
+
 def align():
     """The way between two frames, found from their stars, puts a star where it is in the other one."""
     from Backend.Analysis.quality import measure
@@ -439,7 +513,7 @@ def align():
         one, two = frame(Path(folder) / '1.fit', 1), frame(Path(folder) / '2.fit', 2, shift=(9, -14))
         results = {i: measure((i, str(p), 'frame')) for i, p in (('1', one), ('2', two))}
     rows = {i: dict(id=i, stars=100 - int(i), group=0, width=SIZE[1], height=SIZE[0]) for i in results}
-    plan = Plan(None, rows, True, True)
+    plan = Plan(None, rows, True, True, SIZE, 0)
     plan._stars = results.get
     matrix = plan.matrix('2')
     y, x = STARS[7]
@@ -451,11 +525,13 @@ def align():
 
 def main():
     with tempfile.TemporaryDirectory(prefix='astro-tools-', ignore_cleanup_errors=True) as temporary:
-        base, parts = Path(temporary), sys.argv[1:] or ['files', 'archive', 'tools']
+        base, parts = Path(temporary), sys.argv[1:] or ['files', 'archive', 'again', 'tools']
         if 'files' in parts:
             files(base)
             map_()
             align()
+        if 'again' in parts:
+            again()
         if {'archive', 'tools'} & set(parts):
             desk = check_explorer.Desk(base, ['M 1'], window=True)
             try:

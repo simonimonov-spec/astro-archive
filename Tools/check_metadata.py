@@ -78,8 +78,8 @@ def python_metadata(argument):
             pass
     kind = 'stack' if frames > 1 or 'stack' in path.stem.lower() else 'frame' if path.suffix.lower() in FITS else 'photo'
     calibration = str(h.get('IMAGETYP', h.get('FRAME', ''))).lower()
-    for name in ('dark', 'flat', 'bias'):
-        if name in calibration:
+    for word, name in (('offset', 'bias'), ('bias', 'bias'), ('flat', 'flat'), ('dark', 'dark')):  # the last one wins: a dark for the flats is a dark
+        if word in calibration:
             kind = name
     frames_known = kind != 'stack' or frame_count is not None
     if not frames_known and not any(finite(h.get(k)) is not None and finite(h[k]) >= 0 for k in ('TOTEXP', 'TOTALEXP', 'EXPTOT', 'TEXPTIME')):

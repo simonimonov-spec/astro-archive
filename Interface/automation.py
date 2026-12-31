@@ -12,8 +12,8 @@ from PySide6.QtWidgets import (QCheckBox, QGraphicsItem, QGraphicsPathItem, QGra
                                QGraphicsView, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox,
                                QPushButton, QStackedWidget, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 from Backend.Plans import flow as flows
-from Interface import theme
-from Interface.archive_panel import flat
+from Interface import icons, theme
+from Interface.rail import button, main, quiet
 
 STATUS = {'off': ('#777777', 'изключена'), 'waiting': ('#5fd39a', 'чака'), 'running': ('#f0b35a', 'работи'), 'working': ('#f0b35a', 'работи'),
           'checkpoint': ('#f0b35a', 'готова за продължаване'), 'suspended': ('#777777', 'на пауза'),
@@ -49,6 +49,7 @@ class AutomationMenu(QMenu):
     def __init__(self, app, parent=None):
         super().__init__(parent)
         self.app = app
+        self.setObjectName('signs')
         self.aboutToShow.connect(self.fill)
 
     def fill(self):
@@ -84,8 +85,8 @@ class AutomationMenu(QMenu):
         if not items:
             self.addAction('Още няма автоматизации').setEnabled(False)
         self.addSeparator()
-        self.addAction('Нова автоматизация…', lambda: self.openManager.emit('new'))
-        self.addAction('Мениджър…', lambda: self.openManager.emit(''))
+        self.addAction(icons.glyph('plus'), 'Нова автоматизация…', lambda: self.openManager.emit('new'))
+        self.addAction(icons.glyph('menu'), 'Мениджър…', lambda: self.openManager.emit(''))
 
     def _switch(self, plan, settings, on):
         try:
@@ -190,24 +191,23 @@ class AutomationManager(QWidget):
         self.app, self.plan, self.document, self.offers = app, None, None, []
         self.setWindowTitle('Мениджър на автоматизациите · Astro Archive')
         self.resize(760, 460)
-        self.setStyleSheet('background:#262626')
+        self.setObjectName('automations')
+        self.setAttribute(Qt.WA_StyledBackground)
+        self.setStyleSheet('QWidget#automations{background:#262626}')  # only the window: a bare rule painted over the buttons too
         self.list = QListWidget()
         self.list.setFixedWidth(190)
-        new = QPushButton('+ Нова')
-        new.clicked.connect(self.new)
+        new = button(quiet, 'plus', 'Нова', 'Нова автоматизация', self.new)
         left = QVBoxLayout()
         left.addWidget(self.list, 1)
         left.addWidget(new)
-        self.b_view = flat('☰ Изглед ▾')
+        self.b_view = quiet(QToolButton(), 'view', 'Изглед')
         self.b_view.setPopupMode(QToolButton.InstantPopup)
         menu = QMenu(self)
         for key, label in (('flow', 'Схема с блокове'), ('steps', 'Стъпки'), ('wizard', 'Съветник')):
             menu.addAction(label, lambda k=key: self.set_view(k))
         self.b_view.setMenu(menu)
         self.enabled = QCheckBox('Включена')
-        save = QPushButton('Запази')
-        save.setObjectName('accent')
-        save.clicked.connect(self.save)
+        save = button(main, 'save', 'Запази', run=self.save)
         bar = QHBoxLayout()
         bar.addWidget(self.b_view)
         bar.addStretch(1)
@@ -221,12 +221,11 @@ class AutomationManager(QWidget):
         sl = QVBoxLayout(steps_box)
         sl.setContentsMargins(0, 0, 0, 0)
         sl.addWidget(self.steps, 1)
-        add = flat('+ Добави стъпка')
+        add = quiet(QToolButton(), 'plus', 'Добави стъпка')
         add.setPopupMode(QToolButton.InstantPopup)
         self.add_menu = QMenu(self)
         add.setMenu(self.add_menu)
-        remove = flat('− Махни избраната')
-        remove.clicked.connect(self._remove_step)
+        remove = button(quiet, 'out', 'Махни избраната', run=self._remove_step, colour=icons.RED)
         row = QHBoxLayout()
         row.addWidget(add)
         row.addWidget(remove)
@@ -239,12 +238,9 @@ class AutomationManager(QWidget):
         right = QVBoxLayout()
         right.addLayout(bar)
         controls = QHBoxLayout()
-        for label,action in (('Пусни сега','run'),('Спри','stop'),('Отговори…','answer')):
-            button=QPushButton(label)
-            if action=='run':
-                button.setToolTip('Стартира схема или продължава запазено изпълнение.')
-            button.clicked.connect(lambda _,key=action:self._control(key))
-            controls.addWidget(button)
+        for label, action, icon, tip in (('Пусни сега', 'run', 'play', 'Стартира схема или продължава запазено изпълнение.'), ('Спри', 'stop', 'out', ''),
+                                         ('Отговори…', 'answer', 'speech', '')):
+            controls.addWidget(button(quiet, icon, label, tip, lambda key=action: self._control(key)))
         controls.addStretch()
         right.addLayout(controls)
         right.addWidget(self.stack, 1)
@@ -432,9 +428,7 @@ class AutomationManager(QWidget):
         self.w_source['folder'].setChecked(True)
         self.w_steps['wait'].setChecked(True)
         self.w_target['archive'].setChecked(True)
-        create = QPushButton('Създай автоматизация')
-        create.setObjectName('accent')
-        create.clicked.connect(self._create)
+        create = button(main, 'plus', 'Създай автоматизация', run=self._create)
         lay.addWidget(create, 0, Qt.AlignLeft)
         lay.addStretch(1)
 

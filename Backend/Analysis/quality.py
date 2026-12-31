@@ -3,6 +3,7 @@ from __future__ import annotations
 import json, re, threading, time, uuid
 from pathlib import Path
 from Backend.Foundation.runtime import parallel, atomic_json, read_json
+from Backend.Archive.foreign import is_foreign
 from Backend.Fits.images import pixels, metadata
 from Backend.Analysis.grading import VERSION as STANDARD_VERSION, standard_review
 
@@ -92,7 +93,10 @@ def measure_centre(path,side=None,others=()):
 
 def measure_safe(argument):
     try:return measure(argument)
-    except Exception as error:return dict(id=argument[0],error=str(error),warnings=[dict(type='unreadable',severity='high',confidence='confirmed',message=str(error))],starList=[],stars=0,transform=None)
+    except Exception as error:return unmeasured(argument[0],error,'unreadable')
+
+def unmeasured(ident,error,kind):
+    return dict(id=ident,error=str(error),warnings=[dict(type=kind,severity='high',confidence='confirmed',message=str(error))],starList=[],stars=0,transform=None)
 
 def wcs_alignment(source,target):
     """Use existing celestial WCS; reject fields that need a nonlinear warp."""
@@ -230,11 +234,12 @@ class Quality:
                 if cancel.is_set():
                     raise InterruptedError()
                 try:
-                    path=self.catalog.path(row['id']);stat=path.stat()
-                    if not row.get('shared') and (stat.st_size,stat.st_mtime_ns)!=(row['size'],row['mtime']):
+                    elsewhere = is_foreign(row['archive'])  # brought only if it is to be measured, when its turn comes
+                    path=self.catalog.place(row['id']);stat=None if elsewhere else path.stat()
+                    if stat and not row.get('shared') and (stat.st_size,stat.st_mtime_ns)!=(row['size'],row['mtime']):
                         self.catalog.put(row['archive'],path,metadata(path));row.update(self.catalog.record(row['id']))
                 except (OSError,ValueError) as error:
-                    results[row['id']]=dict(id=row['id'],error=str(error),warnings=[dict(type='unavailable',severity='high',confidence='confirmed',message=str(error))],starList=[],stars=0,transform=None);continue
+                    results[row['id']]=unmeasured(row['id'],error,'unavailable');continue
                 signature=f"{VERSION}:{kind}:{detector_key}:{row['size']}:{row['mtime']}";signatures[row['id']]=signature
                 saved=db.execute('SELECT result FROM measurements WHERE file=? AND signature=?',(row['id'],signature)).fetchone()
                 if saved and not force:results[row['id']]=json.loads(saved[0])
@@ -250,9 +255,18 @@ class Quality:
         if not workers:
             raise ValueError(f'Най-големият кадър надхвърля бюджета от {memory} MiB. Освободи памет или увеличи лимита в настройките.')
         middle = 15 + 75 * 20 * len(needed) // max(1, 20 * len(needed) + len(records))  # a frame is measured as long as 20 are aligned
-        for number,(argument,result) in enumerate(parallel(measure_safe,needed,workers,cancel,source=lambda item:item[1]),1):
+        away = set()  # did not come from the other computer: asked for again the next time
+        def measured(argument):
+            try:
+                self.catalog.path(argument[0], cancel)
+            except (OSError, ValueError) as error:
+                away.add(argument[0])
+                return unmeasured(argument[0], error, 'unavailable')
+            return measure_safe(argument)
+        for number,(argument,result) in enumerate(parallel(measured,needed,workers,cancel,source=lambda item:item[1]),1):
             ident=argument[0];results[ident]=result
-            with self.store.db() as db:db.execute('INSERT OR REPLACE INTO measurements VALUES(?,?,?)',(ident,signatures[ident],json.dumps(result,ensure_ascii=False,allow_nan=False)))
+            if ident not in away:
+                with self.store.db() as db:db.execute('INSERT OR REPLACE INTO measurements VALUES(?,?,?)',(ident,signatures[ident],json.dumps(result,ensure_ascii=False,allow_nan=False)))
             told(15, middle, number, len(needed), 'Измерване на кадрите')
         ordered=[dict(results[r['id']],name=Path(r['relative']).name,meta=r['meta'],sourceSize=r['size'],sourceMtime=r['mtime'],decision=r.get('decision')) for r in records]
         for index,row in enumerate(ordered,1):row['frameIndex']=index

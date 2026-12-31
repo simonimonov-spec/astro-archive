@@ -19,11 +19,12 @@ def _load():
     path=Path(__file__).resolve().parents[1]/'Rust'/'Imaging.dll'
     _check_file(path)
     dll=ctypes.CDLL(str(path))
-    if _bind(dll,'astro_imaging_abi',[],ctypes.c_uint32)() != 11:
+    if _bind(dll,'astro_imaging_abi',[],ctypes.c_uint32)() != 12:
         raise CoreError('Несъвместима версия на Imaging.dll.')
     text=[ctypes.c_char_p,SIZE]
     return dict(
         workers=_bind(dll,'astro_imaging_workers',[ctypes.c_uint32],None),
+        workers_here=_bind(dll,'astro_imaging_workers_here',[ctypes.c_uint32],None),
         request=_bind(dll,'astro_imaging_request',text+[Reply,Poll],ctypes.c_uint8),
         read=_bind(dll,'astro_imaging_read',text+[FLOATS,SIZE,Reply],ctypes.c_uint8),
         demosaic=_bind(dll,'astro_imaging_demosaic',[FLOATS,SIZE,SIZE,ctypes.c_char_p,SIZE,SIZE,FLOATS,Reply],ctypes.c_uint8),
@@ -48,6 +49,12 @@ def set_workers(count):
     """Threads per imaging call from the resource mode (0 = every core)."""
     try:_load()['workers'](max(0,int(count)))
     except (CoreError,OSError):pass  # a missing DLL is reported when an image is opened
+
+
+def set_workers_here(count):
+    """The same for the calls made from this thread alone: several readers of small pictures each keep to a few threads."""
+    try:_load()['workers_here'](max(0,int(count)))
+    except (CoreError,OSError):pass
 
 
 def _call(name,*buffers,payload=None):

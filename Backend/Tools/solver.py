@@ -1,9 +1,9 @@
 # Beta 1.3 UI
 """Image plate solver: where on the sky a picture is, from its stars.
 
-A picture needs a hint: coordinates in the header, or an object name that Sesame (CDS)
+A picture needs a hint: coordinates in the header, or an object name that SIMBAD or Sesame (CDS)
 knows. There is no blind solving. The stars come online from Gaia DR3 (ESA TAP, no
-account, or its VizieR mirror at CfA when ESA is down); the requests carry only sky coordinates or the object name. The stars of the
+account, GAVO or a VizieR mirror when ESA is down); the requests carry only sky coordinates or the object name. The stars of the
 picture are matched by the shape of their triangles, then a TAN projection is fitted.
 Constellations, named stars and objects come from Backend/Tools/data/sky.json
 (d3-celestial, BSD-3-Clause). The archive file changes only when "write to header" is on.
@@ -12,9 +12,13 @@ from __future__ import annotations
 import csv, functools, io, json, math, re, threading, time, urllib.parse
 from pathlib import Path
 
-GAIA = 'https://gea.esac.esa.int/tap-server/tap/sync'
-# The CfA mirror of Sesame first: some Windows systems lack the root certificate of cds.unistra.fr.
-SESAMES = ('https://vizier.cfa.harvard.edu/viz-bin/nph-sesame/-oI/A?', 'https://cds.unistra.fr/cgi-bin/nph-sesame/-oI/A?')
+# Gaia DR3 at ESA and, when it is busy (it often is), its copy at GAVO in Heidelberg: address and table
+GAIA = (('https://gea.esac.esa.int/tap-server/tap/sync', 'gaiadr3.gaia_source'), ('https://dc.g-vo.org/tap/sync', 'gaia.dr3lite'))
+# Strasbourg (CDS) has been down since November 2026, and in December its mirror at CfA answered only with redirects:
+# the one in South Africa (IDIA) comes first. Some Windows systems also lack the root certificate of cds.unistra.fr.
+VIZIERS = ('https://vizier.idia.ac.za/viz-bin/', 'https://vizier.cfa.harvard.edu/viz-bin/')
+SESAMES = tuple(address + 'nph-sesame/-oI/A?' for address in VIZIERS) + ('https://cds.unistra.fr/cgi-bin/nph-sesame/-oI/A?',)
+SIMBAD = 'https://simbad.cfa.harvard.edu/simbad/'   # the mirror that answers while Strasbourg is down
 SKY = Path(__file__).with_name('data') / 'sky.json'
 MINIMUM = 8   # matches needed (the same in Rust/Imaging/src/sky.rs)
 
@@ -23,20 +27,29 @@ def fetch(url, data=None):
     import urllib.request  # with ssl and http: not needed at start
     request = urllib.request.Request(url, urllib.parse.urlencode(data).encode() if data else None,
                                      headers={'User-Agent': 'AstroArchive plate solver'})
-    for attempt in (1, 2):   # a busy server (408, 5xx, timeout) gets one more try
-        try:
-            with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 - fixed https services
-                return response.read().decode('utf-8', 'replace')
-        except OSError as error:
-            busy = getattr(error, 'code', 500) in (408, 429) or getattr(error, 'code', 500) >= 500
-            if attempt == 2 or not busy:
-                raise ValueError('Няма връзка с каталога на звездите. Провери интернета. (' + str(error)[:120] + ')') from None
-            time.sleep(3)
+    # One try: every service has a mirror, and the next one is asked instead. What is posted is a search over a whole
+    # field, which takes them up to half a minute.
+    try:
+        with urllib.request.urlopen(request, timeout=45 if data else 25) as response:  # noqa: S310 - fixed https services
+            return response.read().decode('utf-8', 'replace')
+    except OSError as error:
+        raise ValueError('Няма връзка с каталога на звездите. Провери интернета. (' + str(error)[:120] + ')') from None
 
 
 @functools.lru_cache(maxsize=64)
 def sesame(name, get=fetch):
-    """(ra, dec) in degrees for an object name, or None."""
+    """(ra, dec) in degrees for an object name, or None: from the program's own list, SIMBAD, or Sesame (which also asks NED)."""
+    plain = lambda text: re.sub(r'\W', '', text).upper()
+    for item in sky_data()['objects']:
+        if plain(name) in (plain(item['name']), plain(item.get('alt') or '-')):
+            return item['ra'], item['dec']
+    try:
+        text = get(SIMBAD + 'sim-script?' + urllib.parse.urlencode({'script': f'output console=off script=off\nformat object "%COO(d;A D)"\nquery id {name}'}))
+        found = re.search(r'^\s*(\d+\.\d+) ([+-]\d+\.\d+)\s*$', text, re.M)
+        if found:
+            return float(found[1]), float(found[2])
+    except ValueError:
+        pass
     for index, address in enumerate(SESAMES):
         try:
             text = get(address + urllib.parse.quote(name))
@@ -44,38 +57,49 @@ def sesame(name, get=fetch):
             if index == len(SESAMES) - 1:
                 raise
             continue
+        if not text.startswith('#'):   # a page about a fault, not an answer
+            continue
         for line in text.splitlines():
             if line.startswith('%J '):
                 parts = line.split()
                 return float(parts[1]), float(parts[2])
         return None
+    raise ValueError('Няма връзка с каталога на звездите. Провери интернета.')
 
 
 # Gaia DR3 at ESA first; when ESA is down (it answers with an HTML page), the same catalogue from
-# the VizieR mirror at CfA. Both get only the sky circle.
-VIZIER = 'https://vizier.cfa.harvard.edu/viz-bin/asu-tsv?'
-
-
+# the VizieR mirrors. They get only the sky circle.
 @functools.lru_cache(maxsize=64)
 def gaia(ra, dec, radius, count=300, get=fetch):
     """The brightest Gaia DR3 stars in a circle: [(ra, dec)], brightest first."""
     limit = 16 if radius < .5 else 14.5 if radius < 1 else 13 if radius < 2 else 11 if radius < 3 else 9
-    query = (f"SELECT TOP {int(count)} ra, dec FROM gaiadr3.gaia_source WHERE 1=CONTAINS(POINT('ICRS',ra,dec),"
-             f"CIRCLE('ICRS',{ra:.6f},{dec:.6f},{radius:.4f})) AND phot_g_mean_mag<{limit} ORDER BY phot_g_mean_mag")
-    try:
-        rows = list(csv.reader(io.StringIO(get(GAIA, dict(REQUEST='doQuery', LANG='ADQL', FORMAT='csv', QUERY=query)))))
-        if rows and rows[0][:2] == ['ra', 'dec']:
-            return tuple((float(a), float(b)) for a, b, *_ in rows[1:] if a and b)
-    except (ValueError, csv.Error):
-        pass
-    try:
-        return _vizier(ra, dec, radius, limit, count, get)
-    except ValueError:
-        raise ValueError('Каталогът Gaia не отговаря сега (нито ESA, нито огледалото му в VizieR). Опитай по-късно.') from None
+    rows = tap('ra,dec', ra, dec, radius, f' AND phot_g_mean_mag<{limit} ORDER BY phot_g_mean_mag', count, get)
+    if rows is not None:
+        return tuple((float(a), float(b)) for a, b, *_ in rows if a and b)
+    for address in VIZIERS:
+        try:
+            return _vizier(address, ra, dec, radius, limit, count, get)
+        except ValueError:
+            pass
+    raise ValueError('Каталогът Gaia не отговаря сега (нито ESA, нито огледалото му в VizieR). Опитай по-късно.')
 
 
-def _vizier(ra, dec, radius, limit, count, get):
-    text = get(VIZIER + urllib.parse.urlencode({'-source': 'I/355/gaiadr3', '-c': f'{ra:.6f} {dec:+.6f}', '-c.rd': f'{radius:.4f}',
+def tap(columns, ra, dec, radius, more, count, get):
+    """Rows of Gaia DR3 in a circle, from the first archive that answers; None when none does."""
+    for address, source in GAIA:
+        query = (f"SELECT TOP {int(count)} {columns} FROM {source} WHERE 1=CONTAINS(POINT('ICRS',ra,dec),"
+                 f"CIRCLE('ICRS',{ra:.6f},{dec:.6f},{radius:.5f})){more}")
+        try:
+            rows = list(csv.reader(io.StringIO(get(address, dict(REQUEST='doQuery', LANG='ADQL', FORMAT='csv', QUERY=query)))))
+        except (ValueError, csv.Error):
+            continue
+        if rows and len(rows[0]) > 1 and rows[0][0] == columns.split(',')[0]:   # anything else is a page about a fault
+            return rows[1:]
+    return None
+
+
+def _vizier(address, ra, dec, radius, limit, count, get):
+    text = get(address + 'asu-tsv?' + urllib.parse.urlencode({'-source': 'I/355/gaiadr3', '-c': f'{ra:.6f} {dec:+.6f}', '-c.rd': f'{radius:.4f}',
                                                 '-out': 'RA_ICRS,DE_ICRS', '-sort': 'Gmag', '-out.max': str(int(count)),
                                                 'Gmag': f'<{limit}', '-out.form': '|'}), None)
     lines = text.splitlines()
@@ -320,6 +344,56 @@ def _write_wcs_stage(stage, wcs):
 class Solver:
     def __init__(self, catalog, viewer):
         self.catalog, self.viewer = catalog, viewer
+        self.guard, self.place, self.turn = threading.Lock(), (None, None), None
+
+    # A press on a solved picture ---------------------------------------------------------
+    def press(self, ident, wcs, x, y, reach):
+        """What stands at a place. The list given back fills by itself: first with what is measured, then with the whole
+        answer (``waiting`` is False in the last one), or with dict(error=...). A new press ends the waiting of the old one."""
+        from Backend.Tools.identity import Left, begin, link
+        answers, turn = [], object()
+        self.turn = turn
+        wanted = lambda: self.turn is turn
+
+        def work():
+            try:
+                field = self._field(ident, wcs)
+                for ask in (field.press, lambda *place: field.complete(*place, wanted)):
+                    if wanted() and (not answers or answers[-1]['waiting']):
+                        answer = ask(x, y, reach)
+                        answers.append(dict(answer, link=link(answer)))
+            except Left:
+                pass
+            except Exception as error:  # shown to the user, never swallowed
+                answers.append(dict(kind=None, waiting=False, error=str(error)))
+        begin(work)
+        return answers
+
+    def _field(self, ident, wcs):
+        """The measured picture with the catalogues of its field; only the last one is kept."""
+        from Backend.Tools.identity import Field
+        key = ident, wcs['ra'], wcs['dec'], wcs['scale']
+        with self.guard:
+            if self.place[0] == key:
+                return self.place[1]
+            self.place = None, None
+            field = Field(self.catalog.path(ident), wcs)
+            if self.turn:   # the window is still open
+                self.place = key, field
+            return field
+
+    @staticmethod
+    def _ready():
+        """What only a press needs is loaded while the solving waits for the catalogue: it takes some seconds the first time."""
+        from Backend.Tools.identity import begin
+
+        def load():
+            import scipy.ndimage, scipy.spatial  # noqa: E401, F401
+        begin(load)
+
+    def leave(self):
+        """The window is closed: nothing is waited for and the picture leaves the memory."""
+        self.turn, self.place = None, (None, None)
 
     def solve(self, ident, use_header=True, write=False, cancel=None, progress=None):
         try:
@@ -350,11 +424,13 @@ class Solver:
         if not centre:
             raise ValueError('Няма координати или име на обект в хедъра. Без подсказка снимката не се решава.')
         step(2, 'Каталог Gaia и сравняване')
+        self._ready()
         result = solve_stars(stars, size, centre, given['scale'])
         wcs = result['wcs']
         step(3, 'Рисуване')
+        preview = self.viewer.preview_file(path, 1400)
         result.update(overlay=overlay(wcs, *size), size=list(size), seconds=round(time.monotonic() - started, 1),
-                      constellation=constellation(wcs['ra'], wcs['dec']), image=self.viewer.preview_file(path, 1400)['image'],
+                      constellation=constellation(wcs['ra'], wcs['dec']), image=preview['image'], levels=preview.get('levels'),
                       written=False)
         if write:
             editor = ArchiveEditor(self.catalog)

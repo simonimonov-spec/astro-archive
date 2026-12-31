@@ -7,9 +7,9 @@ from Core.protocol import Caller,data_only
 from Core.plugins.contracts import ANCHORS,OLD_SLOTS,PluginGateway,Request,SLOTS,automation_block,contribution_layout,theme_tokens,ui_actions,ui_document,ui_values
 
 IDENTIFIER=re.compile(r'^[a-z][a-z0-9_-]{0,63}$')
-PERMISSIONS={'analysis.decide','analysis.inspect','archive.manage','archive.read','analysis.read','preparation.read','capabilities.invoke','processing.manage','remote.host'}
+PERMISSIONS={'archive.share','analysis.decide','analysis.inspect','archive.manage','archive.read','analysis.read','preparation.read','capabilities.invoke','processing.manage','remote.host'}
 CALL_CHAIN=contextvars.ContextVar('astroarchive_plugin_chain',default=())
-PERMISSION_LABELS={'analysis.decide':'Изключване и връщане на кадри в подбора; файловете не се местят и не се трият','analysis.inspect':'Четене на избрани кадри и измервания за инспекция и публикуване на предупреждения без промяна на подбора','archive.manage':'Добавяне и обновяване на допълнителни архивни папки чрез архивния SDK; мрежовото споделяне е в плъгина','remote.host':'Локален уеб сървър с удостоверени сесии и ограничени дистанционни команди','archive.read':'Четене на индексите и статистиката на архивите','analysis.read':'Четене на създадени отчети за анализ','preparation.read':'Четене на състоянието на опашката','capabilities.invoke':'Използване на разрешени възможности на други плъгини','processing.manage':'Работни копия, избрани външни програми и потвърдено прибиране на резултати'}
+PERMISSION_LABELS={'archive.share':'Споделяне на избраните от теб архиви с допуснати компютри и добавяне на техните архиви тук','analysis.decide':'Изключване и връщане на кадри в подбора; файловете не се местят и не се трият','analysis.inspect':'Четене на избрани кадри и измервания за инспекция и публикуване на предупреждения без промяна на подбора','archive.manage':'Добавяне и обновяване на допълнителни архивни папки чрез архивния SDK; мрежовото споделяне е в плъгина','remote.host':'Локален уеб сървър с удостоверени сесии и ограничени дистанционни команди','archive.read':'Четене на индексите и статистиката на архивите','analysis.read':'Четене на създадени отчети за анализ','preparation.read':'Четене на състоянието на опашката','capabilities.invoke':'Използване на разрешени възможности на други плъгини','processing.manage':'Работни копия, избрани външни програми и потвърдено прибиране на резултати'}
 
 def validate_translations(value):
     """Display-only dictionaries, keyed by locale and original text."""
@@ -59,7 +59,7 @@ class PluginContext:
         return self.manager.service.host_services.invoke(self.id,action,parameters or {})
     def archives(self,action,parameters=None):
         record=self._check()
-        if 'archive.manage' not in record['permissions']:raise PermissionError('Липсва разрешение за архивния SDK.')
+        if ('archive.share' if isinstance(action,str) and action.startswith('share-') else 'archive.manage') not in record['permissions']:raise PermissionError('Липсва разрешение за архивния SDK.')
         return self.manager.archive_services.invoke(self.id,action,parameters or {})
     def inspection(self,action,parameters=None,cancel=None,progress=None):
         record=self._check()
@@ -227,7 +227,7 @@ class PluginManager:
             except Exception as error:self.problems.append(ident+': '+str(error))
             for name in list(sys.modules):
                 if name==live['package'] or name.startswith(live['package']+'.'):sys.modules.pop(name,None)
-        self.service.host_services.owners.discard(ident)
+        self.service.host_services.owners.discard(ident);self.service.catalog.foreign.disconnect(ident)
         if not exiting:self.events.emit('plugin.ui.removed',plugin=ident)
     def toggle(self,ident,enabled,confirmed=False):
         with self.lock:
@@ -328,6 +328,10 @@ class PluginManager:
             if not isinstance(item_id,str) or len(item_id)>120:raise ValueError('Невалиден идентификатор на ред в списъка.')
             selected=next((item for item in target.get('items',[]) if item.get('id')==item_id),None)
             if selected is None or selected.get('disabled') or row is not None:raise ValueError('Редът на списъка вече не е наличен.')
+            parameters.update(selected=copy.deepcopy(selected))
+        elif target['type']=='frames':
+            selected=next((r for r in target.get('rows',[]) if r['id']==item_id),None)
+            if selected is None or row is not None:raise ValueError('Кадърът вече не е в списъка.')
             parameters.update(selected=copy.deepcopy(selected))
         elif item_id is not None:
             raise ValueError('Идентификаторът на списък не е допустим за този контрол.')

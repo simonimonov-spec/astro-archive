@@ -287,7 +287,8 @@ fn validate_user_profile(p: &Value, portable: bool) -> Result<(), i64> {
         || !color(&p["backgroundColor"])
         || !p["customColors"].as_object().is_some_and(|map| map.iter().all(|(k,v)| colors.contains(&k.as_str()) && color(v)))
         || !["redImageTint", "animations", "qualityExtended"].iter().all(|k| p[*k].is_boolean())
-        || !choices("hiddenColumns", &["night", "exposure", "filter", "size"])
+        || !choices("hiddenColumns", &["nights", "frames", "time", "clock", "exposure", "filter", "moon", "judged", "last",
+            "night", "modified", "type", "size", "+night", "+modified", "+type", "+size"])  // „+“: a column that is hidden until it is asked for
         || !choices("astronomerProfiles", &["deep-sky", "smart-telescope", "planetary", "photometry", "spectroscopy"])
         || p["astronomerProfiles"] == json!([])
     {
@@ -362,6 +363,11 @@ mod tests {
         let copy: Value = serde_json::from_slice(&user_profile(2, Some(&path), &[]).unwrap()).unwrap();
         assert_eq!(copy["backgroundMode"], "theme");
         assert_eq!(copy["themeId"], "builtin.red");
+        p["hiddenColumns"] = json!(["modified", "type", "judged", "+size"]);
+        assert_eq!(validate_user_profile(&p, false), Ok(()));
+        p["hiddenColumns"] = json!(["name"]);
+        assert_eq!(validate_user_profile(&p, false), Err(-9));
+        p["hiddenColumns"] = json!([]);
         p["customColors"]["text"] = json!("not a color");
         assert_eq!(validate_user_profile(&p, false), Err(-9));
         p["customColors"] = json!({});

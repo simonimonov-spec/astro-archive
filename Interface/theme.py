@@ -8,6 +8,7 @@ PANEL = '#252525'
 TEXT = '#e4e4e4'
 MUTED = '#9a9a9a'
 ACCENT = '#3584e4'
+FIELD = '#323337'
 SELECT = '#28456b'
 WORK = (14, 14, 14, 230)  # the work area: darker, 90 % opaque
 DIVIDER = '#4a4a4a'      # the line between the work area and the right-hand panel
@@ -35,6 +36,15 @@ QWidget#topbar QToolButton#suggested {{ color: white; border-color: #0f3b71; bor
     background: qlineargradient(x1:0, y1:1, x2:0, y2:0, stop:0 #155eb4, stop:0.1 #15539e, stop:1 #15539e); }}
 QWidget#topbar QToolButton#suggested:hover {{ background: qlineargradient(x1:0, y1:1, x2:0, y2:0, stop:0 #1961b9, stop:1 #1b6acb); }}
 QWidget#topbar QToolButton#suggested:pressed, QWidget#topbar QToolButton#suggested:open {{ background: #124a8c; }}
+QWidget#topbar QToolButton#opens, QWidget#topbar QToolButton#suggested {{ padding: 4px 32px 4px 8px; }}
+QWidget#topbar QToolButton#opens::menu-indicator, QWidget#topbar QToolButton#suggested::menu-indicator {{ image: @opens; subcontrol-origin: border;
+    subcontrol-position: right center; width: 18px; height: 12px; right: 8px; }}
+QWidget#topbar QToolButton#suggested::menu-indicator {{ image: @opens-blue; }}
+QWidget#topbar QToolButton#opens::menu-indicator:open, QWidget#topbar QToolButton#opens::menu-indicator:pressed {{ image: @closes; }}
+QWidget#topbar QToolButton#suggested::menu-indicator:open, QWidget#topbar QToolButton#suggested::menu-indicator:pressed {{ image: @closes-blue; }}
+QWidget#topbar QToolButton#plain {{ background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 0; }}
+QWidget#topbar QToolButton#plain:hover {{ background: #3b3b3b; }}
+QWidget#topbar QToolButton#plain:checked, QWidget#topbar QToolButton#plain:open {{ background: rgba(53,132,228,56); }}
 QWidget#topbar QToolButton#window {{ background: transparent; border: none; color: {MUTED}; padding: 4px 9px; }}
 QWidget#topbar QToolButton#window:hover {{ background: #454545; color: {TEXT}; }}
 QToolButton#flat:hover {{ background: #333; }}
@@ -42,34 +52,81 @@ QMenu {{ background: #2f2f2f; border: 1px solid #444; border-radius: 6px; paddin
 QMenu::item {{ padding: 5px 22px 5px 10px; border-radius: 4px; }}
 QMenu::item:selected {{ background: #3d3d3d; }}
 QMenu::item:disabled {{ color: #5f5f5f; }}
+QMenu#signs::item {{ padding: 5px 24px 5px 8px; }}
+QMenu#signs::icon {{ padding-left: 8px; }}
 QMenu::separator {{ height: 1px; background: #444; margin: 4px 6px; }}
 QLabel#muted {{ color: {MUTED}; }}
-QCheckBox::indicator, QRadioButton::indicator {{ width: 13px; height: 13px; border: 1px solid #5a5a5a; background: #1b1b1b; border-radius: 3px; }}
-QRadioButton::indicator {{ border-radius: 7px; }}
-QCheckBox::indicator:checked, QRadioButton::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
-QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ background: #2a2a2a; border-color: #3a3a3a; }}
-QCheckBox::indicator:checked:disabled {{ background: #2f5f99; border-color: #2f5f99; }}
+QCheckBox, QRadioButton {{ spacing: 9px; color: #d6d6d6; background: transparent; }}
+QCheckBox::indicator, QRadioButton::indicator {{ width: 16px; height: 16px; border: none; background: transparent; }}
+QCheckBox::indicator {{ image: @tick-off; }}
+QCheckBox::indicator:checked {{ image: @tick-on; }}
+QCheckBox::indicator:disabled {{ image: @tick-off-dim; }}
+QCheckBox::indicator:checked:disabled {{ image: @tick-on-dim; }}
+QRadioButton::indicator {{ image: @dot-off; }}
+QRadioButton::indicator:checked {{ image: @dot-on; }}
+QRadioButton::indicator:disabled {{ image: @dot-off-dim; }}
+QRadioButton::indicator:checked:disabled {{ image: @dot-on-dim; }}
 QDialog {{ background: #2b2b2b; }}
-QComboBox {{ background: #2a2a2a; border: 1px solid {LINE}; border-radius: 4px; padding: 2px 6px; }}
-QComboBox:hover {{ border-color: #555; }}
-QSpinBox, QDoubleSpinBox {{ background: #2a2a2a; border: 1px solid {LINE}; border-radius: 4px; padding: 2px 6px; }}
+/* The fields: filled, without a frame; the one that takes the typing has a blue line round it. */
+QComboBox {{ background: {FIELD}; border: 1px solid transparent; border-radius: 6px; padding: 3px 2px 3px 7px; color: #e2e2e2; }}
+QComboBox:hover {{ background: #3b3d41; }}
+QComboBox::drop-down {{ border: none; background: transparent; width: 20px; }}
+QComboBox::down-arrow {{ image: @down; width: 12px; height: 12px; }}
+QComboBox::down-arrow:disabled {{ image: @down-dim; }}
+QSpinBox, QDoubleSpinBox, QLineEdit {{ background: {FIELD}; border: 1px solid transparent; border-radius: 5px; padding: 3px 7px; color: #e2e2e2; }}
+QSpinBox:focus, QDoubleSpinBox:focus, QLineEdit:focus {{ border-color: {ACCENT}; }}
+QComboBox:focus {{ border-color: #5a5c60; }}
 QComboBox QAbstractItemView {{ background: #2f2f2f; border: 1px solid #444; selection-background-color: {SELECT}; }}
 QPushButton::menu-indicator {{ image: none; width: 0; }}
 /* Unavailable controls are clearly dimmed, the blue ones too. */
 QPushButton:disabled {{ background: #2c2c2c; color: #5f5f5f; }}
 QPushButton#accent:disabled, QPushButton:checked:disabled {{ background: #263a52; color: #6d7d90; }}
+/* The buttons of Interface/rail.py: a sign, a sign with a word, the blue one, and the strip at the left of a tool. */
+QWidget#railstrip {{ background: #212121; border-right: 1px solid #343434; }}
+QWidget#railstrip[over="true"] {{ background: rgba(24,24,24,110); border: none; }}
+QToolButton#rail[source="true"] {{ background: rgba(53,132,228,120); }}
+QFrame#rule {{ background: #3d3d3d; border: none; }}
+QToolButton#plain, QPushButton#plain, QToolButton#quiet, QPushButton#quiet, QToolButton#rail {{ background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 0; }}
+QToolButton#quiet, QPushButton#quiet {{ padding: 1px 7px 1px 5px; color: #dcdcdc; text-align: left; }}
+QToolButton#rail, QToolButton#railmain {{ padding: 2px 0 0 0; font-size: 7.5pt; color: #b9b9b9; }}
+QToolButton#plain:hover, QPushButton#plain:hover, QToolButton#quiet:hover, QPushButton#quiet:hover, QToolButton#rail:hover {{ background: #363636; }}
+QToolButton#plain:checked, QPushButton#plain:checked, QToolButton#quiet:checked, QPushButton#quiet:checked, QToolButton#rail:checked {{ background: rgba(53,132,228,56); color: #ffffff; }}
+QToolButton#plain[danger="true"]:hover, QPushButton#plain[danger="true"]:hover, QToolButton#quiet[danger="true"]:hover, QPushButton#quiet[danger="true"]:hover, QToolButton#rail[danger="true"]:hover {{ background: #4a2c2c; }}
+QToolButton#quiet[danger="true"], QPushButton#quiet[danger="true"] {{ color: #e58080; }}
+QToolButton#plain:disabled, QPushButton#plain:disabled, QToolButton#quiet:disabled, QPushButton#quiet:disabled, QToolButton#rail:disabled {{ background: transparent; color: #5a5a5a; }}
+QToolButton#main, QPushButton#main, QToolButton#railmain {{ background: {ACCENT}; border: 1px solid {ACCENT}; border-radius: 6px; color: white; }}
+QToolButton#main, QPushButton#main {{ padding: 1px 13px 1px 9px; }}
+QToolButton#main:hover, QPushButton#main:hover, QToolButton#railmain:hover {{ background: #4a93ec; border-color: #4a93ec; }}
+QToolButton#main:disabled, QPushButton#main:disabled, QToolButton#railmain:disabled {{ background: #263a52; border-color: #263a52; color: #6d7d90; }}
+QToolButton#plain:focus, QPushButton#plain:focus, QToolButton#quiet:focus, QPushButton#quiet:focus, QToolButton#rail:focus {{ border-color: #5a5c60; }}
+QToolButton#main:focus, QPushButton#main:focus, QToolButton#railmain:focus {{ border-color: #b7d3f6; }}
+/* The columns of Interface/fields.py. */
+QWidget#fields {{ background: {PANEL}; }}
+QLabel#fieldhead {{ color: #dcdcdc; font-weight: 600; }}
+QLabel#fieldname {{ color: #b4b4b4; }}
+QLabel#fieldnote {{ color: #8f8f8f; }}
+QLabel#fieldvalue {{ color: #e2e2e2; }}
+QLabel#fieldwarn {{ color: #e8bc78; }}
+QLabel#fieldabout {{ color: #8f8f8f; font-size: 8pt; }}
+QFrame#fieldline {{ background: #353535; border: none; }}
+QFrame#pluginrow {{ background: #2a2a2a; border-radius: 4px; }}
+QLabel#fieldhead:disabled, QLabel#fieldname:disabled, QLabel#fieldnote:disabled {{ color: #5f5f5f; }}
+/* Ways of looking at the same thing, side by side: the chosen one is grey, the blue is for the action. */
+QPushButton#segment {{ background: transparent; border: none; border-radius: 6px; padding: 4px 10px; color: #a8a8a8; }}
+QPushButton#segment:hover {{ background: #303030; }}
+QPushButton#segment:checked {{ background: #3a3d42; color: #ffffff; }}
+QPushButton#segment:disabled {{ background: transparent; color: #5a5a5a; }}
 QLabel:disabled, QLabel#muted:disabled, QCheckBox:disabled, QRadioButton:disabled {{ color: #5f5f5f; }}
-QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QLineEdit:disabled {{ color: #5f5f5f; background: #242424; border-color: #303030; }}
-QSlider::groove:horizontal {{ height: 4px; background: #3a3a3a; border-radius: 2px; }}
+QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QLineEdit:disabled {{ color: #5f5f5f; background: #292929; }}
+QSlider::groove:horizontal {{ height: 4px; background: #404144; border-radius: 2px; }}
 QSlider::sub-page:horizontal {{ background: #3584e4; border-radius: 2px; }}
-QSlider::handle:horizontal {{ width: 12px; margin: -5px 0; background: #d8d8d8; border-radius: 6px; }}
+QSlider::handle:horizontal {{ width: 14px; height: 14px; margin: -5px 0; background: #f0f0f0; border-radius: 7px; }}
 QSlider::sub-page:horizontal:disabled {{ background: #2f4a6b; }}
 QSlider::handle:horizontal:disabled {{ background: #555555; }}
 QLabel#title {{ font-size: 10pt; font-weight: 600; }}
 QWidget#side {{ background: {PANEL}; }}
 QTabBar::tab {{ background: transparent; color: {MUTED}; padding: 6px 10px; border: none; border-bottom: 2px solid transparent; }}
 QTabBar::tab:selected {{ color: {TEXT}; border-bottom: 2px solid {ACCENT}; }}
-QLineEdit {{ background: #1b1b1b; border: 1px solid {LINE}; border-radius: 5px; padding: 4px 6px; }}
 QPlainTextEdit, QTextEdit {{ background: #1b1b1b; border: 1px solid {LINE}; border-radius: 5px; }}
 QTreeView::item:selected, QListView::item:selected, QTableView::item:selected {{ background: {SELECT}; color: {TEXT}; }}
 QTreeView::item:hover:!selected, QListView::item:hover:!selected {{ background: #2f2f2f; }}
@@ -178,8 +235,44 @@ def recolour(css, preferences=None):
     return _RGBA.sub(rgba_sub, _HEX.sub(hex_sub, css))
 
 
+# The pictures a style sheet can only take from a file: @name in STYLE. Their colours follow the theme too.
+_TICK = '<path d="M4.200 8.400l2.600 2.600 5-5.800" fill="none" stroke="{}" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"/>'
+_BOX = '<rect x=".9" y=".9" width="14.200" height="14.200" rx="3.800" fill="{}" stroke="{}" stroke-width="1.200"/>'
+_RING = '<circle cx="8" cy="8" r="7.100" fill="{}" stroke="{}" stroke-width="1.200"/>'
+_DOWN = '<path d="M2.500 4.500 6 8l3.500-3.500" fill="none" stroke="{}" stroke-width="1.400" stroke-linecap="round" stroke-linejoin="round"/>'
+PICTURES = {
+    'tick-on': (16, '<rect x=".5" y=".5" width="15" height="15" rx="4" fill="#3584e4"/>' + _TICK.format('white')), 'tick-off': (16, _BOX.format('#1f1f1f', '#6f6f6f')),
+    'tick-on-dim': (16, '<rect x=".5" y=".5" width="15" height="15" rx="4" fill="#2f4a6b"/>' + _TICK.format('#8a98a8')), 'tick-off-dim': (16, _BOX.format('#2a2a2a', '#444444')),
+    'dot-on': (16, '<circle cx="8" cy="8" r="7.500" fill="#3584e4"/><circle cx="8" cy="8" r="3" fill="white"/>'), 'dot-off': (16, _RING.format('#1f1f1f', '#6f6f6f')),
+    'dot-on-dim': (16, '<circle cx="8" cy="8" r="7.500" fill="#2f4a6b"/><circle cx="8" cy="8" r="3" fill="#8a98a8"/>'), 'dot-off-dim': (16, _RING.format('#2a2a2a', '#444444')),
+    'down': (12, _DOWN.format('#a8a8a8')), 'down-dim': (12, _DOWN.format('#5a5a5a')),
+}
+_LINE = '<path d="M.5-2v16" stroke="{0}" stroke-opacity=".28"/><path d="{1}" fill="none" stroke="{0}" stroke-width="1.500" stroke-linecap="round" stroke-linejoin="round"/>'
+for _name, _colour in (('', '#b4b4b4'), ('-blue', 'white')):  # white stands on the blue in every theme
+    PICTURES['opens' + _name] = ((18, 12), _LINE.format(_colour, 'M8.500 4.500 12 8l3.500-3.500'))
+    PICTURES['closes' + _name] = ((18, 12), _LINE.format(_colour if _name else '#ffffff', 'M8.500 7.500 12 4l3.500 3.500'))
+_folder = None
+
+
+def _picture(match):
+    """A picture in the colours of the theme, written once for each of its looks; the folder goes with the program."""
+    global _folder
+    import atexit, hashlib, shutil, tempfile
+    from pathlib import Path
+    if _folder is None:
+        _folder = Path(tempfile.mkdtemp(prefix='astro-archive-look-'))
+        atexit.register(shutil.rmtree, _folder, True)
+    size, body = PICTURES[match.group(1)]
+    width, height = size if isinstance(size, tuple) else (size, size)
+    body = recolour(body)
+    path = _folder / f'{match.group(1)}-{hashlib.md5(body.encode()).hexdigest()[:8]}.svg'  # another name for another look: Qt keeps what it has read
+    if not path.exists():
+        path.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">{body}</svg>', encoding='utf-8')
+    return f'url("{path.as_posix()}")'
+
+
 def style():
-    return recolour(STYLE)
+    return re.sub(r'@([a-z-]+)', _picture, recolour(STYLE))
 
 
 def ink(hex_colour):

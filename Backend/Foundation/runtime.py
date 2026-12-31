@@ -433,6 +433,10 @@ class Events:
                 self.revision += 1
             if name=='activity.changed' and self.items and self.items[-1]['name']==name:
                 self.items.pop()
+            if name=='plugin.ui.changed':  # only the last fields of a place are drawn; the older ones would hold megabytes
+                same=lambda i:i['name']==name and all(i.get(k)==payload.get(k) for k in ('plugin','contribution'))
+                old=next((i for i in reversed(self.items) if same(i)),None)
+                if old is not None:self.items.remove(old)
             self.items.append(dict(sequence=self.sequence,type='event',name=name,**payload))
 
     def since(self,sequence):

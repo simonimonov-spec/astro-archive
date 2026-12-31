@@ -1,7 +1,7 @@
 """The top bar, laid out as in Siril.
 
-Left: back and forward (at least 10 steps), refresh the archive, Tools ▾, Plugins ▾,
-Automations ▾ (where Siril has Scripts). Middle: name, version and the archive path.
+Left: back and forward (at least 10 steps), refresh the archive, Tools, Plugins,
+Automations (where Siril has Scripts). Middle: name, version and the archive path.
 Right: disk, memory and connection (as the Beta 1.x archive showed them), Archive (shows
 or hides the right-hand panel), full / reduced mode, and ☰ for the settings.
 """
@@ -10,26 +10,50 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QToolButton, QVBoxLayout, QWidget
 from Backend.Foundation.branding import APP_NAME, APP_VERSION
 from Interface import icons
+from Interface.rail import plain, rule, sign
 from Interface.worker import background
 
 # The tools: name → module, class and the height the window opens with (it opens narrow; its right part comes with results).
-TOOLS = {'Качество на кадрите': ('quality_tool', 'QualityTool', 600), 'Покритие': ('coverage_tool', 'CoverageTool', 520),
-         'Създаване на GIF': ('gif_tool', 'GifTool', 560), 'Plate solver': ('solver_tool', 'SolverTool', 560),
-         'Памет': ('memory_tool', 'MemoryTool', 660), 'Бърз преглед': ('blink_tool', 'BlinkTool', 640), 'Отчет за обект': ('report_tool', 'ReportTool', 620),
-         'Пусни програма': ('program_tool', 'ProgramTool', 420)}
+# In the menu a line stands between the kinds: the frames, the sky, what is made for others, the computer.
+TOOL_GROUPS = ({'Качество на кадрите': ('quality_tool', 'QualityTool', 600), 'Бърз преглед': ('blink_tool', 'BlinkTool', 640), 'Покритие': ('coverage_tool', 'CoverageTool', 520)},
+               {'Plate solver': ('solver_tool', 'SolverTool', 560)},
+               {'Създаване на GIF': ('gif_tool', 'GifTool', 560), 'Отчет за обект': ('report_tool', 'ReportTool', 620)},
+               {'Памет': ('memory_tool', 'MemoryTool', 660), 'Пусни програма': ('program_tool', 'ProgramTool', 420)})
+TOOLS = {name: made for group in TOOL_GROUPS for name, made in group.items()}
+ARROW = 18  # the width of the arrow with its line (theme.PICTURES)
 
 
-def button(text, tip='', checkable=False, icon=None):
-    """A Siril (GTK Adwaita) header-bar button, with Adwaita's symbolic icon when given."""
+def button(text, tip=''):
     b = QToolButton()
     b.setText(text)
     b.setToolTip(tip or text)
-    if icon:
-        b.setIcon(icons.adwaita(icon))
-        b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if text else Qt.ToolButtonIconOnly)
-    b.setCheckable(checkable)
     b.setFocusPolicy(Qt.NoFocus)
     return b
+
+
+def signed(icon, tip, checkable=False):
+    """Only a sign, without a box."""
+    b = plain(button('', tip), icon)
+    b.setCheckable(checkable)
+    return b
+
+
+def opening(icon, text, kind='opens'):
+    """A box with a sign, a word and an arrow: it opens a menu. ``suggested``: the blue one."""
+    b = button(' ' + text, text)
+    b.setObjectName(kind)
+    b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+    sign(b, icon, icons.WHITE if kind == 'suggested' else '#e4e4e4', 16)
+    b.setPopupMode(QToolButton.InstantPopup)
+    b.setFixedWidth(16 + b.fontMetrics().horizontalAdvance(b.text()) + ARROW + 30)
+    return b
+
+
+def signs(menu, made):
+    """A menu whose rows have signs, drawn when it opens (in the colours of the theme). ``made``: [(action, () → icon)]."""
+    menu.setObjectName('signs')
+    menu.aboutToShow.connect(lambda: [action.setIcon(icon()) for action, icon in made])
+    return menu
 
 
 def gib(n):
@@ -58,24 +82,22 @@ class TopBar(QWidget):
         self.setAttribute(Qt.WA_StyledBackground)
         row = QHBoxLayout(self)
         row.setContentsMargins(8, 6, 8, 6)
-        row.setSpacing(5)
-        self.b_back, self.b_forward = button('', 'Назад', icon='back'), button('', 'Напред', icon='forward')
-        self.b_refresh = button('', 'Обнови архива', icon='refresh')
-        self.b_tools = button('Инструменти ▾')
-        self.b_plugins = button('Плъгини ▾')
-        self.b_auto = button('Автоматизации ▾')
-        self.b_auto.setObjectName('suggested')  # Siril's blue 'suggested action' button
-        tools = QMenu(self)
-        for name in TOOLS:
-            tools.addAction(name, lambda n=name: self.tool.emit(n))
-        self.b_tools.setMenu(tools)
-        self.plugins_menu = QMenu(self)
+        row.setSpacing(4)
+        self.b_back, self.b_forward, self.b_refresh = signed('undo', 'Назад'), signed('redo', 'Напред'), signed('refresh', 'Обнови архива')
+        self.b_tools, self.b_plugins = opening('tools', 'Инструменти'), opening('plugin', 'Плъгини')
+        self.b_auto = opening('auto', 'Автоматизации', 'suggested')  # Siril's blue 'suggested action' button
+        tools, made = QMenu(self), []
+        for group in TOOL_GROUPS:
+            if made:
+                tools.addSeparator()
+            for name in group:
+                made.append((tools.addAction(name, lambda n=name: self.tool.emit(n)), lambda n=name: icons.tool_icon(n)))
+        self.b_tools.setMenu(signs(tools, made))
+        self.plugins_menu = signs(QMenu(self), ())
         self.plugins_menu.aboutToShow.connect(self._plugins)
         self.b_plugins.setMenu(self.plugins_menu)
         self.b_auto.setMenu(automation_menu)
-        for b in (self.b_tools, self.b_plugins, self.b_auto):
-            b.setPopupMode(QToolButton.InstantPopup)
-        for b in (self.b_back, self.b_forward, self.b_refresh, self.b_tools, self.b_plugins, self.b_auto):
+        for b in (self.b_back, self.b_forward, self.b_refresh, rule(), self.b_tools, self.b_plugins, self.b_auto):
             row.addWidget(b)
 
         middle = QVBoxLayout()
@@ -95,21 +117,21 @@ class TopBar(QWidget):
         self.info.setObjectName('muted')
         self.info.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.info.setStyleSheet('font-size:8pt')
-        self.b_archive = button('Архив', 'Покажи или скрий архива', True, 'archive')
-        self.b_mode = button('Умален режим', 'Само архивът, като Explorer', icon='mode')
-        self.b_menu = button('', 'Настройки', icon='menu')
-        menu = QMenu(self)
+        self.b_archive, self.b_mode, self.b_menu = signed('panel', 'Покажи или скрий архива', True), signed('shrink', ''), signed('menu', 'Настройки')
+        self.set_mode(False)
+        menu, made = QMenu(self), []
         from Interface.settings_window import SECTIONS
-        for key, label in SECTIONS:  # each opens the settings window at its section
-            menu.addAction(label, lambda k=key: self.settings.emit(k))
-        menu.addSeparator()
-        menu.addAction('Наблюдавани папки…', lambda: self.settings.emit('import'))
-        self.b_menu.setMenu(menu)
+        for n, group in enumerate(SECTIONS + ((('import', 'Наблюдавани папки…', 'eye'),),)):  # each opens the settings window at its section
+            if n:
+                menu.addSeparator()
+            for key, label, icon in group:
+                made.append((menu.addAction(label, lambda k=key: self.settings.emit(k)), lambda i=icon: icons.glyph(i)))
+        self.b_menu.setMenu(signs(menu, made))
         self.b_menu.setPopupMode(QToolButton.InstantPopup)
         self.plugin_row = QHBoxLayout()  # the plugins' short states (their header fields)
         self.plugin_row.setSpacing(4)
         row.addLayout(self.plugin_row)
-        for w in (self.info, self.b_archive, self.b_mode, self.b_menu):
+        for w in (self.info, rule(), self.b_archive, self.b_mode, self.b_menu):
             row.addWidget(w)
         row.addSpacing(6)
         for text, tip, signal in (('─', 'Смали', self.minimize), ('☐', 'Цял екран', self.maximize), ('✕', 'Затвори', self.close_window)):
@@ -175,6 +197,10 @@ class TopBar(QWidget):
             self.set_history(self._history)
         menu.deleteLater()
 
+    def set_mode(self, compact):
+        sign(self.b_mode, 'grow' if compact else 'shrink')
+        self.b_mode.setToolTip('Цял режим: архивът с работното поле и инструментите' if compact else 'Умален режим: само архивът, като Explorer')
+
     def set_panel(self, key):
         self.b_archive.setChecked(bool(key))
 
@@ -217,4 +243,4 @@ class TopBar(QWidget):
         if not plugins:
             self.plugins_menu.addAction('Няма включени плъгини').setEnabled(False)
         self.plugins_menu.addSeparator()
-        self.plugins_menu.addAction('Управление на плъгините…', lambda: self.settings.emit('plugins'))
+        self.plugins_menu.addAction(icons.glyph('menu'), 'Управление на плъгините…', lambda: self.settings.emit('plugins'))

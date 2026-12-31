@@ -521,6 +521,11 @@ class Manager:
         return next((blob for _, blob in self._copies([sha])), None)
 
     @property
+    def copied(self):
+        """At least one backup of the frames was finished."""
+        return any(target.get('backup') for target in self.config['targets'])
+
+    @property
     def enabled(self):
         return bool(self.config['targets'] or self.problem)
 
@@ -585,4 +590,4 @@ class Manager:
         if independent and missing:
             raise ProtectionError(f'Нужно е проверено копие на друг физически диск за {len(missing)} файла.')
         require(not missing, f'Изтриването е спряно. Без проверено копие: {len(missing)} файла. '
-                'Направи резервно копие от Настройки → Защита на данните.')
+                'Направи резервно копие от Настройки → Резервни копия.')

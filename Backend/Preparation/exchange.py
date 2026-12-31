@@ -88,6 +88,7 @@ class Exchange:
             document['reserved']=at;atomic_json(folder/'session.json',document)
         added=[];source=folder/'source';source.mkdir(exist_ok=True)
         try:
+            catalog.bring([r['id'] for r in records],cancel,progress)
             for index,row in enumerate(records,1):
                 if cancel and cancel.is_set():raise InterruptedError('Копирането е спряно.')
                 path=catalog.path(row['id']);number=numbers[row['id']]

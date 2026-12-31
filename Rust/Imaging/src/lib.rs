@@ -30,14 +30,24 @@ fn deliver(value: &Value, reply: Reply) -> Result<(), String> {
 /// Threads for one call: the resource mode's choice (0 = every core).
 static WORKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+thread_local! {
+    /// Threads for the calls made from this thread (0 = as WORKERS says).
+    static HERE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn workers()->usize {
     let cores=std::thread::available_parallelism().map_or(1,|n|n.get());
-    match WORKERS.load(std::sync::atomic::Ordering::Relaxed) { 0=>cores, n=>n.min(cores) }
+    let all=match WORKERS.load(std::sync::atomic::Ordering::Relaxed) { 0=>cores, n=>n.min(cores) };
+    match HERE.get() { 0=>all, n=>n.min(all) }
 }
 
 /// Use at most `count` threads per call (from the resource mode); 0 means every core.
 #[unsafe(no_mangle)]
 pub extern "C" fn astro_imaging_workers(count:u32) { WORKERS.store(count as usize,std::sync::atomic::Ordering::Relaxed); }
+
+/// The same for the calls made from this thread alone: several readers of small pictures each keep to a few threads.
+#[unsafe(no_mangle)]
+pub extern "C" fn astro_imaging_workers_here(count:u32) { HERE.set(count as usize); }
 
 /// Run one call: a panic or an error becomes an {"error": ...} reply and status 1.
 fn guarded(reply:Reply,call:impl FnOnce()->Result<(),String>)->u8 {
@@ -55,7 +65,7 @@ unsafe fn request(ptr:*const u8,len:usize)->Result<Value,String> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn astro_imaging_abi() -> u32 { 11 }
+pub extern "C" fn astro_imaging_abi() -> u32 { 12 }
 
 /// JSON commands: "describe" (FITS headers and image size).
 /// # Safety

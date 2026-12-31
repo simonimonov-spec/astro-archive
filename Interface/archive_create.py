@@ -13,10 +13,10 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMessageBox, QPushButton, QRadioButton, QStackedWidget, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
-from Backend.Archive import formats, templates
+from Backend.Archive import formats, kinds, templates
 from Backend.Archive.structure import FIELDS
 from Backend.Foundation.branding import marker as archive_marker
-from Interface import icons
+from Interface import archive_signs as signs, icons
 from Interface.archive_panel import line
 
 # Where the Beta 1.4 program keeps its settings, next to this program in the working folder.
@@ -207,7 +207,6 @@ class NewPage(QWidget):
         root.setIcon(0, template_icon(self.template()))
         self.tree.addTopLevelItem(root)
         nodes = {}
-        files = {'.json': 'analysis', '.csv': 'file', '.png': 'image'}
         for path in result['paths'][:12]:
             parent, key = root, ''
             parts = path.split('/')
@@ -216,11 +215,11 @@ class NewPage(QWidget):
                 if key not in nodes:
                     last = depth == len(parts) - 1
                     nodes[key] = QTreeWidgetItem([part])
-                    if analyses:
-                        role = files.get(Path(part).suffix.lower(), 'link' if '/Кадри/' in path else 'fits') if last else 'folder'
+                    if last:
+                        role = 'link' if analyses and '/Кадри/' in path else 'analysis' if analyses and part.endswith('.json') else kinds.file_kind(part)
                     else:
-                        role = 'fits' if last else ['telescope', 'object', 'day', 'folder'][min(depth, 3)]
-                    nodes[key].setIcon(0, icons.archive_icon(role))
+                        role = 'folder' if analyses else ('telescope', kinds.object_kind(part), 'night', 'folder')[min(depth, 3)]
+                    nodes[key].setIcon(0, signs.icon(role, 16, part[-10:]))
                     parent.addChild(nodes[key])
                 parent = nodes[key]
         self.tree.expandAll()

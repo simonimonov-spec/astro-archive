@@ -1,12 +1,12 @@
 """Versioned plugin input/output contract. No legacy plugins are loaded."""
 from dataclasses import dataclass, field
 from typing import Any, Callable
-import copy, re
+import json, re
 from Core.native import contract
 from Core.protocol import data_only
 
 ELEMENT_ID=re.compile(r'^[a-zA-Z][a-zA-Z0-9_-]{0,63}$')
-UI_TYPES={'button','table','list','text','select','checkbox','number','input','textarea','chart','group','metric','console','image'}
+UI_TYPES={'button','frames','table','list','text','select','checkbox','number','input','textarea','chart','group','metric','console','image'}
 SLOTS={'archive','tool','tool-activity','analysis-tools','viewer-tools','settings','customization','header','anchor'}
 # Beta 1.3 UI: "Анализ" and "Подготовка" became the Tools panel. Older manifests keep working.
 OLD_SLOTS={'analysis':'tool','preparation':'tool','preparation-activity':'tool-activity'}
@@ -60,7 +60,7 @@ def ui_document(elements):
                 with Image.open(io.BytesIO(base64.b64decode(e.get('value','').split(',',1)[1],validate=True))) as picture:
                     if picture.format!='PNG' or picture.width*picture.height>4000000:raise ValueError('Прекалено голямо изображение.')
     pictures(elements)
-    return copy.deepcopy(elements)
+    return json.loads(json.dumps(elements))   # a copy of plain data, several times faster than deepcopy
 
 def ui_values(elements,values):
     if not isinstance(values,dict):raise ValueError('Невалидни стойности от UI.')

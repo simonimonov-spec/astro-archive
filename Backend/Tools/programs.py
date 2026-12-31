@@ -68,6 +68,7 @@ class Programs:
             rows = [r for r in rows if r['meta'].get('kind') == 'stack']
             if ids and not rows:
                 raise ValueError('Програмата приема само стакове, а сред избраните няма стак.')
+        self.catalog.bring([r['id'] for r in rows], whole=True)
         paths = [str(self.catalog.path(r['id'])) for r in rows]
         if sum(len(p) + 3 for p in paths) > LIMIT:
             raise ValueError('Файловете са твърде много за един път. Избери по-малко.')

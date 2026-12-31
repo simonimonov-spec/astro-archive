@@ -8,6 +8,7 @@ parameters, never pasted into the SQL text.
 from __future__ import annotations
 import json, re, uuid
 from Backend.Archive import tags as tag_model
+from Backend.Archive.foreign import OWN
 from Core.archive_native import read as archive_read
 
 # Field -> SQL expression inside the unified ``items`` view (see ``_ITEMS``).
@@ -217,6 +218,8 @@ def _union(filters, shared, columns, where=(), where_args=(), page=False):
             inner.append(f"{alias}.rowid IN (SELECT rid FROM page WHERE source='{table}')")
         elif archive:
             inner.append(f'{alias}.archive=?'); args.append(archive)
+        elif table == 'files' and filters.get('ids') is None:  # files of other computers: only when asked for
+            inner.append(f'{alias}.{OWN}')
         if shared and table == 'files' and not page:
             inner.append(f"{alias}.archive NOT IN ({','.join('?' for _ in shared)})"); args.extend(shared)
         every = ', '.join(f'{mapping[c]} AS {c}' for c in COLUMNS + ('rid',))
@@ -331,6 +334,8 @@ class Search:
                 args = []
                 if archive:
                     sql += ' AND archive=?'; args.append(archive)
+                else:
+                    sql += ' AND ' + OWN
                 result[key] = sorted({r[0] for r in db.execute(sql, args)}, key=str.casefold)
             result['category'] = sorted({r[0] for r in db.execute('SELECT DISTINCT category FROM assets WHERE deleted=0')} | {'frame', 'stack', 'photo', 'calibration'})
         return result

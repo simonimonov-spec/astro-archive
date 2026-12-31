@@ -159,6 +159,7 @@ def reference_assets(db,archive,targets):
 class ArchiveEditor:
     def __init__(self,catalog):self.catalog=catalog;self.plans={}
     def local_path(self,archive,relative):
+        self.catalog.require_own(archive)
         if self.catalog.shared_sources and self.catalog.shared_sources.get(archive):
             raise ValueError('Промяната на споделени файлове се прави от хоста на архива.')
         root=self.catalog.copy_root(archive)
@@ -413,6 +414,7 @@ class ArchiveEditor:
         fields.extend(dict(key=k,title='FITS · '+k,value=v) for k,v in meta.get('headers',{}).items() if k not in FIELDS)
         return dict(structure=layout,presets={k:preset(k) for k in ('frames','stacks','photos')},fields=fields,sampleName=Path(rows[0]['relative']).name if rows else 'example.fit',sample=meta,hasSample=bool(rows))
     def preview(self,archive,relative='',values=None,restructure=False):
+        self.catalog.require_own(archive)
         updates=changes(values or {});rows=self.catalog.query(dict(archive=archive,relative=relative))
         reference=self.catalog.is_reference(archive);root=Path('') if reference else self.catalog.root(archive)
         if not rows:raise ValueError('В избраната група няма индексирани изображения.')

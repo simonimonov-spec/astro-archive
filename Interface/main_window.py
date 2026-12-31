@@ -4,15 +4,17 @@ import importlib
 from pathlib import Path
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter
-from PySide6.QtWidgets import QHBoxLayout, QMainWindow, QMessageBox, QStatusBar, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QMainWindow, QMessageBox, QStatusBar, QVBoxLayout, QWidget
 from Backend.Foundation.branding import APP_NAME, APP_VERSION
 from Interface import theme
 from Interface.archive_list import DropSign, files_text
 from Interface.archive_panel import ArchivePanel
 from Interface.automation import AutomationManager, AutomationMenu
+from Interface.rail import status_button
 from Interface.side_dock import SideDock
 from Interface.startup import GRIP, PLACES, Later, fitted, last_place
 from Interface.top_bar import TOOLS, TopBar
+from Interface.worker import background, frame_path
 from Interface.workspace import Shelf, Workspace
 
 ASSETS = Path(__file__).with_name('assets')
@@ -53,7 +55,6 @@ class MainWindow(QMainWindow):
         self.app, self.history = app, history
         self.setWindowTitle(f'{APP_NAME} · {APP_VERSION}')
         self.setWindowIcon(QIcon(str(ASSETS / 'logo.ico')))
-        self.setStyleSheet(theme.STYLE)
         # No system frame: the top bar is the title bar (as in Siril), and the work area can be
         # 90 % opaque so the desktop behind it shows faintly (Windows needs a frameless window for that).
         self.setWindowFlag(Qt.FramelessWindowHint)
@@ -93,14 +94,13 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         self.status = QStatusBar()
         self.setStatusBar(self.status)
-        self.tasks = QToolButton()
-        self.tasks.setObjectName('flat')
+        self.status.setStyleSheet('QStatusBar::item{border:none}')
+        self.tasks = status_button('history')
         self.tasks.clicked.connect(self._task_menu)
         for inner in (root, self.status):  # the resize cursor is inherited, so it is cleared on the way in
             inner.installEventFilter(self)
         self.status.addPermanentWidget(self.shelf)
-        self.protection_button = QToolButton()
-        self.protection_button.setObjectName('flat')
+        self.protection_button = status_button('good')
         self.protection_button.clicked.connect(lambda: self.settings('protection'))
         self.status.addPermanentWidget(self.protection_button)
         self.protection_timer = QTimer(self)
@@ -235,8 +235,7 @@ class MainWindow(QMainWindow):
         side.setMaximumWidth(16777215 if on else side.open_width)  # Qt's "no limit"
         for part in (self.workspace, self.shelf, self.drag_line, side.tabs, top.b_tools, top.b_plugins, top.b_auto, top.b_archive):
             part.setVisible(not on)
-        top.b_mode.setText('Цял режим' if on else 'Умален режим')
-        top.b_mode.setToolTip('Архивът с работното поле и инструментите' if on else 'Само архивът, като Explorer')
+        top.set_mode(on)
         top.path.setMinimumWidth(100 if on else 0)  # a long archive path must not keep the small window wide
         for layout in (top.layout(), side.layout(), self.centralWidget().layout(), self.layout()):
             layout.activate()  # forget the hidden parts' width, or the window could not become smaller
@@ -386,7 +385,7 @@ class MainWindow(QMainWindow):
         self.status.showMessage('Архивът е обновен.', 3000)
 
     def open_image(self, path, title, deletable=True, lines=()):
-        """An image in the work area. One from the archive can be sent to the trash from its side strip."""
+        """An image in the work area. One from the archive can be sent to the trash from its rail."""
         from Interface.image_window import ImageSync, ImageWindow
         self.sync = self.sync or ImageSync()
         try:
@@ -401,11 +400,12 @@ class MainWindow(QMainWindow):
             content.deleteRequested.connect(lambda: self.delete_image(content))
         content.plugin_app = self.app
         try:  # the archive frame shown, when it was opened from the archive (the plugin is told which one)
-            ids = [i for i in self.archive.chosen_ids() if str(self.app.catalog.path(i)) == str(path)][:1]
+            ids = [i for i in self.archive.chosen_ids() if str(self.app.catalog.place(i)) == str(path)][:1]
         except Exception:
             ids = []
-        self.places.decorate(content, ids)  # the plugins' picture tools in its side strip
-        self._add(content, title, 520, 380).destroyed.connect(lambda *_: self.sync.forget(content))
+        self.places.decorate(content, ids)  # the plugins' picture tools in its rail
+        tall = content.header.sizeHint().height() + content.side.sizeHint().height() + 2  # all buttons with their words, when there is room
+        self._add(content, title, 582, max(380, min(tall, self.workspace.viewport().height() - 20))).destroyed.connect(lambda *_: self.sync.forget(content))
         return content
 
     def _add(self, content, title, width, height):
@@ -494,24 +494,53 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, 'Инструмент', str(error))
                 return
             tool.status.connect(lambda text: self.status.showMessage(text, 6000))
-            width = getattr(tool, 'WIDTH', 262)
-            if width > 262:  # a wide tool opens as big as the work area allows
+            width = getattr(tool, 'WIDTH', getattr(tool, 'NARROW', 250) + 12)  # 12: the window's border
+            if hasattr(tool, 'WIDTH'):  # a wide tool opens as big as the work area allows
                 room = self.workspace.viewport().size()
                 width, height = max(600, min(width, room.width() - 24)), max(400, min(height, room.height() - 20))
             self._add(tool, title, width, height).destroyed.connect(lambda *_: self.tools.pop(key, None))
             self.tools[key] = tool
             tool.set_files(self.selected_ids)
-        self.shelf.open(self.tools[key].parentWidget())
+        window, area = self.tools[key].parentWidget(), self.workspace.viewport()
+        window.move(max(0, min(window.x(), area.width() - window.width())), max(0, min(window.y(), area.height() - window.height())))  # its buttons are never out of sight
+        self.shelf.open(window)
 
     def _tool_files(self, ids):
         self.selected_ids = list(ids)
         for tool in self.tools.values():
             tool.set_files(ids)
 
+    def quick_view(self, source):
+        """The frames of a tool in the quick view; from now on a frame chosen in one is shown in the other.
+        Opened by this, the two stand side by side."""
+        name = 'Бърз преглед'
+        fresh = name not in self.tools
+        self.open_tool(name)
+        tool, holder = self.tools.get(name), source
+        if tool is None:
+            return
+        while holder not in self.tools.values() and holder.parentWidget() is not None:
+            holder = holder.parentWidget()  # the table of a plugin's window
+        def place():
+            area = self.workspace.viewport().size()
+            if area.width() < 900:
+                return
+            half = int(area.width() * .53)
+            for content, left, width in ((holder, 0, half), (tool, half, area.width() - half)):
+                window = content.parentWidget()
+                window.filled = None
+                window.setGeometry(left, 0, width, area.height())
+        if fresh and self.workspace.viewport().width() < 1100 and self.side.open_key and not self.side.fills:
+            self.side.anim.finished.connect(place, Qt.SingleShotConnection)  # the archive makes room; „Архив“ brings it back
+            self.side.slide(False)
+        elif fresh:
+            place()
+        tool.link(source)
+
     def _frame_path(self, source, ident):
         row = source.row(ident) or {}
         try:
-            return str(self.app.catalog.path(ident)), row
+            return str(frame_path(self.app.catalog, ident)), row
         except Exception:
             return row.get('path') or '', row
 
@@ -535,6 +564,10 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, 'Кадър', f'Файлът не се отвори: {error}')
                 return
             source.mark(ids[i])
+            ahead(i)
+        def ahead(i):
+            """The next frames of another computer come while this one is looked at."""
+            background(lambda: self.app.catalog.bring(ids[i + 1:i + 4]))
         def decide(decision):
             source.decide(decision, [ids[bar.at]])
             content.set_lines(self._lines(source.row(ids[bar.at]) or {}))
@@ -543,6 +576,7 @@ class MainWindow(QMainWindow):
         bar.step.connect(show)
         bar.decide.connect(decide)
         source.mark(ids[at])
+        ahead(at)
         def closed(*_):
             try:
                 source.mark(None)
@@ -600,7 +634,12 @@ class MainWindow(QMainWindow):
     def open_files(self, ids):
         for ident in ids[:8]:  # a group may hold many files; the first few open
             row = self.app.catalog.record(ident)
-            self.open_image(str(self.app.catalog.path(ident)), Path(row['relative']).name)
+            try:
+                path = frame_path(self.app.catalog, ident)
+            except (OSError, ValueError) as error:  # gone, or the other computer does not answer
+                QMessageBox.warning(self, Path(row['relative']).name, str(error))
+                return
+            self.open_image(str(path), Path(row['relative']).name)
         if len(ids) > 8:
             self.status.showMessage(f'Отворени са първите 8 от {len(ids)} файла.', 5000)
 

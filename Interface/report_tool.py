@@ -3,11 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QIntValidator, QPixmap
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
-                               QPushButton, QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QScrollArea,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 from Backend.Analysis import object_report
-from Interface.quality_tool import flow, number, small
-from Interface.side_tool import BAR, SideTool, hours, muted
+from Interface.fields import BAR, fill
+from Interface.quality_tool import number
+from Interface.side_tool import SideTool, hours, muted
 from Interface.worker import background
 
 SAVED = 'astrobinFilters'  # in the profile: {telescope|filter: number}
@@ -18,31 +19,17 @@ class ReportTool(SideTool):
 
     def build(self):
         self.made, self.wanted, self.touched, self.fields, self.ticket = None, None, False, {}, None
-        lay = self.block('Обект')
-        form = QFormLayout()
-        form.setSpacing(3)
+        self.b_copy = self.rail.add('copy', 'AstroBin', 'Копирай текста за AstroBin', self.copy, blue=True)
+        self.rail.line()
+        self.b_csv = self.rail.add('table', 'CSV', 'Запази таблица CSV…', self.save_csv)
+        self.b_png = self.rail.add('picture', 'PNG', 'Запази снимка PNG…', self.save_png)
         self.object, self.night, self.which = QComboBox(), QComboBox(), QComboBox()
-        self.object.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.which.addItem('Без отхвърлените', True)
-        self.which.addItem('Всички', False)
-        for name, box in (('Обект', self.object), ('Нощи', self.night), ('Кадри', self.which)):
-            form.addRow(name, box)
-        lay.addLayout(form)
-
-        lay = self.block('AstroBin')
-        self.hint = muted('AstroBin иска номера на филтъра от своя списък, не името. Въвежда се веднъж.', True)
-        self.hint.setToolTip('Отвори филтъра в „Equipment“ на astrobin.com: номерът е в адреса на страницата')
-        lay.addWidget(self.hint)
-        self.filters = QFormLayout()
-        self.filters.setSpacing(3)
-        lay.addLayout(self.filters)
-        self.b_copy = QPushButton('Копирай за AstroBin')
-        self.b_copy.setObjectName('accent')
-        lay.addWidget(self.b_copy)
-
-        lay = self.block('Запазване')
-        self.b_csv, self.b_png = small('Таблица CSV…'), small('Снимка PNG…')
-        lay.addLayout(flow(self.b_csv, self.b_png))
+        fill(self.which, ((True, 'Без отхвърлените'), (False, 'Всички')))
+        self.left.section('Обект').pick('Обект', self.object).pick('Нощи', self.night).pick('Кадри', self.which)
+        self.filters = self.left.section('Филтри в AstroBin')
+        hint = QLabel('AstroBin иска номера на филтъра от своя списък, не името. Въвежда се веднъж.')
+        hint.setToolTip('Отвори филтъра в „Equipment“ на astrobin.com: номерът е в адреса на страницата')
+        self.left.section('').note(hint)
 
         self.page = QWidget()
         self.page.setObjectName('sidetool')
@@ -60,9 +47,6 @@ class ReportTool(SideTool):
         self.object.currentIndexChanged.connect(lambda _: self._object())
         self.night.currentIndexChanged.connect(lambda _: self.read())
         self.which.currentIndexChanged.connect(lambda _: self.read())
-        self.b_copy.clicked.connect(self.copy)
-        self.b_csv.clicked.connect(self.save_csv)
-        self.b_png.clicked.connect(self.save_png)
         from Interface.plugin_ui import events
         self.later = QTimer(self, singleShot=True, interval=800, timeout=self._objects)
         events(self.app).archive_changed.connect(self.later.start)
@@ -143,8 +127,7 @@ class ReportTool(SideTool):
 
     # The filters' numbers
     def _fields(self):
-        while self.filters.rowCount():
-            self.filters.removeRow(0)
+        self.filters.clear()
         self.fields = {}
         saved = self.app.settings.value.get(SAVED) or {}
         several = len(self.made['telescopes']) > 1
@@ -158,7 +141,7 @@ class ReportTool(SideTool):
             field.textChanged.connect(self._typed)
             self.fields[key] = field
             name = r['filter'] or 'Без филтър'
-            self.filters.addRow(f"{name} · {r['telescope']}" if several else name, field)
+            self.filters.text(f"{name} · {r['telescope']}" if several else name, field, below=several)
 
     def numbers(self):
         return {key: int(field.text()) for key, field in self.fields.items() if field.text().isdigit() and int(field.text())}

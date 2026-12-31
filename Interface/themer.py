@@ -7,8 +7,8 @@ pictures can be tinted red too, so nothing white reaches the eyes at night.
 from __future__ import annotations
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication, QGraphicsEffect
-from Interface import theme
+from PySide6.QtWidgets import QApplication, QComboBox, QGraphicsEffect, QToolTip
+from Interface import fields, theme
 
 PICTURES = {'ImageView', 'CoverageMap', 'SkyView', 'GifView', 'QualityChart'}  # painted pictures: tinted red only on request
 
@@ -57,6 +57,15 @@ def tint(widget):
 
 class Themer(QObject):
     def eventFilter(self, watched, event):
+        if event.type() == QEvent.Paint and isinstance(watched, QComboBox):
+            return fields.dotted(watched)
+        if event.type() in (QEvent.MouseButtonPress, QEvent.KeyPress) and isinstance(watched, QComboBox):
+            fields.open_list(watched)  # just before it can open
+        if event.type() == QEvent.ToolTip and isinstance(watched, QComboBox) and not watched.toolTip():
+            text = watched.currentText()
+            if watched.fontMetrics().horizontalAdvance(text) > watched.width() - 30:  # it is cut in the field
+                QToolTip.showText(event.globalPos(), text, watched)
+                return True
         if event.type() in (QEvent.StyleChange, QEvent.Show) and watched.isWidgetType():
             try:
                 restyle(watched)
@@ -88,7 +97,10 @@ def apply(preferences):
     if qt.styleSheet() != style:  # setting it again repolishes every widget for nothing
         qt.setStyleSheet(style)
     install()
+    from Interface import rail
     for widget in qt.allWidgets():
+        if widget.property('glyph'):
+            rail.redraw(widget)
         if widget.isVisible():  # hidden ones get the theme when they are shown
             restyle(widget)
             tint(widget)

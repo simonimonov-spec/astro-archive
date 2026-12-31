@@ -68,11 +68,27 @@ def ratio(source):
     return found if found < LEAST else 1
 
 
+def _same(packed, header, data):
+    """The compressed file gives exactly these pixels and this header."""
+    import numpy as np
+    from astropy.io import fits
+    with fits.open(packed, memmap=False) as hdus:
+        again = hdus[1]
+        return _cards(again.header) == _cards(header) and again.data.dtype == data.dtype and np.array_equal(again.data, data)
+
+
+def holds(packed, source):
+    """True when the compressed file ``packed`` was made of the frame ``source``, or of a copy of it."""
+    from astropy.io import fits
+    with fits.open(source, memmap=False) as hdus:
+        image = _image(hdus)
+        return _same(packed, image.header.copy(), image.data)
+
+
 def pack_file(source, folder=None):
     """Write the compressed copy of ``source`` under a hidden temporary name in its folder and return
     that path. The copy is read back and must give the same pixels and the same header; otherwise it
     is removed and ValueError says why. ``source`` is only read."""
-    import numpy as np
     from astropy.io import fits
     source = Path(source)
     temporary = Path(folder or source.parent) / f'.{uuid.uuid4().hex}.partial'
@@ -83,11 +99,8 @@ def pack_file(source, folder=None):
             fits.HDUList([fits.PrimaryHDU(), fits.CompImageHDU(data, header, compression_type='RICE_1')]).writeto(temporary)
         with temporary.open('r+b') as stream:
             os.fsync(stream.fileno())
-        with fits.open(temporary, memmap=False) as hdus:
-            again = hdus[1]
-            cards = _cards(again.header)
-            if again.data.dtype != data.dtype or not np.array_equal(again.data, data) or cards != _cards(header):
-                raise ValueError('Компресираното копие не съвпада с кадъра. Оригиналът е запазен.')
+        if not _same(temporary, header, data):
+            raise ValueError('Компресираното копие не съвпада с кадъра. Оригиналът е запазен.')
         if temporary.stat().st_size > LEAST * source.stat().st_size:  # e.g. 12-bit cameras through NINA: 3 %
             raise ValueError('Кадърът почти не се смалява, затова остава както е.')
         shutil.copystat(source, temporary)

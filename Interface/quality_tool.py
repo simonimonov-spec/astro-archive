@@ -1,32 +1,36 @@
 """The "Качество на кадрите" tool, laid out as PixInsight's SubframeSelector (chosen variant 2).
 
-Left: every setting in sections (data and star detection, shown data, chart and table,
-inspection and selection, plugins, finish). Right: the chart over the full table.
+Left: a rail with everything that can be done, beside it a column with the settings only (the frames,
+the chart, what is shown, the plugins, the star detection). Right: the chart over the full table.
 It keeps every function of the Beta 1.4 tool except the coverage, which is a tool of its own.
 It opens only as a window in the work area. "Най-лошите" opens the first of the worst frames
 in the work area with buttons to step through them; the chart rings the frame that is open.
 Analyses are saved into the archive made from the "Анализи" template.
 """
 from __future__ import annotations
-import copy, json, math, time
+import calendar, copy, json, math, time
 from pathlib import Path
 from PySide6.QtCore import QSize, QBuffer, QEasingCurve, QIODevice, QPropertyAnimation, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar, QPushButton, QRadioButton,
-                               QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 from Backend.Analysis import saved
+from Interface import icons, theme
+from Interface.fields import Fields, fill, headed
 from Interface.quality_chart import NIGHT_COLOURS, QualityChart, score_colour
-from Interface.worker import background
-from Interface.frame import NoWheel, ToolHeader
-from Interface import theme
+from Interface.worker import background, frame_path
+from Interface.frame import ToolHeader, held
+from Interface.rail import Rail
 
 # key, label, shown without "Разширени показатели" (the Beta 1.4 glossary)
 METRICS = [('fwhm', 'FWHM X [px]', True), ('fwhmY', 'FWHM Y [px]', True), ('roundness', 'Кръглост', True),
            ('stars', 'Брой звезди', True), ('background', 'Фон', True), ('weightedFwhm', 'wFWHM [px]', True),
            ('shiftX', 'X Position [px]', True), ('shiftY', 'Y Position [px]', True), ('hfr', 'HFR [px]', False),
            ('eccentricity', 'Ексцентрицитет', False), ('noise', 'Шум', False), ('peakSnr', 'Пиков SNR', False)]
+STYLE = 'QWidget#qualitytool{background:#1e1e1e}'
+KINDS = (('fwhm', 'fwhmY', 'weightedFwhm', 'hfr', 'roundness', 'eccentricity'), ('stars', 'peakSnr', 'background', 'noise'), ('shiftX', 'shiftY'))  # in the list: the stars' shape, the light, the place
 WIDTHS = {'fwhm', 'fwhmY', 'hfr', 'weightedFwhm'}  # shown in arcseconds when asked
 X_AXES = [('frameIndex', 'Кадър'), ('observed', 'Време')] + [(k, l) for k, l, _ in METRICS]
 COLOURS = [('plot', 'Стандартна крива'), ('classic', 'По стандартна оценка'), ('night', 'По вечер')]
@@ -96,18 +100,6 @@ def bulgarian(box):
     return box
 
 
-def section(title):
-    box = QFrame()
-    box.setObjectName('qsection')
-    lay = QVBoxLayout(box)
-    lay.setContentsMargins(8, 6, 8, 8)
-    lay.setSpacing(4)
-    head = QLabel(title)
-    head.setObjectName('qhead')
-    lay.addWidget(head)
-    return box, lay
-
-
 def small(text, tip=''):
     b = QPushButton(text)
     b.setToolTip(tip or text)
@@ -115,17 +107,17 @@ def small(text, tip=''):
     return b
 
 
-def flow(*buttons):
-    grid = QGridLayout()
-    grid.setSpacing(4)
-    for i, b in enumerate(buttons):
-        grid.addWidget(b, i // 2, i % 2)
-    return grid
-
-
 class QualityTable(QTableWidget):
+    """The frames under the chart. The frame shown elsewhere is a blue row; pointing at another one, choosing a row
+    or a new decision draws only the rows it is about."""
+    picked = Signal(list)  # the ids of the rows the user chose
+    HERE = QColor('#15539e')
+
     def __init__(self):
         super().__init__()
+        self.cells, self.at, self.here = None, {}, None
+        self.setWordWrap(False)  # names and dates in one line, never cut at a space
+        self.itemSelectionChanged.connect(lambda: self.picked.emit(self.chosen()))
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.verticalHeader().hide()
@@ -133,154 +125,102 @@ class QualityTable(QTableWidget):
         self.setAlternatingRowColors(True)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
 
+    def fill(self, heads, rows, cells):
+        """``cells(row)``: (text, colour or None) for each of the ``heads``."""
+        self.blockSignals(True)
+        self.setUpdatesEnabled(False)
+        self.clear()
+        self.cells, self.at = cells, {r['id']: i for i, r in enumerate(rows)}
+        self.setColumnCount(len(heads))
+        self.setHorizontalHeaderLabels(heads)
+        self.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            for j, (text, colour) in enumerate(cells(r)):
+                item = QTableWidgetItem(text)
+                item.setData(Qt.UserRole, r['id'])
+                if colour:
+                    item.setForeground(QColor(colour))
+                self.setItem(i, j, item)
+        self._paint(self.here, True)
+        self.resizeColumnsToContents()
+        for j in range(1, len(heads)):
+            self.setColumnWidth(j, self.columnWidth(j) + 14)  # the style's own margins are not counted by Qt
+        self.setUpdatesEnabled(True)
+        self.blockSignals(False)
+
+    def redraw(self, rows):
+        """The same frames with other values."""
+        self.blockSignals(True)
+        for r in rows:
+            i = self.at.get(r['id'])
+            for j, (text, colour) in enumerate(self.cells(r) if i is not None else ()):
+                item = self.item(i, j)
+                item.setText(text)
+                item.setData(Qt.ForegroundRole, QColor(colour) if colour else None)
+        self.blockSignals(False)
+        self.viewport().update()
+
+    def _paint(self, ident, on):
+        i = self.at.get(ident)
+        for j in range(self.columnCount() if i is not None else 0):
+            self.item(i, j).setData(Qt.BackgroundRole, self.HERE if on else None)
+
+    def point(self, ident):
+        """The frame that is shown elsewhere (None: no more)."""
+        if ident == self.here:
+            return
+        self.blockSignals(True)
+        self._paint(self.here, False)
+        self.here = ident
+        self._paint(ident, True)
+        self.blockSignals(False)
+        if ident in self.at:
+            self.scrollTo(self.model().index(self.at[ident], 0))
+        self.viewport().update()
+
+    def choose(self, ids):
+        """These rows are chosen, not by the user."""
+        from PySide6.QtCore import QItemSelection, QItemSelectionModel
+        rows, model = [self.at[i] for i in ids if i in self.at], self.model()
+        chosen = QItemSelection()
+        for i in rows:
+            chosen.select(model.index(i, 0), model.index(i, max(0, self.columnCount() - 1)))
+        self.blockSignals(True)
+        self.selectionModel().select(chosen, QItemSelectionModel.ClearAndSelect)
+        if rows:
+            self.selectionModel().setCurrentIndex(model.index(rows[0], 0), QItemSelectionModel.NoUpdate)
+        self.blockSignals(False)
+        if rows:
+            self.scrollTo(model.index(rows[0], 0))
+        self.viewport().update()
+
+    def chosen(self):
+        return [self.item(i.row(), 0).data(Qt.UserRole) for i in self.selectionModel().selectedRows()]
+
 
 class QualityTool(QWidget):
     """The tool. `openFrames(ids, current id, label)` asks the work area to show frames with stepping."""
     openFrames = Signal(list, str, str)
     status = Signal(str)
+    picked, changed = Signal(str), Signal()  # for the quick view that is linked: a frame was chosen; other rows, colours or a filter
+    title = 'Качество на кадрите'
+    NARROW = Rail.WIDTH + 250  # the window before there are data: the rail and the column
 
     def __init__(self, app, history, parent=None):
         super().__init__(parent)
+        from Interface.plugin_ui import events
         self.setObjectName('qualitytool')
         self.setAttribute(Qt.WA_StyledBackground)
         self.app, self.history = app, history
         self.ids, self.report, self.scores, self.chosen = [], None, {}, set()
         self.compare_report, self.task, self.inspecting = None, None, []
         self.config = self._read('python.analysis.qualityConfig', {}).get('config') or dict(threshold=20, weights={})
-        self.setStyleSheet('QWidget#toolheader{background:#2d2d2d;border-bottom:1px solid #3a3a3a} QWidget#qleft{background:#252525} QScrollArea{background:#252525;border:none} QFrame#qsection{border-bottom:1px solid #3a3a3a} QLabel#qhead{font-weight:600;color:#cccccc} QLabel#qhead:disabled{color:#5f5f5f} QWidget#qualitytool{background:#1e1e1e} QComboBox,QSpinBox,QDoubleSpinBox{background:#2a2a2a;'
-                           'border:1px solid #3a3a3a;border-radius:4px;padding:1px 4px}')
-
-        left = QWidget()
-        left.setObjectName('qleft')  # a bare rule would also paint every button in the column
-        col = QVBoxLayout(left)
-        col.setContentsMargins(0, 0, 0, 0)
-        col.setSpacing(0)
-        self.header = ToolHeader('Качество на кадрите')
-
-        # 1. Data: what is chosen in the archive (frames or stacks is found by itself) and "Измери"
-        box, lay = section('Данни')
-        self.files = QLabel('Избери кадри или стакове в архива.')
-        self.files.setObjectName('muted')
-        self.files.setWordWrap(True)
-        self.b_run = QPushButton('Измери')
-        self.b_run.setObjectName('accent')
-        self.b_open = small('Отвори запазен…', 'Анализ, запазен за по-късно в програмата')
-        self.progress = QProgressBar()
-        self.progress.hide()
-        self.phase = QLabel('')
-        self.phase.setObjectName('muted')
-        self.phase.setWordWrap(True)
-        self.phase.hide()  # shown only while measuring or after a problem
-        for w in (self.files, self.b_run, self.b_open, self.progress, self.phase):
-            lay.addWidget(w)
-        col.addWidget(box)
-
-        # 2. Saving: one button; a small window asks where
-        self.save_box, lay = section('Запазване')
-        self.b_save = small('Запази…', 'В архива „Анализи“, за по-късно в програмата или във файл')
-        lay.addWidget(self.b_save)
-        col.addWidget(self.save_box)
-
-        # 3. Chart and table: hidden until there are data, then it slides open
-        self.chart_box, lay = section('Диаграма и таблица')
-        form = QFormLayout()
-        form.setSpacing(3)
-        self.scope_object, self.scope_night = QComboBox(), QComboBox()
-        self.x_axis, self.y_axis, self.colours, self.units = QComboBox(), QComboBox(), QComboBox(), QComboBox()
-        for key, label in X_AXES:
-            self.x_axis.addItem(label, key)
-        for key, label, _ in METRICS:
-            self.y_axis.addItem(label, key)
-        self.units.addItem('Пиксели [px]', 'px')
-        self.units.addItem('Дъгови секунди [″]', 'arcsec')
-        for label, w in (('Обект', self.scope_object), ('Вечер', self.scope_night), ('Ос X', self.x_axis), ('Ос Y', self.y_axis),
-                         ('Оцветяване', self.colours), ('FWHM / HFR', self.units)):
-            form.addRow(label, w)
-        lay.addLayout(form)
-        self.show_excluded = QCheckBox('Изключените бледо')
-        self.show_excluded.setToolTip('Покажи изключените като полупрозрачни точки')
-        self.sorted = QCheckBox('Подредени · зелена крива')
-        self.sorted.setToolTip('Подредени стойности · зелена крива')
-        self.marks = QCheckBox('Маркери за предупреждения')
-        self.advanced = QCheckBox('Разширени показатели')
-        self.advanced.setToolTip('Разширени показатели в таблицата')
-        for c in (self.show_excluded, self.sorted, self.marks):
-            c.setChecked(True)
-        for c in (self.show_excluded, self.sorted, self.marks, self.advanced):
-            lay.addWidget(c)
-        self.advanced.setChecked(bool(((app.settings.value.get('preferences') or {}).get('customization') or {}).get('qualityExtended')))  # Settings → Изглед
-        self.b_compare = small('Сравни с…', 'Насложи запазен анализ върху диаграмата')
-        lay.addWidget(self.b_compare)
-        col.addWidget(self.chart_box)
-        self.chart_box.setMaximumHeight(0)  # opened by an animation when data arrive
-        self.chart_box.hide()
-
-        # 4. Inspection and selection
-        self.inspect_box, lay = section('Инспекция и подбор')
-        self.b_worst = small('Най-лошите', 'Избира кадрите със стандартно предупреждение и отваря първия')
-        self.b_inspect = small('Преглед', 'Преглед на избраните')
-        self.b_exclude = small('Изключи', 'Изключи маркираните')
-        self.b_restore = small('Върни…', 'Всички изключени от този анализ, независимо от показаната вечер')
-        self.b_gallery = small('▧ Всички кадри', 'Всички анализирани кадри, включително изключените')
-        self.b_noise = small('Карта на шума', 'Само за стакове')
-        self.b_worst.setObjectName('accent')
-        lay.addLayout(flow(self.b_worst, self.b_inspect, self.b_exclude, self.b_restore, self.b_gallery, self.b_noise))
-        self.count = QLabel('')
-        self.count.setObjectName('muted')
-        lay.addWidget(self.count)
-        self.b_keep = small('Запази избраните файлове', 'Одобрените остават; само ръчно изключените отиват в кошчето след потвърждение')
-        lay.addWidget(self.b_keep)
-        col.addWidget(self.inspect_box)
-
-        self.plugin_box, self.plugin_lay = section('Плъгини')
-        col.addWidget(self.plugin_box)
-
-        # 5. Star detection (the threshold and the other settings, as before)
-        self.detect_box, lay = section('Откриване на звезди')
-        form = QFormLayout()
-        form.setSpacing(3)
-        self.sigma = self._spin(QDoubleSpinBox(), .05, 10, 1, .05)
-        self.roundness = self._spin(QDoubleSpinBox(), 0, .95, .5, .05)
-        self.radius = self._spin(QSpinBox(), 3, 20, 5, 1)
-        self.max_stars = self._spin(QSpinBox(), 20, 2000, 2000, 20)
-        for label, w in (('Праг · σ', self.sigma), ('Мин. кръглост', self.roundness), ('Радиус [px]', self.radius), ('Макс. звезди', self.max_stars)):
-            form.addRow(label, w)
-        lay.addLayout(form)
-        hint = QLabel('Оригинални пиксели · Gaussian PSF')
-        hint.setObjectName('muted')
-        self.force = QCheckBox('Преизчисли запазените')
-        self.force.setToolTip('Преизчисли запазените измервания')
-        lay.addWidget(hint)
-        lay.addWidget(self.force)
-        col.addWidget(self.detect_box)
-        col.addStretch(1)
-        for combo in left.findChildren(QComboBox):  # never wider than the column: long names are cut, not the column
-            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            combo.setMinimumContentsLength(8)
-        for check in left.findChildren(QCheckBox) + left.findChildren(QLabel):
-            check.setMinimumWidth(0)
-        self._no_wheel = NoWheel(self)  # scrolling the column never changes a list or a number by accident
-        for w in left.findChildren(QComboBox) + left.findChildren(QDoubleSpinBox) + left.findChildren(QSpinBox):
-            w.setFocusPolicy(Qt.StrongFocus)
-            w.installEventFilter(self._no_wheel)
-        scroll = QScrollArea()
-        scroll.setWidget(left)
-        scroll.setWidgetResizable(True)
-        column = QWidget()  # the header stays on top while the settings scroll under it
-        column.setFixedWidth(250)
-        stack = QVBoxLayout(column)
-        stack.setContentsMargins(0, 0, 0, 0)
-        stack.setSpacing(0)
-        stack.addWidget(self.header)
-        stack.addWidget(scroll, 1)
-        left.setMaximumWidth(250 - 12)  # fits the column, so it never slides sideways and cuts the left edge
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.verticalScrollBar().setStyleSheet('QScrollBar:vertical{background:#252525;width:8px;border:none}'
-                                                 'QScrollBar::handle:vertical{background:#4a4a4a;border-radius:4px;min-height:24px}'
-                                                 'QScrollBar::add-page,QScrollBar::sub-page{background:#252525}'
-                                                 'QScrollBar::add-line,QScrollBar::sub-line{height:0}')
-
+        self.setStyleSheet(STYLE)
+        self.header = ToolHeader('Качество на кадрите', 'Качество')
+        self.header.picture.hide()  # the rail beside it has the sign of the tool
+        self._rail()
+        self._column()
+        self.advanced.setChecked(bool(((app.settings.value.get('preferences') or {}).get('customization') or {}).get('qualityExtended')))  # Settings → Архиви
         self.chart = QualityChart()
         self.table = QualityTable()
         split = QSplitter(Qt.Vertical)
@@ -299,11 +239,12 @@ class QualityTool(QWidget):
         right.addWidget(line)
         right.addWidget(split, 1)
         self.right_part.hide()
-        self.wide = 980  # the window's width with the chart; remembered when the user resizes it
+        self.wide = 1042  # the window's width with the chart; remembered when the user resizes it
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
-        row.addWidget(column)
+        row.addWidget(self.rail)
+        row.addWidget(headed(self.header, self.fields))
         row.addWidget(self.right_part, 1)
 
         self.b_run.clicked.connect(self.run)
@@ -312,6 +253,7 @@ class QualityTool(QWidget):
         for c in (self.show_excluded, self.sorted, self.marks, self.advanced):
             c.toggled.connect(self.render)
         self.b_worst.clicked.connect(self.worst)
+        self.b_quick.clicked.connect(lambda: self.window().quick_view(self))
         self.b_inspect.clicked.connect(lambda: self.inspect(self.chosen_ids()))
         self.b_exclude.clicked.connect(lambda: self.decide('excluded', self.chosen_ids()))
         self.b_restore.clicked.connect(self.restore)
@@ -319,14 +261,16 @@ class QualityTool(QWidget):
         self.b_noise.clicked.connect(self.noise)
         self.b_save.clicked.connect(self.save)
         self.b_keep.clicked.connect(self.keep)
-        for b, fill in ((self.b_open, self._saved_menu), (self.b_compare, self._compare_menu)):
+        for b, rows in ((self.b_open, self._saved_menu), (self.b_compare, self._compare_menu)):
+            b.setPopupMode(QToolButton.InstantPopup)
             b.setMenu(QMenu(b))
-            b.menu().aboutToShow.connect(lambda b=b, fill=fill: fill(b.menu()))
+            b.menu().aboutToShow.connect(lambda b=b, rows=rows: rows(b.menu()))
         self.chart.clicked.connect(self._click)
         self.chart.selected.connect(self._box)
         self.chart.opened.connect(lambda ident: self.inspect([ident], ident))
         self.chart.menu.connect(self._chart_menu)
-        self.table.itemSelectionChanged.connect(self._table_selection)
+        self.table.picked.connect(self._table_selection)
+        events(app).decided.connect(self._decided)
         self.table.cellDoubleClicked.connect(lambda row, _: self.inspect([self.table.item(row, 1).data(Qt.UserRole)]))
         self.table.customContextMenuRequested.connect(lambda pos: self._chart_menu(self.table.viewport().mapToGlobal(pos), None))
         self._fill_colours()
@@ -334,6 +278,67 @@ class QualityTool(QWidget):
         self.b_noise.hide()
         self.set_files([])
         self.render()
+
+    def _rail(self):
+        """What is done: measured, kept and compared, looked at, chosen, finished."""
+        add, line = (rail := Rail(self.header.icon)).add, rail.line
+        self.rail = rail
+        self.b_run = add('measure', 'Измери', 'Измерва избраните в архива кадри или стакове', blue=True)
+        line()
+        self.b_open = add('open', 'Отвори', 'Отвори запазен анализ')
+        self.b_save = add('save', 'Запази', 'Запази анализа: в архива „Анализи“, за по-късно в програмата или във файл')
+        self.b_compare = add('compare', 'Сравни', 'Сравни: насложи запазен анализ върху диаграмата')
+        line()
+        self.b_quick = add(icons.tool_icon('Бърз преглед', 20), 'Филм', 'Бърз преглед: кадрите един след друг, като филм. Избраният тук кадър се показва там, и обратно')
+        self.b_worst = add('worst', 'Лошите', 'Най-лошите: избира кадрите със стандартно предупреждение и отваря първия')
+        self.b_inspect = add('eye', 'Преглед', 'Преглед на избраните')
+        self.b_gallery = add('grid', 'Всички', 'Всички анализирани кадри, включително изключените')
+        self.b_noise = add('hist', 'Шум', 'Карта на шума, само за стакове')
+        line()
+        self.b_exclude = add('out', 'Изключи', 'Изключи избраните', colour=icons.RED)
+        self.b_restore = add('restore', 'Върни', 'Върни изключените: всички от този анализ, независимо от показаната вечер')
+        line()
+        self.b_keep = add('keep', 'Приключи', 'Запази избраните файлове: одобрените остават; само ръчно изключените отиват в кошчето след потвърждение')
+
+    def _column(self):
+        page = self.fields = Fields(names=54)
+        self.files, self.progress, self.phase = QLabel(), QProgressBar(), QLabel()
+        self.progress.hide()
+        page.section('Кадри').note(self.files).put(self.progress).note(self.phase)
+        self.phase.hide()  # shown only while measuring or after a problem
+        self.scope_object, self.scope_night = QComboBox(), QComboBox()
+        self.scope_box = page.section('').pick('Обект', self.scope_object).pick('Вечер', self.scope_night)
+
+        self.x_axis, self.y_axis, self.colours, self.units = QComboBox(), QComboBox(), QComboBox(), QComboBox()
+        fill(self.x_axis, X_AXES)
+        fill(self.y_axis, [(key, label) for key, label, _ in METRICS], KINDS)
+        fill(self.units, (('px', 'Пиксели [px]'), ('arcsec', 'Дъгови секунди [″]')))
+        self.units.setToolTip('В какво са FWHM, HFR и wFWHM')
+        self.chart_box = page.section('Диаграма').pick('Ос X', self.x_axis).pick('Ос Y', self.y_axis).pick('Цвят', self.colours).pick('Единица', self.units)
+
+        self.show_excluded, self.sorted = QCheckBox('Изключените, бледо'), QCheckBox('Подредени · зелена крива')
+        self.marks, self.advanced = QCheckBox('Знаци за предупреждения'), QCheckBox('Всички показатели')
+        for c in (self.show_excluded, self.sorted, self.marks):
+            c.setChecked(True)
+        self.show_box = page.section('Покажи').tick(self.show_excluded, tip='Покажи изключените като полупрозрачни точки')
+        self.show_box.tick(self.sorted, tip='Подредени стойности · зелена крива').tick(self.marks).tick(self.advanced, tip='Разширени показатели в таблицата')
+        for box in self.shown_with_data():  # opened by an animation when data arrive
+            box.setMaximumHeight(0)
+            box.hide()
+
+        self.plugin_box = page.section('Плъгини')
+        self.plugin_lay = self.plugin_box.rows
+
+        # Star detection: rarely changed, so it is folded and says its two main numbers
+        self.sigma, self.roundness = self._spin(QDoubleSpinBox(), .05, 10, 1, .05), self._spin(QDoubleSpinBox(), 0, .95, .5, .05)
+        self.radius, self.max_stars = self._spin(QSpinBox(), 3, 20, 5, 1), self._spin(QSpinBox(), 20, 2000, 2000, 20)
+        self.force = QCheckBox('Преизчисли запазените')
+        self.detect_box = page.section('Откриване на звезди', lambda: f'σ {self.sigma.text()} · {self.radius.text()} px')
+        self.detect_box.num('Праг · σ', self.sigma).num('Най-малка кръглост', self.roundness).num('Радиус, px', self.radius).num('Най-много звезди', self.max_stars)
+        self.detect_box.tick(self.force, tip='Преизчисли запазените измервания').note('Оригинални пиксели · Gaussian PSF')
+
+    def shown_with_data(self):
+        return self.scope_box, self.chart_box, self.show_box
 
     # Helpers
     def _read(self, method, p):
@@ -344,7 +349,6 @@ class QualityTool(QWidget):
 
     @staticmethod
     def _spin(w, low, high, value, step):
-        w.setButtonSymbols(QSpinBox.NoButtons)  # the arrows drew as empty boxes; typing (or the wheel once clicked) changes it
         w.setRange(low, high)
         w.setSingleStep(step)
         w.setValue(value)
@@ -352,10 +356,16 @@ class QualityTool(QWidget):
 
     def set_files(self, ids):
         self.ids = list(ids)
-        kind = self.kind_of(self.ids)
-        self.files.setText(f"{len(self.ids)} {'стака' if kind == 'stacks' else 'кадъра'} от архива" if self.ids
-                           else 'Избери кадри или стакове в архива.')
-        self.render()
+        self.kind = self.kind_of(self.ids)
+        self._count()
+        self._states()
+
+    def _count(self):
+        """How many frames are chosen in the archive, and how many of the measured ones here."""
+        self.files.setText(f"{len(self.ids)} {'стака' if self.kind == 'stacks' else 'кадъра'} от архива" + (f' · избрани: {len(self.chosen)}' if self.chosen else '')
+                           if self.ids else f'Избрани: {len(self.chosen)}' if self.chosen else 'Избери кадри или стакове в архива.')
+        for b in (self.b_inspect, self.b_exclude):
+            b.setEnabled(bool(self.report and self.chosen))
 
     def kind_of(self, ids):
         """Frames or stacks, found from the archives the files are in (stacks only when all are stacks)."""
@@ -375,14 +385,14 @@ class QualityTool(QWidget):
             return []
 
     def _states(self):
-        """Nothing chosen: everything under "Измери" is dimmed. Chosen but not measured: only the
-        star detection is open. Measured: everything is open, and the chart settings slide in."""
+        """Not measured yet: only „Измери“ and a saved analysis. Measured: everything, and the chart settings slide in."""
         has = bool(self.report)
         self.b_run.setEnabled(bool(self.ids) and self.task is None)
-        self.detect_box.setEnabled(bool(self.ids) or has)
-        for box in (self.save_box, self.inspect_box, self.plugin_box):
-            box.setEnabled(has)
-        self._slide(self.chart_box, has)
+        for w in (self.b_save, self.b_compare, self.b_quick, self.b_worst, self.b_gallery, self.b_noise, self.b_restore, self.b_keep, self.plugin_box):
+            w.setEnabled(has)
+        self._count()
+        for box in self.shown_with_data():
+            self._slide(box, has)
         self._open_chart(has)
 
     def _holder(self):
@@ -391,14 +401,18 @@ class QualityTool(QWidget):
 
     def _open_chart(self, show):
         """Without data the window is only the left column; with data it opens to the right, animated."""
-        if show == self.right_part.isVisible():
+        if show != self.right_part.isHidden():  # isVisible() is also false in a minimized window
             return
         holder = self._holder()
         if holder is None:
             self.right_part.setVisible(show)
             return
         frame = holder.width() - self.width()  # the window's border around the tool
-        narrow = 250 + frame
+        narrow = self.NARROW + frame
+        if own := held(holder):  # it fills the work area or a part of it: only the size it will get back changes
+            self.right_part.setVisible(show)
+            own.setWidth(max(own.width(), self.wide) if show else narrow)
+            return
         if not show:
             self.wide = max(self.wide, holder.width()) if holder.width() > narrow + 50 else self.wide
             self.right_part.hide()
@@ -406,13 +420,13 @@ class QualityTool(QWidget):
             return
         self.right_part.show()
         room = holder.parentWidget().width() - holder.x() if holder.parentWidget() else self.wide
-        target = max(narrow + 300, min(self.wide, room))
+        target = max(narrow + 300, min(self.wide, room), holder.width())
         animation = getattr(self, 'opening', None) or QPropertyAnimation(holder, b'size', self)
         self.opening = animation
         animation.stop()
         animation.setDuration(theme.duration(260))
         animation.setEasingCurve(QEasingCurve.OutCubic)
-        animation.setStartValue(QSize(narrow, holder.height()))
+        animation.setStartValue(holder.size())
         animation.setEndValue(QSize(target, max(holder.height(), 560)))
         if not getattr(self, 'opening_wired', False):
             animation.finished.connect(self._fit_in_area)
@@ -472,7 +486,7 @@ class QualityTool(QWidget):
         if key == 'observed':
             text = (row.get('meta') or {}).get('observed') or ''
             try:
-                return time.mktime(time.strptime(text[:19], '%Y-%m-%dT%H:%M:%S'))
+                return calendar.timegm(time.strptime(text[:19], '%Y-%m-%dT%H:%M:%S'))  # UTC in the file; the chart writes the clock of this computer
             except ValueError:
                 return None
         v = row.get(key)
@@ -570,12 +584,12 @@ class QualityTool(QWidget):
             return QColor('#5aa9ff')
         c = self.chart
         c.x, c.y, c.colour = (lambda r: self.value(r, x)), (lambda r: self.value(r, y)), colour
-        c.x_label, c.y_label = self.label(x), self.label(y)
+        c.x_label, c.y_label, c.x_time = self.label(x), self.label(y), x == 'observed'
         c.sorted, c.warnings, c.show_excluded, c.chosen = self.sorted.isChecked(), self.marks.isChecked(), self.show_excluded.isChecked(), self.chosen
         c.compare = self.compare_report['frames'] if self.compare_report else []
         c.set_rows(rows)
         self._table(rows)
-        self.count.setText(f'Избрани: {len(self.chosen)}' if self.chosen else '')
+        self.changed.emit()
 
     def _columns(self):
         return [(k, self.label(k)) for k, _, basic in METRICS if basic or self.advanced.isChecked()]
@@ -585,49 +599,37 @@ class QualityTool(QWidget):
         ai = any(ai_index(r) for r in rows)  # the AI columns come with the plugin that measures them
         heads = ['', '№', 'Кадър', 'Вечер', 'Подбор'] + [l for _, l in columns] + ['Ст. оценка'] + (
             ['AI индекс [%]', 'AI сравнена област [%]', 'AI референции'] if ai else []) + ['Предупреждения']
-        t = self.table
-        t.blockSignals(True)
-        t.clear()
-        t.setColumnCount(len(heads))
-        t.setHorizontalHeaderLabels(heads)
-        t.setRowCount(len(rows))
-        for i, r in enumerate(rows):
+        def cells(r):
             index = ai_index(r)
-            cells = ['✓' if r.get('decision') != 'excluded' else '✕', str(r.get('frameIndex', '')), r.get('name', ''), (r.get('meta') or {}).get('night', ''),
+            texts = ['✓' if r.get('decision') != 'excluded' else '✕', str(r.get('frameIndex', '')), r.get('name', ''), (r.get('meta') or {}).get('night', ''),
                      DECISION.get(r.get('decision'), 'Одобрен')] + [number(self.value(r, k), 0 if k in COUNTS else 2) for k, _ in columns] + [
                      number(r.get('classicQuality'), 1)] + ([number(index.get('quality'), 1), number(index.get('coverage'), 1), str(index.get('references', '—'))]
                      if ai else []) + [' · '.join(w.get('message', '') for w in r.get('warnings') or [])]
-            colour = QColor('#e07070') if r.get('decision') == 'excluded' else QColor('#e0b050') if r.get('standardStatus') == 'review' else None
-            for j, text in enumerate(cells):
-                item = QTableWidgetItem(text)
-                item.setData(Qt.UserRole, r['id'])
-                if colour:
-                    item.setForeground(colour)
-                t.setItem(i, j, item)
-            if r['id'] in self.chosen:
-                t.selectRow(i) if len(self.chosen) == 1 else None
-        if self.chart.current:
-            for i, r in enumerate(rows):
-                if r['id'] == self.chart.current:
-                    for j in range(t.columnCount()):
-                        t.item(i, j).setBackground(QColor('#15539e'))
-        t.resizeColumnsToContents()
-        t.blockSignals(False)
+            colour = '#e07070' if r.get('decision') == 'excluded' else '#e0b050' if r.get('standardStatus') == 'review' else None
+            return [(text, colour) for text in texts]
+        self.table.fill(heads, rows, cells)
+        self.table.choose(self.chosen)
 
     # Choosing
+    def _choose(self, ids):
+        """These frames are chosen: rows of the table and points with a white ring."""
+        self.chosen = set(ids)
+        self.chart.ring(self.chart.current, self.chosen)
+        self._count()
+
     def _click(self, ident):
-        self.chosen = {ident}
-        self.render()
+        self._choose([ident])
+        self.table.choose([ident])
+        self.picked.emit(ident)
 
     def _box(self, ids):
-        self.chosen = set(ids)
-        self.render()
+        self._choose(ids)
+        self.table.choose(ids)
 
-    def _table_selection(self):
-        self.chosen = {self.table.item(i.row(), 1).data(Qt.UserRole) for i in self.table.selectionModel().selectedRows()}
-        self.chart.chosen = self.chosen
-        self.chart.update()
-        self.count.setText(f'Избрани: {len(self.chosen)}' if self.chosen else '')
+    def _table_selection(self, ids):
+        self._choose(ids)
+        if len(ids) == 1:
+            self.picked.emit(ids[0])
 
     def _chart_menu(self, where, ident):
         m = QMenu(self)
@@ -648,7 +650,22 @@ class QualityTool(QWidget):
         m.exec(where)
 
     # Decisions (back/forward undo them)
+    def _decided(self, ids, decision):
+        """The choice was changed, here or in another tool."""
+        try:
+            wanted = set(ids)
+            rows = [r for r in self.frames() if r['id'] in wanted]
+            for r in rows:
+                r['decision'] = decision
+            if rows:
+                self.table.redraw(rows)
+                self.chart.update()
+                self.changed.emit()
+        except RuntimeError:  # the tool was closed
+            pass
+
     def decide(self, decision, ids, record=True):
+        from Interface.plugin_ui import events
         ids = [i for i in ids if i]
         if not ids:
             return
@@ -659,10 +676,7 @@ class QualityTool(QWidget):
                 groups.setdefault(value(i), []).append(i)
             for d, chunk in groups.items():
                 self.app.call('python.archive.decide', dict(ids=chunk, decision=d))
-                for r in self.frames():
-                    if r['id'] in chunk:
-                        r['decision'] = d
-            self.render()
+            events(self.app).poll()  # this and every other open tool show it now
         try:
             apply(lambda i: decision)
         except Exception as error:
@@ -739,12 +753,40 @@ class QualityTool(QWidget):
             self.openFrames.emit(ids, current or ids[0], label)
 
     def mark(self, ident):
-        """The frame open in the work area: ringed on the chart and blue in the table."""
-        self.chart.current = ident
-        self.render()
+        """The frame open in the work area: ringed on the chart and blue in the table. When one frame or none was
+        chosen here, it is the chosen one now; a chosen group stays."""
+        self.chart.ring(ident, self.chosen)
+        self.table.point(ident)
+        if ident and len(self.chosen) < 2 and ident in self.table.at:
+            self._choose([ident])
+            self.table.choose([ident])
 
     def row(self, ident):
         return next((r for r in self.frames() if r['id'] == ident), None)
+
+    # For the quick view that is linked (Interface/blink_tool.py)
+    def frame_ids(self):
+        return [r['id'] for r in self.frames()], [r['id'] for r in self.scoped()]
+
+    def current_frame(self):
+        return self.chart.current or next(iter(self.chosen_ids()), None)
+
+    def bar_word(self):
+        return self.chart.y_label
+
+    def frame_bar(self, ident):
+        r = self._by_id().get(ident)
+        return (self.chart.y(r), self.chart.colour(r)) if r else (None, '#5d6b7a')
+
+    def frame_note(self, ident):
+        r = self._by_id().get(ident)
+        return f"Оценка  {number(r.get('classicQuality'), 0)}" if r else ''
+
+    def _by_id(self):
+        frames = self.frames()
+        if getattr(self, 'found', (None,))[0] is not frames:
+            self.found = frames, {r['id']: r for r in frames}
+        return self.found[1]
 
     def gallery(self):
         d = QDialog(self)
@@ -799,9 +841,9 @@ class QualityTool(QWidget):
     # Plugins
     def _plugins(self):
         """The plugins' fields for the analysis (analysis-tools), each in the "Плъгини" section."""
-        from Interface.plugin_ui import PluginForm, approved, context_for, events
-        while self.plugin_lay.count() > 1:  # keeps the section's heading
-            item = self.plugin_lay.takeAt(1)
+        from Interface.plugin_ui import PluginColumn, approved, context_for, events
+        while self.plugin_lay.count():
+            item = self.plugin_lay.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
         found = approved(self.app, 'analysis-tools')
@@ -809,8 +851,7 @@ class QualityTool(QWidget):
             head = QLabel(c.get('title') or p['name'])
             head.setObjectName('muted')
             head.setWordWrap(True)
-            form = PluginForm(self.app, p['id'], c['id'], lambda p=p: context_for(p, None, self.chosen_ids() or self.ids))
-            form.narrow = True
+            form = PluginColumn(self.app, p['id'], c['id'], lambda p=p: context_for(p, None, self.chosen_ids() or self.ids))
             form.render(c.get('elements', []))
             def changed(item, form=form, p=p, c=c):
                 try:
@@ -846,6 +887,8 @@ class QualityTool(QWidget):
             if self.report and e['id'] == self.report.get('id'):
                 continue
             m.addAction(e['name'], lambda e=e: self._compare(e['id']))
+        if m.isEmpty():
+            m.addAction('Няма запазени анализи').setEnabled(False)
 
     def _load(self, ident):
         try:
@@ -899,7 +942,7 @@ class QualityTool(QWidget):
         paths = {}
         for r in report['frames']:
             try:
-                paths[r['id']] = str(self.app.catalog.path(r['id']))
+                paths[r['id']] = str(frame_path(self.app.catalog, r['id']))
             except Exception:
                 pass
         chart = self.chart_png()
@@ -1116,29 +1159,18 @@ class SavedAnalysis(QWidget):
             if mode == 'night' else (lambda r: QColor('#5aa9ff'))
         c.set_rows(self.report['frames'])
         heads = ['', '№', 'Кадър', 'Вечер', 'Подбор'] + [l for _, l, b in METRICS if b] + ['Ст. оценка', 'Предупреждения']
-        t = self.table
-        t.clear()
-        t.setColumnCount(len(heads))
-        t.setHorizontalHeaderLabels(heads)
-        t.setRowCount(len(self.report['frames']))
-        for i, r in enumerate(self.report['frames']):
-            cells = ['✓' if r.get('decision') != 'excluded' else '✕', str(r.get('frameIndex', '')), r.get('name', ''), (r.get('meta') or {}).get('night', ''),
+        def cells(r):
+            texts = ['✓' if r.get('decision') != 'excluded' else '✕', str(r.get('frameIndex', '')), r.get('name', ''), (r.get('meta') or {}).get('night', ''),
                      DECISION.get(r.get('decision'), 'Одобрен')] + [number(r.get(k), 0 if k in COUNTS else 2) for k, _, b in METRICS if b] + [
                      number(r.get('classicQuality'), 1), ' · '.join(w.get('message', '') for w in r.get('warnings') or [])]
-            for j, text in enumerate(cells):
-                item = QTableWidgetItem(text)
-                item.setData(Qt.UserRole, r['id'])
-                if r.get('decision') == 'excluded':
-                    item.setForeground(QColor('#e07070'))
-                t.setItem(i, j, item)
-        t.resizeColumnsToContents()
+            return [(text, '#e07070' if r.get('decision') == 'excluded' else None) for text in texts]
+        self.table.fill(heads, self.report['frames'], cells)
 
     def row(self, ident):
         return next((r for r in self.report['frames'] if r['id'] == ident), None)
 
     def mark(self, ident):
-        self.chart.current = ident
-        self.chart.update()
+        self.chart.ring(ident, self.chart.chosen)
 
     def _csv(self):
         target, _ = QFileDialog.getSaveFileName(self, 'Изнеси', self.path.with_suffix('.csv').name, '*.csv')

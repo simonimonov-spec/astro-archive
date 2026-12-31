@@ -1,10 +1,10 @@
 """Groups (the former "projects"), in the right-hand panel: cards, tree, or a dashboard."""
 from __future__ import annotations
 from PySide6.QtCore import Qt, Signal, QTimer
-from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton,
+from PySide6.QtWidgets import (QComboBox, QFrame, QHBoxLayout, QLabel, QMenu, QProgressBar,
                                QScrollArea, QStackedWidget, QToolButton, QTreeWidgetItem, QVBoxLayout, QWidget)
 from Interface import theme
-from Interface.archive_panel import flat
+from Interface.rail import button, main, plain, quiet
 from Interface.worker import background
 
 VIEWS = [('cards', 'Карти'), ('tree', 'Дърво'), ('board', 'Табло')]
@@ -25,7 +25,7 @@ class GroupsPanel(QWidget):
         top.setContentsMargins(8, 6, 8, 4)
         title = QLabel('Групи')
         title.setObjectName('title')
-        self.b_view = flat('☰ Преглед ▾')
+        self.b_view = plain(QToolButton(), 'view', 'Преглед')
         self.b_view.setPopupMode(QToolButton.InstantPopup)
         menu = QMenu(self)
         for key, label in VIEWS:
@@ -33,13 +33,10 @@ class GroupsPanel(QWidget):
             a.setCheckable(True)
             a.setData(key)
         self.b_view.setMenu(menu)
-        new = QPushButton('+ Нова група')
-        new.setObjectName('accent')
-        new.clicked.connect(self.new_group)
+        new = button(main, 'plus', 'Нова група', run=self.new_group, height=28)
         top.addWidget(title, 1)
         from Interface.group_projects import open_project,resume_project
-        project = QToolButton()
-        project.setText('Проекти ▾')
+        project = plain(QToolButton(), 'open', 'Проекти')
         project.setPopupMode(QToolButton.InstantPopup)
         project_menu = QMenu(project)
         project_menu.addAction('Внеси проект…',lambda:open_project(self))
@@ -48,9 +45,7 @@ class GroupsPanel(QWidget):
         project.setMenu(project_menu)
         top.addWidget(project)
         from Interface.trash_dialog import show_trash
-        bin_button = QPushButton('Кошче')
-        bin_button.clicked.connect(lambda:show_trash(self))
-        top.addWidget(bin_button)
+        top.addWidget(button(plain, 'trash', tip='Кошче', run=lambda: show_trash(self)))
         top.addWidget(self.b_view)
         top.addWidget(new)
 
@@ -172,9 +167,7 @@ class GroupsPanel(QWidget):
                 bar.setFixedHeight(5)
                 col.addWidget(bar)
             if on:
-                enter = QPushButton('Отвори групата →')
-                enter.clicked.connect(lambda _=False, i=plan['id']: self._open_plan(i))
-                col.addWidget(enter)
+                col.addWidget(button(quiet, 'right', 'Отвори', 'Отвори групата', lambda i=plan['id']: self._open_plan(i)), 0, Qt.AlignHCenter)
             card.setToolTip('Двоен клик отваря групата')
             card.mousePressEvent = lambda e, i=plan['id']: self._select(i)
             card.mouseDoubleClickEvent = lambda e, i=plan['id']: self._open_plan(i)

@@ -1,4 +1,4 @@
-"""An archive image in the work area, with small borderless coloured buttons on its right.
+"""An archive image in the work area, with a rail of buttons at its left.
 
 Laid out as in PixInsight (chosen variant 2): the frame's data sit in a small see-through
 box at the top left of the picture, the histogram in another at the bottom left, and the
@@ -12,15 +12,21 @@ from __future__ import annotations
 import math
 from pathlib import Path
 import numpy as np
-from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QTransform
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QSpinBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
-                               QApplication, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QSpinBox,
+                               QToolButton, QVBoxLayout, QWidget)
 from Backend.Fits.images import pixels
 from Backend.Imaging.display import reduced, stretch
 from Core.imaging_native import histogram, to_bytes
-from Interface import theme
+from Interface import theme, translate
+from Interface.fields import Fields, scrolled
+from Interface.film_buttons import RoundButton
 from Interface.frame import OVER, ToolHeader
+from Interface.icons import RED
+from Interface.rail import Rail, button, plain, quiet
+
+LOOK = 'Look' if translate.LANGUAGE == 'en' else 'Вид'  # in the other windows „Вид“ is a kind of thing
 
 EDGE = 2400  # longest side kept for the screen; the file itself is never changed
 
@@ -81,7 +87,7 @@ class ImageView(QWidget):
         self.base, self.turns = QImage(), 0  # the picture as read, and quarter turns to the right
         self.smooth, self.grid, self.cross = True, False, False
         self.filling = False  # fitted so that no empty band is left (the rest is dragged into view)
-        self.top = self.bottom = 0  # how much the window's own rows cover (the full window lets them float)
+        self.top = self.bottom = self.left = 0  # how much the window's own rows and open settings cover
         self.setMinimumSize(160, 120)
 
     def set_image(self, image, histogram):
@@ -196,7 +202,7 @@ class ImageView(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         if self.info and self.show_info:
             width = max(p.fontMetrics().horizontalAdvance(v) for _, v in self.info)
-            box = QRectF(8, self.top + 8, 68 + width + 10, 10 + 17 * len(self.info))
+            box = QRectF(self.left + 8, self.top + 8, 68 + width + 10, 10 + 17 * len(self.info))
             overlay_box(p, box)
             for i, (key, value) in enumerate(self.info):
                 y = box.top() + 5 + 17 * i
@@ -205,7 +211,7 @@ class ImageView(QWidget):
                 p.setPen(QColor(theme.TEXT))
                 p.drawText(QRectF(box.left() + 68, y, width + 4, 17), Qt.AlignVCenter, value)
         if self.show_histogram and self.histogram is not None:
-            box = QRectF(8, self.height() - self.bottom - 92, min(260, self.width() - 16), 84)
+            box = QRectF(self.left + 8, self.height() - self.bottom - 92, max(60, min(260, self.width() - self.left - 16)), 84)
             overlay_box(p, box)
             plot = QRectF(box.left() + 8, box.top() + 8, box.width() - 16, box.height() - 34)
             peak = max(1.0, float(np.log1p(self.histogram).max()))
@@ -223,68 +229,11 @@ class ImageView(QWidget):
         p.end()
 
 
-# Line icons of the side strip (style A: grey, blue with a soft tint when on).
-STRIP_ICONS = dict(
-    info='<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
-    hist='<path d="M5 19v-3M9 19v-8M13 19v-11M17 19v-6M3 19h18"/>',
-    link='<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
-    stretch='<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="{c}"/>',
-    copy='<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
-    gear='<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
-    trash='<path d="M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3"/>',
-    size='<path d="M4 9V5a1 1 0 0 1 1-1h4M20 9V5a1 1 0 0 0-1-1h-4M4 15v4a1 1 0 0 0 1 1h4M20 15v4a1 1 0 0 1-1 1h-4"/><rect x="8" y="8" width="8" height="8" rx="1"/>',
-    tiles='<rect x="3" y="3" width="5" height="5" rx="1"/><rect x="9.5" y="3" width="5" height="5" rx="1"/><rect x="16" y="3" width="5" height="5" rx="1"/><rect x="3" y="9.5" width="5" height="5" rx="1"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><rect x="16" y="9.5" width="5" height="5" rx="1"/><rect x="3" y="16" width="5" height="5" rx="1"/><rect x="9.5" y="16" width="5" height="5" rx="1"/><rect x="16" y="16" width="5" height="5" rx="1"/>',
-    left='<path d="M4 4v6h6"/><path d="M4.5 10A8 8 0 1 1 6 17"/>',
-    right='<path d="M20 4v6h-6"/><path d="M19.5 10A8 8 0 1 0 18 17"/>',
-    plugin='<path d="M9 4h4v2a2 2 0 1 0 4 0V4h3v6h-2a2 2 0 1 0 0 4h2v6h-6v-2a2 2 0 1 0-4 0v2H4v-6h2a2 2 0 1 0 0-4H4V4z"/>',
-)
-
-
-def strip_icon(name, colour, size=16):
-    from PySide6.QtCore import QByteArray
-    from PySide6.QtGui import QIcon, QPixmap
-    from PySide6.QtSvg import QSvgRenderer
-    colour = theme.ink(colour)
-    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{colour}" stroke-width="1.7" '
-           f'stroke-linecap="round" stroke-linejoin="round">{STRIP_ICONS[name].format(c=colour)}</svg>')
-    pix = QPixmap(size * 2, size * 2)
-    pix.setDevicePixelRatio(2)
-    pix.fill(Qt.transparent)
-    p = QPainter(pix)
-    QSvgRenderer(QByteArray(svg.encode())).render(p, QRectF(0, 0, size, size))
-    p.end()
-    return QIcon(pix)
-
-
-class StripButton(QToolButton):
-    """Style A: a grey line icon; when on, blue with a soft blue tint. The stretch source is filled stronger."""
-    def __init__(self, icon, tip, colour=None, checkable=True, danger=False):
-        super().__init__()
-        self.setObjectName('strip')
-        self.name, self.danger, self.source = icon, danger, False
-        self.setToolTip(tip)
-        self.setCheckable(checkable)
-        self.setFixedSize(26, 26)
-        self.setIconSize(QSize(16, 16))
-        self.toggled.connect(lambda _: self.refresh())
-        self.refresh()
-
-    def refresh(self):
-        on = self.isChecked()
-        colour = '#e07a7a' if self.danger else '#74c1ff' if on else '#9a9a9a'
-        self.setIcon(strip_icon(self.name, colour))
-        # Qt reads 8-digit colours as #AARRGGBB, so transparent tints are written as rgba().
-        fill = 'rgba(116,193,255,85)' if self.source else 'rgba(116,193,255,34)' if on else 'transparent'
-        hover = '#4a2a2a' if self.danger else '#333333' if not on else 'rgba(116,193,255,51)'
-        self.setStyleSheet(f'QToolButton{{border:none;border-radius:5px;padding:0;background:{fill}}}QToolButton:hover{{background:{hover}}}')
-
-
 def header_button(text, tip):
     b = QToolButton()
     b.setText(text)
     b.setToolTip(tip)
-    b.setStyleSheet('QToolButton{background:transparent;border:1px solid #3a3a3a;border-radius:4px;padding:0 6px;color:#9a9a9a;font-size:8pt}'
-                    'QToolButton:hover{color:#e4e4e4;border-color:#555}')
+    b.setStyleSheet('QToolButton{background:transparent;border:none;border-radius:6px;padding:3px 6px;color:#b0b0b0;font-size:8pt}QToolButton:hover{background:#363636;color:#e4e4e4}')
     return b
 
 
@@ -292,7 +241,7 @@ TILE, GAP = 300, 4  # the inspection tiles: 300 × 300 file pixels, with a thin 
 
 
 class DisplayPanel(QFrame):
-    """The display settings, sliding in from the right over the picture (the "Показване" part of
+    """The display settings, sliding in from the rail over the picture (the "Показване" part of
     the Beta 1.4 viewer). They change only how the picture is shown; the file never changes."""
     changed = Signal()
     WIDTH = 236
@@ -301,54 +250,36 @@ class DisplayPanel(QFrame):
         super().__init__(parent)
         self.setObjectName('displaypanel')
         self.setAttribute(Qt.WA_StyledBackground)
-        self.setStyleSheet('QFrame#displaypanel{background:rgba(37,37,37,244);border-left:1px solid #3a3a3a}'
-                           'QLabel#phead{font-weight:600;color:#cccccc;border-bottom:1px solid #333;padding-bottom:2px}')
+        self.setStyleSheet('QFrame#displaypanel{background:#252525;border-right:1px solid #3a3a3a}')
         self.setFixedWidth(self.WIDTH)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 8, 10, 10)
-        lay.setSpacing(4)
-        head = QLabel('Показване')
-        head.setObjectName('phead')
-        lay.addWidget(head)
-        form = QFormLayout()
-        form.setSpacing(4)
-        self.channel = QComboBox()
-        for label in ('Цвят', 'Яркост', 'Червен', 'Зелен', 'Син'):
-            self.channel.addItem(label)
-        self.mode = QComboBox()
-        for label in ('Автоматично', 'Линейно', 'Ръчно · MTF'):
-            self.mode.addItem(label)
+        self.channel, self.mode, self.palette = QComboBox(), QComboBox(), QComboBox()
+        self.channel.addItems(('Цвят', 'Яркост', 'Червен', 'Зелен', 'Син'))
+        self.mode.addItems(('Автоматично', 'Линейно', 'Ръчно · MTF'))
+        self.palette.addItems(('Сиво', 'Топлинна', 'Синьо и златно'))
         self.black, self.white = self._number(0, 50, 0, .1, ' %'), self._number(50, 100, 100, .1, ' %')
         self.midtone, self.gamma = self._number(.01, .99, .5, .01), self._number(.2, 3, 1, .05)
-        self.palette = QComboBox()
-        for label in ('Сиво', 'Топлинна', 'Синьо и златно'):
-            self.palette.addItem(label)
         self.tile = QSpinBox()  # the size of the star-inspection tiles, remembered for every window
         self.tile.setRange(50, 1000)
         self.tile.setSingleStep(50)
         self.tile.setSuffix(' px')
-        self.tile.setButtonSymbols(QSpinBox.NoButtons)
         self.tile.setToolTip('Колко пиксела от оригинала е всяко от деветте квадратчета за инспекция на звездите')
         from PySide6.QtCore import QSettings
         self.tile.setValue(int(QSettings(QSettings.IniFormat, QSettings.UserScope, 'AstroArchive', 'Beta2').value('inspectionTile', TILE)))
-        for label, w in (('Канал', self.channel), ('Разтягане', self.mode), ('Черна точка', self.black), ('Бяла точка', self.white),
-                         ('Средни тонове', self.midtone), ('Гама', self.gamma), ('Палитра', self.palette),
-                         ('Квадратчета', self.tile)):
-            form.addRow(label, w)
-        lay.addLayout(form)
         self.separate, self.negative = QCheckBox('Отделни RGB канали'), QCheckBox('Негатив')
         self.smooth, self.grid, self.cross = QCheckBox('Заглаждане на пикселите'), QCheckBox('Мрежа на пикселите'), QCheckBox('Кръст в центъра')
         self.smooth.setChecked(True)
         for c in (self.separate, self.negative, self.smooth, self.grid, self.cross):
-            lay.addWidget(c)
             c.toggled.connect(self._changed)
-        note = QLabel('Настройките засягат само показването. Оригиналът не се променя.')
-        note.setObjectName('muted')
-        note.setWordWrap(True)
-        self.b_reset = QPushButton('Върни показването')
-        lay.addWidget(note)
-        lay.addWidget(self.b_reset)
-        lay.addStretch(1)
+        self.b_reset = button(quiet, 'restore', 'Върни показването')
+        page = Fields()
+        light = page.section(LOOK).pick('Канал', self.channel).pick('Палитра', self.palette).pick('Разтягане', self.mode)
+        light.num('Черна точка', self.black, 76).num('Бяла точка', self.white, 76).num('Средни тонове', self.midtone).num('Гама', self.gamma)
+        page.section('Картина').tick(self.negative).tick(self.separate).tick(self.smooth).tick(self.grid).tick(self.cross)
+        page.section('Звезди').num('Квадратче', self.tile)
+        page.section('').note('Настройките засягат само показването. Оригиналът не се променя.').put(self.b_reset)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(scrolled(page, self.WIDTH - 1))
         for w in (self.channel, self.mode, self.palette):
             w.currentIndexChanged.connect(self._changed)
         for w in (self.black, self.white, self.midtone, self.gamma):
@@ -371,7 +302,6 @@ class DisplayPanel(QFrame):
         w.setDecimals(2)
         w.setValue(value)
         w.setSuffix(suffix)
-        w.setButtonSymbols(QDoubleSpinBox.NoButtons)
         return w
 
     def _tile(self, value):
@@ -409,16 +339,16 @@ class DisplayPanel(QFrame):
         self._changed()
 
     def place(self, side):
-        """Beside the strip on the right, under which it slides away."""
+        """Beside the rail, under which it slides away."""
         self.side = side
-        self.setGeometry(side.left() - self.WIDTH if self.opened else side.left(), side.top(), self.WIDTH, side.height())
+        self.setGeometry(side.right() + 1 - (0 if self.opened else self.WIDTH), side.top(), self.WIDTH, side.height())
 
     def slide(self, show):
         self.opened = show
         self.show()
         self.animation.stop()
         self.animation.setStartValue(self.pos())
-        self.animation.setEndValue(QPoint(self.side.left() - self.WIDTH if show else self.side.left(), self.side.top()))
+        self.animation.setEndValue(QPoint(self.side.right() + 1 - (0 if show else self.WIDTH), self.side.top()))
         self.animation.start()
 
 
@@ -482,9 +412,9 @@ class Grip(QWidget):
         holder = self._holder()
         if self.start and holder is not None:
             origin, size = self.start
-            d = event.globalPosition().toPoint() - origin
+            d, room = event.globalPosition().toPoint() - origin, holder.parentWidget().rect().bottomRight() - holder.pos()
             holder.filled = None
-            holder.resize(max(260, size.width() + d.x()), max(200, size.height() + d.y()))
+            holder.resize(max(260, min(size.width() + d.x(), room.x() + 1)), max(200, min(size.height() + d.y(), room.y() + 1)))
 
     def mouseReleaseEvent(self, event):
         self.start = None
@@ -493,10 +423,11 @@ class Grip(QWidget):
 class ImageWindow(QWidget):
     """The content of a work-area window. `sync` coordinates the linked windows.
 
-    The window has no system title bar: its own slim top row shows the icon, the name, rotate
-    left/right, the zoom (press it for the whole picture or for no empty bands) and 1:1 (one file pixel on
-    one screen pixel, read at full resolution). The strip on the right: information, histogram, link
-    view, same stretch, copy, display settings, and the trash at the bottom (images from the archive).
+    The window has no system title bar: its own slim top row shows the icon, the name, the zoom (press it
+    for the whole picture or for no empty bands), 1:1 (one file pixel on one screen pixel, read at full
+    resolution) and the frame glued to the picture. The rail at the left: information, histogram, stars,
+    display settings, the plugins' tools, link view, same stretch, rotate, copy, and the trash (images from
+    the archive).
     The picture lies under them all: in a normal window its margins keep it clear of them, in a window
     that fills the work area it has no margins and they float over it, see-through."""
     deleteRequested = Signal()
@@ -514,40 +445,29 @@ class ImageWindow(QWidget):
         self.header_info = frame_info(header)
         self.view.info = list(self.header_info)
         self.view.show_info = False
-        self.b_left, self.b_right = QToolButton(), QToolButton()
-        for b, key, tip in ((self.b_left, 'left', 'Завърти наляво'), (self.b_right, 'right', 'Завърти надясно')):
-            b.setIcon(strip_icon(key, '#9a9a9a', 14))
-            b.setToolTip(tip)
-            b.setStyleSheet('QToolButton{background:transparent;border:none;border-radius:4px;padding:2px}QToolButton:hover{background:#333}')
         self.b_zoom = header_button('100 %', 'Цялата снимка ↔ без празни ленти (и с двойно натискане върху снимката)')
         self.b_one = header_button('1:1', 'Пиксел за пиксел: един пиксел от файла на един пиксел от екрана, без смаляване')
-        self.header = ToolHeader('Снимка', title, (self.b_left, self.b_right, self.b_zoom, self.b_one), icon_colour='#eeeeee')
-        self.b_info = StripButton('info', 'Информация: покажи или скрий данните на кадъра')  # hidden at first
-        self.b_hist = StripButton('hist', 'Хистограма')
-        self.b_view = StripButton('link', 'Синхронизирай изгледа с другите свързани прозорци')
-        self.b_stretch = StripButton('stretch', 'Еднакво разтягане: от първия натиснат прозорец')
-        self.b_copy = StripButton('copy', 'Копирай файла (после го постави в архива или в Explorer)', checkable=False)
-        self.b_settings = StripButton('gear', 'Настройки на показването')
-        self.b_tiles = StripButton('tiles', 'Инспекция на звездите: центърът, средите на 4-те ръба и 4-те ъгъла, по 300 × 300 пиксела от оригинала')
-        self.b_trash = StripButton('trash', 'Изтрий: премести файла в кошчето (връща се с „Назад“)', checkable=False, danger=True)
-        self.b_trash.hide()  # only images opened from the archive can be deleted from here
-        self.b_size = StripButton('size', 'Рамката на прозореца е залепена за краищата на снимката: при влачене на ръба снимката се мащабира равномерно')
+        self.b_size = plain(QToolButton(), 'frame', 'Рамката на прозореца е залепена за краищата на снимката: при влачене на ръба снимката се мащабира равномерно', side=24)
+        self.b_size.setCheckable(True)
+        self.header = ToolHeader('Снимка', title, (self.b_zoom, self.b_one, self.b_size), icon_colour='#eeeeee')
         self._sizing = False
         self.grip = Grip()
-        strip = QVBoxLayout()
-        strip.setContentsMargins(3, 6, 3, 6)
-        strip.setSpacing(4)
-        for b in (self.b_info, self.b_hist, self.b_view, self.b_stretch, self.b_tiles, self.b_copy, self.b_settings):
-            strip.addWidget(b)
-        strip.addStretch(1)
-        strip.addWidget(self.b_size)
-        strip.addWidget(self.b_trash)
-        strip.addWidget(self.grip, 0, Qt.AlignRight)
-        side = self.side = QWidget()
-        side.setObjectName('strip')
-        side.setAttribute(Qt.WA_StyledBackground)
-        side.setStyleSheet('QWidget#strip{background:#222222;border-left:1px solid #333}QWidget#strip' + OVER)
-        side.setLayout(strip)
+        self.panel = DisplayPanel(self)
+        side = self.side = Rail(top=6)
+        self.b_info = side.add('info', 'Данни', 'Информация: покажи или скрий данните на кадъра', checkable=True)  # hidden at first
+        self.b_hist = side.add('hist', 'Хистогр.', 'Хистограма', checkable=True)
+        self.b_tiles = side.add('grid', 'Звезди', 'Инспекция на звездите: центърът, средите на 4-те ръба и 4-те ъгъла, по 300 × 300 пиксела от оригинала', checkable=True)
+        self.b_settings = side.add('tools', LOOK, 'Настройки на показването', checkable=True)
+        side.line()
+        self.b_view = side.add('link', 'Свържи', 'Синхронизирай изгледа с другите свързани прозорци', checkable=True)
+        self.b_stretch = side.add('stretch', 'Еднакво', 'Еднакво разтягане: от първия натиснат прозорец', checkable=True)
+        side.line()
+        self.b_left = side.add('turnleft', 'Наляво', 'Завърти наляво', lambda: self._turn(-1))
+        self.b_right = side.add('turnright', 'Надясно', 'Завърти надясно', lambda: self._turn(1))
+        side.line()
+        self.b_copy = side.add('copy', 'Копирай', 'Копирай файла (после го постави в архива или в Explorer)', self.copy)
+        self.b_trash = side.add('trash', 'Изтрий', 'Изтрий: премести файла в кошчето (връща се с „Назад“)', self.deleteRequested.emit, RED)
+        self.b_trash.hide()  # only images opened from the archive can be deleted from here
         self.bar = self.floating = None  # a row of this window under the picture (frames), if any; do the rows float over it
         self.picture = QVBoxLayout()
         self.picture.addWidget(self.view)
@@ -555,27 +475,26 @@ class ImageWindow(QWidget):
         self.outer.setContentsMargins(0, 0, 0, 0)
         self.outer.setSpacing(0)
         self.outer.setRowStretch(1, 1)
-        self.outer.setColumnStretch(0, 1)
+        self.outer.setColumnStretch(1, 1)
         self.outer.addLayout(self.picture, 0, 0, 3, 2)
-        self.panel = DisplayPanel(self)
         self.outer.addWidget(self.header, 0, 0, 1, 2)
-        self.outer.addWidget(side, 1, 1)
+        self.outer.addWidget(side, 1, 0, 2, 1)
+        self.outer.addWidget(self.grip, 2, 1, Qt.AlignRight | Qt.AlignBottom)
+        self.panel.raise_()  # over the picture, and under the rail from which it slides
+        side.raise_()
         self.plugin_panels = []
         self._float()
         self.b_info.toggled.connect(self._info)
         self.b_hist.toggled.connect(self._histogram)
         self.b_view.toggled.connect(lambda on: self.sync.link_view(self, on))
         self.b_stretch.toggled.connect(lambda on: self.sync.link_stretch(self, on))
-        self.b_copy.clicked.connect(self.copy)
         self.b_settings.toggled.connect(self.panel.slide)
+        self.b_settings.toggled.connect(self._beside)
         self.b_tiles.toggled.connect(self._tiles)
-        self.b_trash.clicked.connect(self.deleteRequested)
         self.b_size.toggled.connect(lambda on: on and self.size_to_picture())
         self.view.resized.connect(self._follow_resize)
         self.b_zoom.clicked.connect(self.view.toggle)
         self.b_one.clicked.connect(self.one_to_one)
-        self.b_left.clicked.connect(lambda: self._turn(-1))
-        self.b_right.clicked.connect(lambda: self._turn(1))
         self.panel.changed.connect(self._display)
         self.view.viewChanged.connect(lambda: self.sync.view_moved(self))
         self.view.viewChanged.connect(self._title)
@@ -595,9 +514,10 @@ class ImageWindow(QWidget):
                 w.setProperty('over', on)
                 w.style().unpolish(w)  # the style sheet reads the property anew
                 w.style().polish(w)
-            top, right, bottom = self.header.sizeHint().height(), self.side.sizeHint().width(), self.bar.sizeHint().height() if self.bar else 0
+            top, left, bottom = self.header.sizeHint().height(), self.side.width(), self.bar.sizeHint().height() if self.bar else 0
             self.view.top, self.view.bottom = (top, bottom) if on else (0, 0)
-            self.picture.setContentsMargins(*((0, 0, 0, 0) if on else (0, top, right, bottom)))
+            self.picture.setContentsMargins(*((0, 0, 0, 0) if on else (left, top, 0, bottom)))
+            self._beside()
             self.outer.activate()
             if self.view.fitting:
                 self.view.fit()
@@ -606,17 +526,23 @@ class ImageWindow(QWidget):
         self._float()
         self.place_panels()
 
+    def _beside(self, *_):
+        """The data and the histogram on the picture stand beside the rail and the open settings, not under them."""
+        opened = [p.width() for p in (self.panel, *self.plugin_panels) if p.opened]
+        self.view.left = (self.side.width() if self.floating else 0) + max(opened, default=0)
+        self.view.update()
+
     def place_panels(self):
         side = self.side.geometry()
         self.panel.place(side)
         for panel in self.plugin_panels:
-            panel.setGeometry(side.left() - 290, side.top(), 290, side.height())
+            panel.setGeometry(side.right() + 1, side.top(), 290, side.height())
 
     def add_plugin(self, plugin, entry, context):
-        """A plugin's picture tool (viewer-tools): a strip button opening its fields beside the picture."""
+        """A plugin's picture tool (viewer-tools): a button of the rail opening its fields beside the picture."""
         from Interface.plugin_ui import PluginPanel
-        button = StripButton('plugin', (entry.get('title') or plugin['name']) + ' · плъгин')
-        self.side.layout().insertWidget(self.side.layout().indexOf(self.b_settings) + 1, button)
+        name = entry.get('title') or plugin['name']
+        button = self.side.add('plugin', name, name + ' · плъгин', checkable=True, after=self.b_settings)
         panel = None  # made when first opened
         def toggled(on):
             nonlocal panel
@@ -626,14 +552,18 @@ class ImageWindow(QWidget):
                 self.place_panels()
                 panel.activate(context())
             if panel is not None:
+                panel.opened = on
                 panel.setVisible(on)
                 panel.raise_()
+                self._beside()
         button.toggled.connect(toggled)
         return button
 
     def set_bar(self, bar):
         self.bar, self.floating = bar, None
-        self.outer.addWidget(bar, 2, 0, 1, 2)
+        self.outer.addWidget(bar, 2, 1)
+        self.outer.removeWidget(self.grip)
+        bar.layout().addWidget(self.grip, 0, Qt.AlignBottom)
         self._float()
 
     def set_lines(self, lines):
@@ -699,7 +629,7 @@ class ImageWindow(QWidget):
 
     def zoom_limits(self):
         """While the window follows the picture: the smallest zoom keeps the window at least as wide as
-        its top row and as tall as its side strip (so no band appears); the largest fills the work area."""
+        its top row and as tall as its rail (so no band appears); the largest fills the work area."""
         holder = self.parentWidget()
         area = holder.parentWidget() if holder is not None else None
         iw, ih = max(1, self.view.image.width()), max(1, self.view.image.height())
@@ -821,6 +751,12 @@ class ImageSync:
     def __init__(self):
         self.viewers, self.stretched, self.source, self._busy = [], [], None, False
 
+    @staticmethod
+    def _mark(window, on):
+        """The button of the window that gives the stretch is filled stronger."""
+        window.b_stretch.setProperty('source', on)
+        window.b_stretch.style().polish(window.b_stretch)
+
     def link_view(self, window, on):
         if on and window not in self.viewers:
             self.viewers.append(window)
@@ -846,8 +782,7 @@ class ImageSync:
             self.stretched.append(window)
             if self.source is None:
                 self.source = window
-                window.b_stretch.source = True
-                window.b_stretch.refresh()
+                self._mark(window, True)
             else:
                 window.follow(self.source.mode, self.source.used_levels)
         else:
@@ -856,13 +791,11 @@ class ImageSync:
             window.levels = None
             window.render()
             if self.source is window:
-                window.b_stretch.source = False
-                window.b_stretch.refresh()
+                self._mark(window, False)
                 self.source = self.stretched[0] if self.stretched else None
                 if self.source:
                     self.source.levels = None
-                    self.source.b_stretch.source = True
-                    self.source.b_stretch.refresh()
+                    self._mark(self.source, True)
                     self.source.render()
                     self.stretch_changed(self.source)
 
@@ -879,17 +812,9 @@ class ImageSync:
             window.b_stretch.setChecked(False)
 
 
-def bar_button(text, tip):
-    b = QToolButton()
-    b.setText(text)
-    b.setToolTip(tip)
-    b.setStyleSheet('QToolButton{background:#373737;border:1px solid #1b1b1b;border-radius:5px;padding:2px 8px}QToolButton:hover{background:#454545}')
-    return b
-
-
 class FrameBar(QWidget):
     """Under a frame opened from the quality tool: step through the chosen frames, exclude or keep.
-    Only frames opened from the tool get it; images opened from the archive get the trash in the strip."""
+    Only frames opened from the tool get it; images opened from the archive get the trash in the rail."""
     step = Signal(int)       # the new position
     decide = Signal(str)     # 'excluded' | 'approved'
 
@@ -902,15 +827,16 @@ class FrameBar(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(8, 4, 8, 4)
         row.setSpacing(5)
-        self.b_first, self.b_back = bar_button('|◀', 'Първи'), bar_button('◀', 'Предишен')
+        self.b_first, self.b_back = RoundButton('first', 'Първи', 28), RoundButton('back', 'Предишен', 28)
         self.where = QLabel()
-        self.b_next, self.b_last = bar_button('▶', 'Следващ'), bar_button('▶|', 'Последен')
+        self.b_next, self.b_last = RoundButton('next', 'Следващ', 28), RoundButton('last', 'Последен', 28)
+        row.addStretch(1)
         for w in (self.b_first, self.b_back, self.where, self.b_next, self.b_last):
             row.addWidget(w)
         row.addStretch(1)
-        self.b_exclude, self.b_keep = bar_button('Изключи', 'Изключи кадъра и мини на следващия'), bar_button('Остави', 'Остави кадъра и мини на следващия')
+        self.b_exclude = RoundButton('no', 'Изключи кадъра и мини на следващия', 30, fill='no')
+        self.b_keep = RoundButton('yes', 'Остави кадъра и мини на следващия', 30, fill='yes')
         for b in (self.b_exclude, self.b_keep):
-            b.setMinimumWidth(b.sizeHint().width())
             row.addWidget(b)
             b.setVisible(decisions)
         self.b_first.clicked.connect(lambda: self.go(0))
@@ -946,6 +872,4 @@ class ButtonBar(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(8, 4, 8, 4)
         row.addStretch(1)
-        b = bar_button(text, tip)
-        b.clicked.connect(pressed)
-        row.addWidget(b)
+        row.addWidget(button(quiet, 'chart', text, tip, pressed))

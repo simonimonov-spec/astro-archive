@@ -1,5 +1,6 @@
-"""One group, opened inside the right-hand panel (chosen variant 2): "← Групи", its name and a "⋯"
-menu, and the tabs of Beta 1.4's plans: Преглед, Файлове, Подгрупи, Пренасяне.
+"""One group, opened inside the right-hand panel: the way back and its name, the tabs of Beta 1.4's plans
+(Преглед, Файлове, Подгрупи, Пренасяне), and at the left a rail with what can be done in the open tab.
+„Още“ at its bottom has the rest for the whole group.
 
 - Преглед: goals per filter with progress, tasks (add, tick, remove), totals, last nights, the
   materials marked as shown.
@@ -15,13 +16,16 @@ import uuid
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QProgressBar, QPushButton,
-                               QRadioButton, QScrollArea, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QRadioButton, QScrollArea, QTabWidget, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from Interface import icons
+from Interface.rail import Rail, button, plain
 from Interface.worker import background
 
 KINDS = [('', 'Всички'), ('frame', 'Кадри'), ('stack', 'Стакове'), ('photo', 'Снимки'), ('calibration', 'Калибрации'),
          ('video', 'Видео'), ('raw', 'RAW'), ('xisf', 'XISF'), ('spectra', 'Спектри'), ('data', 'Данни'), ('chart', 'Графики')]
 
 
+SMALL = '#8f8f8f'  # the colour of the signs beside a goal, a task and a chart
 FRAME_POLICIES = [('usable','Одобрени и без оценка'),('approved','Само одобрени'),
                   ('review','Включи и чакащите преглед')]
 
@@ -75,18 +79,11 @@ class GroupPage(QWidget):
         self.app, self.history, self.plan, self.ident = app, history, None, None
         top = QHBoxLayout()
         top.setContentsMargins(6, 6, 6, 2)
-        b_back = QPushButton('← Групи')
-        b_back.clicked.connect(self.back)
         self.title = QLabel()
         self.title.setStyleSheet('font-weight:600')
         self.title.setMinimumWidth(0)
-        self.b_more = QPushButton('⋯')
-        self.b_more.setToolTip('Още за групата')
-        self.b_more.setFixedWidth(34)
-        self.b_more.clicked.connect(self._more)
-        top.addWidget(b_back)
+        top.addWidget(button(plain, 'back', tip='Всички групи', run=self.back.emit))
         top.addWidget(self.title, 1)
-        top.addWidget(self.b_more)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.overview, self.files, self.subgroups, self.transfer = QWidget(), QWidget(), QWidget(), QWidget()
@@ -98,9 +95,52 @@ class GroupPage(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(top)
-        lay.addWidget(self.tabs, 1)
+        self._rail()
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        body.addWidget(self.rail)
+        body.addWidget(self.tabs, 1)
+        lay.addLayout(body, 1)
         self.over_lay = QVBoxLayout(self.overview)
         self.over_lay.setContentsMargins(10, 6, 10, 10)
+
+    def _rail(self):
+        from Interface.group_projects import reconnect
+        from Interface.group_tasks import edit_task
+        rail = self.rail = Rail(top=6)
+        add, line = rail.add, rail.line
+        goal, task = add('goal', 'Цел', 'Добави цел', self._add_goal), add('task', 'Задача', 'Планирай задача', lambda: edit_task(self))
+        self.b_chart = add('chart', 'Диаграма', 'Нова или готова диаграма')
+        self.b_chart.setPopupMode(QToolButton.InstantPopup)
+        charts = QMenu(self.b_chart)
+        for title, metric, split, kind in PRESETS:
+            charts.addAction(title, lambda t=title, m=metric, sp=split, k=kind: self._add_chart(t, m, sp, k))
+        charts.addSeparator()
+        charts.addAction('Нова диаграма…', lambda: self._new_chart())
+        self.b_chart.setMenu(charts)
+        line()
+        self.actions = {
+            self.overview: (goal, task, self.b_chart, add('note', 'Бележки', 'Бележки за групата', self._notes), add('diary', 'Дневник', 'Наблюдателен дневник', self._journal),
+                            add('stats', 'Статист.', 'Подробна статистика', self._statistics)),
+            self.files: (add('bring', 'Добави', 'Добави файлове: внасят се в архива с обекта на групата', self._add_files), add('togroup', 'Подгрупа', 'Сложи избраните в подгрупа', self._to_subgroup)),
+            self.subgroups: (add('plus', 'Ръчна', 'Нова ръчна подгрупа', self._new_manual), add('filter', 'По филтър', 'Нова подгрупа по филтър', self._query_dialog)),
+            self.transfer: (add('play', 'Пренеси', 'Пренеси избраното по-горе', self._transfer, blue=True),)}
+        line()
+        self.actions[self.files] += (add('out', 'Махни', 'Махни от групата: само ръчно добавените излизат; архивът не се пипа', self._remove_files, icons.RED),)
+        self.actions[self.subgroups] += (add('open', 'Отвори', 'Отвори файловете на подгрупата', self._open_subgroup),)
+        self.actions[self.transfer] += (add('reveal', 'Оригин.', 'Потърси оригиналите', lambda: reconnect(self)),)
+        line()
+        self.actions[self.subgroups] += (add('trash', 'Изтрий', 'Премести подгрупата в кошчето', self._delete_subgroup, icons.RED),)
+        self.b_more = rail.foot('more', 'Още', 'Още за групата', self._more)
+        self.tabs.currentChanged.connect(self._tab)
+        self._tab()
+
+    def _tab(self, *_):
+        """The rail shows what can be done in the open tab; a simple group has no charts."""
+        now = (self.overview, self.files, self.subgroups, self.transfer)[self.tabs.currentIndex()]
+        for tab, buttons in self.actions.items():
+            for b in buttons:
+                b.setVisible(tab is now and not (b is self.b_chart and (self.plan or {}).get('type') == 'simple'))
 
     # Opening -----------------------------------------------------------------------------------
     def open(self, ident, subgroup=None):
@@ -119,6 +159,7 @@ class GroupPage(QWidget):
             return
         self.title.setText(self.title.fontMetrics().elidedText(self.plan['name'], Qt.ElideRight, 260))
         self.title.setToolTip(self.plan['name'])
+        self._tab()
         self._fill_overview()
         self._fill_scopes()
         self._fill_files()
@@ -142,7 +183,7 @@ class GroupPage(QWidget):
         m.addAction('Отключи групата…' if self.plan.get('locked') else 'Заключи групата…',self._toggle_lock)
         if self.plan.get('locked'):
             m.addAction('Наблюдателен дневник…',lambda:self._journal())
-            m.exec(self.b_more.mapToGlobal(self.b_more.rect().bottomLeft()))
+            m.exec(self.b_more.mapToGlobal(self.b_more.rect().topRight()))
             return
         m.addSeparator()
         m.addAction('Редактирай…', self._edit)
@@ -170,7 +211,7 @@ class GroupPage(QWidget):
         m.addAction('Постави файловете от архива', self._paste).setEnabled(bool(self._clip()))
         m.addSeparator()
         m.addAction('В кошчето…', self._delete).setEnabled(not self.plan.get('locked'))
-        m.exec(self.b_more.mapToGlobal(self.b_more.rect().bottomLeft()))
+        m.exec(self.b_more.mapToGlobal(self.b_more.rect().topRight()))
 
     def _edit(self):
         d = GroupDialog(self.app, self.plan, self)
@@ -334,9 +375,6 @@ class GroupPage(QWidget):
         policy.setToolTip('Кадри за целите, статистиката и автоматичния край. Отхвърлените кадри не участват.')
         policy.activated.connect(lambda _: self._save(framePolicy=policy.currentData()))
         lay.addWidget(policy)
-        details = QPushButton('Подробна статистика…')
-        details.clicked.connect(lambda:self._statistics())
-        lay.addWidget(details,0,Qt.AlignLeft)
         # Goals per filter
         lay.addWidget(heading(f"Цели по филтри · {o['goalsCompleted']} от {len(o['goals'])}"))
         if not o['goals']:
@@ -345,34 +383,23 @@ class GroupPage(QWidget):
             row = QHBoxLayout()
             row.addWidget(QLabel(goal['filter'] or 'Общо'), 1)
             row.addWidget(muted(goal_text(goal)))
-            remove = QPushButton('×')
-            remove.setFixedWidth(26)
-            remove.setToolTip('Махни целта')
-            remove.clicked.connect(lambda _=False, i=index: self._save(goals=[g for j, g in enumerate(self.plan['goals']) if j != i]))
-            row.addWidget(remove)
+            row.addWidget(button(plain, 'close', tip='Махни целта', colour=SMALL, side=24,
+                                 run=lambda i=index: self._save(goals=[g for j, g in enumerate(self.plan['goals']) if j != i])))
             lay.addLayout(row)
             bar = QProgressBar()
             bar.setValue(goal['percent'])
             bar.setTextVisible(False)
             bar.setFixedHeight(6)
             lay.addWidget(bar)
-        add_goal = QPushButton('+ Цел')
-        add_goal.clicked.connect(self._add_goal)
-        lay.addWidget(add_goal, 0, Qt.AlignLeft)
         # Tasks
         lay.addWidget(heading('Задачи' + (f" · {o['taskProgress']}% · остават {o['tasksLeft']}" if o['taskProgress'] is not None else '')))
-        from Interface.group_tasks import task_rows,edit_task
+        from Interface.group_tasks import task_rows
         task_rows(self,lay,o['taskStates'])
         new_task = QLineEdit()
         new_task.setPlaceholderText('Нова задача… (Enter)')
         new_task.returnPressed.connect(lambda: new_task.text().strip() and self._save(
             tasks=list(self.plan.get('tasks') or []) + [dict(id='task-' + uuid.uuid4().hex, text=new_task.text().strip(), done=False)]))
-        task_bar = QHBoxLayout()
-        task_bar.addWidget(new_task,1)
-        detailed = QPushButton('+ Планирай задача…')
-        detailed.clicked.connect(lambda:edit_task(self))
-        task_bar.addWidget(detailed)
-        lay.addLayout(task_bar)
+        lay.addWidget(new_task)
         # Nights and filters
         if o['filters']:
             lay.addWidget(heading('По филтри'))
@@ -395,32 +422,10 @@ class GroupPage(QWidget):
                 view.selected.connect(lambda key,c=chart:self._statistics(c,key))
                 row = QHBoxLayout()
                 row.addWidget(view, 1)
-                options = QPushButton('⋯')
-                options.setFixedWidth(36)
-                options.setToolTip('Настройки и износ · Ctrl + колелце за мащаб · стрелки за преглед')
+                options = button(plain, 'more', tip='Настройки и износ · Ctrl + колелце за мащаб · стрелки за преглед', colour=SMALL, side=24)
                 options.clicked.connect(lambda _,c=chart,v=view,b=options:self._chart_menu(c,v,b))
                 row.addWidget(options, 0, Qt.AlignTop)
                 lay.addLayout(row)
-            row = QHBoxLayout()
-            new_chart = QPushButton('+ Диаграма…')
-            new_chart.clicked.connect(lambda:self._new_chart())
-            row.addWidget(new_chart)
-            for title, metric, split, kind in PRESETS:
-                b = QPushButton(title)
-                b.setToolTip('Готова диаграма')
-                b.clicked.connect(lambda _=False, t=title, m=metric, sp=split, k=kind: self._add_chart(t, m, sp, k))
-                row.addWidget(b)
-            row.addStretch(1)
-            lay.addLayout(row)
-        row = QHBoxLayout()
-        notes = QPushButton('Бележки…')
-        notes.clicked.connect(self._notes)
-        diary = QPushButton('Наблюдателен дневник…')
-        diary.clicked.connect(lambda:self._journal())
-        row.addWidget(notes)
-        row.addWidget(diary)
-        row.addStretch()
-        lay.addLayout(row)
         if self.plan.get('notes'):
             preview = muted(self.plan['notes'][:400] + ('…' if len(self.plan['notes'])>400 else ''))
             preview.setTextFormat(Qt.PlainText)
@@ -661,16 +666,6 @@ class GroupPage(QWidget):
         lay.addWidget(self.list, 1)
         self.count = muted('')
         lay.addWidget(self.count)
-        buttons = QHBoxLayout()
-        add, to_group, remove = QPushButton('Добави файлове…'), QPushButton('Към подгрупа…'), QPushButton('Махни от групата')
-        add.setToolTip('Внасят се в архива с обекта на групата')
-        remove.setToolTip('Само ръчно добавените излизат; архивът не се пипа')
-        for b in (add, to_group, remove):
-            buttons.addWidget(b)
-        lay.addLayout(buttons)
-        add.clicked.connect(self._add_files)
-        to_group.clicked.connect(self._to_subgroup)
-        remove.clicked.connect(self._remove_files)
         self.scope.currentIndexChanged.connect(self._fill_files)
         self.kind.currentIndexChanged.connect(self._fill_files)
         self.search.returnPressed.connect(self._fill_files)
@@ -785,7 +780,7 @@ class GroupPage(QWidget):
         scope = 'тази подгрупа' if group else 'групата и всички нейни подгрупи'
         if QMessageBox.question(self,'Постоянно изключване',
                 f'Да изключа ли {len(refs)} файла от {scope}? Оригиналите остават в архива. '
-                'Можеш да ги върнеш от меню „⋯“.',QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+                'Можеш да ги върнеш от меню „Още“.',QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
             return
         try:
             self.app.plans.set_excluded(self.ident,refs,group)
@@ -902,15 +897,6 @@ class GroupPage(QWidget):
         self.sub_list.customContextMenuRequested.connect(self._subgroup_menu)
         self.sub_list.setHeaderLabels(['Подгрупа', 'Вид', 'Файлове'])
         lay.addWidget(self.sub_list, 1)
-        row = QHBoxLayout()
-        manual, query, open_, delete = QPushButton('+ Ръчна'), QPushButton('+ По филтър'), QPushButton('Отвори'), QPushButton('Изтрий')
-        for b in (manual, query, open_, delete):
-            row.addWidget(b)
-        lay.addLayout(row)
-        manual.clicked.connect(lambda: self._new_manual())
-        query.clicked.connect(lambda: self._query_dialog())
-        open_.clicked.connect(self._open_subgroup)
-        delete.clicked.connect(self._delete_subgroup)
         self.sub_list.itemDoubleClicked.connect(lambda *_: self._open_subgroup())
 
     def _fill_subgroups(self):
@@ -1099,17 +1085,6 @@ class GroupPage(QWidget):
         lay.addWidget(self.t_project)
         lay.addWidget(self.include_originals)
         lay.addWidget(muted('Включва настройките на групата, бележките и дневника. Изборът ограничава само файловете.'))
-        from Interface.group_projects import reconnect
-        find = QPushButton('Потърси оригинали…')
-        find.clicked.connect(lambda:reconnect(self))
-        go = QPushButton('Пренеси')
-        go.setObjectName('accent')
-        go.clicked.connect(self._transfer)
-        actions = QHBoxLayout()
-        actions.addWidget(go)
-        actions.addWidget(find)
-        actions.addStretch()
-        lay.addLayout(actions)
         self.t_result = muted('')
         lay.addWidget(self.t_result)
         lay.addStretch(1)

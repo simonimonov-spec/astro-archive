@@ -9,7 +9,7 @@ type R<T>=Result<T,String>;
 
 fn fail<T>(message:&str)->R<T> { Err(message.to_string()) }
 
-const UI_TYPES:[&str;14]=["button","table","list","text","select","checkbox","number","input","textarea","chart","group","metric","console","image"];
+const UI_TYPES:[&str;15]=["button","frames","table","list","text","select","checkbox","number","input","textarea","chart","group","metric","console","image"];
 const INSIDE:&[&str]=&["append","prepend","replace"];
 const AROUND:&[&str]=&["append","prepend","replace","before","after"];
 const SIBLING:&[&str]=&["before","after"];
@@ -232,7 +232,8 @@ fn validate(items:&Value,depth:usize,seen:&mut std::collections::HashSet<String>
             "text"=>&["value","tone"],"metric"=>&["value","unit","tone"],
             "input"|"textarea"=>&["value","placeholder","maxLength","command"],"number"=>&["value","min","max","step","command"],
             "checkbox"=>&["value","command"],"select"=>&["value","options","command","presentation"],
-            "button"=>&["command","tone"],"group"=>&["children"],"console"=>&["value"],"image"=>&["value","assetId"],
+            "button"=>&["command","tone","action","icon"],"group"=>&["children","presentation"],"console"=>&["value"],"image"=>&["value","assetId"],
+            "frames"=>&["columns","rows","groups","x","y","value","command"],
             "table"=>&["columns","rows","command"],"chart"=>&["chartType","series","xLabel","yLabel"],
             _=>&["items","command","actionLabel"],
         };
@@ -272,17 +273,31 @@ fn validate(items:&Value,depth:usize,seen:&mut std::collections::HashSet<String>
             if low>high || get("step",1.0)<=0.0 { return fail("Невалиден числов интервал."); }
             if let Some(v)=e.get("value") { if !(low<=number(v) && number(v)<=high) { return fail("Началната стойност е извън интервала."); } }
         }
+        if kind=="group" && !one_of(Some(e.get("presentation").unwrap_or(&json!("stacked"))),&["stacked","row","rail"]) { return fail("Невалиден изглед на група."); }
+        if kind=="group" && one_of(e.get("presentation"),&["rail"]) { rail(e,depth)?; }
         if kind=="group" { validate(e.get("children").unwrap_or(&json!([])),depth+1,seen)?; }
         if kind=="select" { select(e)?; }
+        if kind=="button" && e.contains_key("action") && (e.contains_key("command") || !one_of(e.get("action"),&["quick-view"])) { return fail("Непознато действие на бутон."); }
+        if e.get("icon").is_some_and(|v|!v.as_str().is_some_and(|t|pattern(t,lower,lower,19))) { return fail("Невалидна икона на бутон."); }
         if kind=="table" { table(e)?; }
+        if kind=="frames" { frames(e)?; }
         if kind=="list" { list(e)?; }
         if kind=="chart" { chart(e)?; }
     }
     Ok(())
 }
 
+/// Лентата вляво на инструмент: бутони с икона и дума под нея, най-отгоре в документа.
+fn rail(e:&Map<String,Value>,depth:usize)->R<()> {
+    let buttons=e.get("children").map_or(Some(&[][..]),|c|c.as_array().map(Vec::as_slice));
+    let good=buttons.is_some_and(|b|b.iter().all(|b|b.get("type").and_then(Value::as_str)==Some("button")
+        && b.get("label").and_then(Value::as_str).is_some_and(|t|(1..=12).contains(&length(t))) && (b.get("icon").is_some() || b.get("action").is_some())));
+    if depth>0 || !good { return fail("Лентата е най-отгоре и има само бутони с икона и дума до 12 знака."); }
+    Ok(())
+}
+
 fn select(e:&Map<String,Value>)->R<()> {
-    if !one_of(Some(e.get("presentation").unwrap_or(&json!("dropdown"))),&["dropdown","segments"]) { return fail("Невалиден изглед на поле за избор."); }
+    if !one_of(Some(e.get("presentation").unwrap_or(&json!("dropdown"))),&["dropdown","segments","beside"]) { return fail("Невалиден изглед на поле за избор."); }
     let options=e.get("options").cloned().unwrap_or(json!([]));
     let values:Option<Vec<&str>>=options.as_array().filter(|o|o.len()<=1000).and_then(|o|o.iter().map(|o|{
         let o=o.as_object()?;
@@ -308,6 +323,36 @@ fn table(e:&Map<String,Value>)->R<()> {
     let rows=e.get("rows").cloned().unwrap_or(json!([]));
     let Some(rows)=rows.as_array().filter(|r|r.len()<=10000 && r.iter().all(Value::is_object)) else { return fail("Невалидни редове на таблица."); };
     if rows.iter().any(|r|keys.iter().any(|k|!is_scalar(r.get(*k)))) { return fail("Клетките на таблицата трябва да съдържат текст или числа."); }
+    Ok(())
+}
+
+/// Frames of the archive on a chart and in a table, which the program links with its quick view.
+fn frames(e:&Map<String,Value>)->R<()> {
+    let known=|v:Option<&Value>,allowed:&[&str]|v.and_then(Value::as_object).filter(|o|o.keys().all(|k|allowed.contains(&k.as_str()))).cloned();
+    let list=|key:&str,most:usize|e.get(key).map_or(Some(vec![]),|v|v.as_array().filter(|v|v.len()<=most).cloned());
+    let mut keys=std::collections::HashSet::new();
+    for c in list("columns",20).ok_or("Невалидни колони на кадрите.")? {
+        let ok=known(Some(&c),&["key","label","format","tint"]).is_some_and(|c|text_of(c.get("key")).is_some_and(|k|element_id(k) && keys.insert(k.to_string()))
+            && c.get("label").is_some_and(Value::is_string) && c.get("tint").is_none_or(Value::is_boolean) && one_of(Some(c.get("format").unwrap_or(&json!("text"))),&["text","number","exposure","time"]));
+        if !ok { return fail("Невалидни колони на кадрите."); }
+    }
+    let mut groups=std::collections::HashSet::new();
+    for g in list("groups",20).ok_or("Невалидни групи на кадрите.")? {
+        let ok=known(Some(&g),&["id","label","color","plain"]).is_some_and(|g|text_of(g.get("id")).is_some_and(|k|element_id(k) && groups.insert(k.to_string()))
+            && g.get("label").is_some_and(Value::is_string) && text_of(g.get("color")).is_some_and(colour) && g.get("plain").is_none_or(Value::is_boolean));
+        if !ok { return fail("Невалидни групи на кадрите."); }
+    }
+    for axis in ["x","y"] {
+        if !known(e.get(axis),&["key","label","format"]).is_some_and(|a|text_of(a.get("key")).is_some_and(element_id) && a.get("label").is_some_and(Value::is_string)
+            && one_of(Some(a.get("format").unwrap_or(&json!("number"))),&["number","time"])) { return fail("Невалидна ос на кадрите."); }
+    }
+    let mut ids=std::collections::HashSet::new();
+    for r in list("rows",10000).ok_or("Невалидни редове на кадрите.")? {
+        let ok=r.as_object().is_some_and(|r|text_of(r.get("id")).is_some_and(|id|(1..=80).contains(&length(id)) && ids.insert(id.to_string())) && r.get("name").is_some_and(Value::is_string)
+            && r.get("group").is_none_or(|g|g.as_str().is_some_and(|g|groups.contains(g))) && r.get("color").is_none_or(|c|c.as_str().is_some_and(colour)) && r.values().all(|v|is_scalar(Some(v))));
+        if !ok { return fail("Невалидни редове на кадрите."); }
+    }
+    if e.get("value").is_some_and(|v|!v.as_str().is_some_and(|v|ids.contains(v))) { return fail("Избраният кадър не е в списъка."); }
     Ok(())
 }
 
@@ -416,6 +461,33 @@ mod tests {
         assert!(values(&good,&json!({"n":3})).is_ok());
         assert_eq!(values(&good,&json!({"n":9})).unwrap_err(),"Числото е извън разрешените граници.");
         assert_eq!(values(&good,&json!({"x":1})).unwrap_err(),"Непознато поле във входа на плъгин.");
+    }
+
+    #[test]
+    fn frames_of_a_plugin() {
+        let good=json!({"type":"frames","id":"night","command":"choose","value":"f1","x":{"key":"when","label":"Време","format":"time"},"y":{"key":"count","label":"Звезди"},
+            "columns":[{"key":"found","label":"Находка","tint":true},{"key":"when","label":"Час","format":"time"}],"groups":[{"id":"cloud","label":"Облак","color":"#ffb454"},{"id":"good","label":"Добри","color":"#5bd08a","plain":true}],
+            "rows":[{"id":"f1","name":"a.fit","group":"cloud","found":"Облак","when":1.8e9,"count":697},{"id":"f2","name":"b.fit","group":"good","color":"#ffffff","count":null}]});
+        assert!(document(&json!([good])).is_ok());
+        assert!(document(&json!([{"type":"button","id":"b","label":"Бърз преглед","action":"quick-view"},{"type":"select","id":"s","options":[{"value":"a","label":"A"}],"value":"a","presentation":"beside"}])).is_ok());
+        assert!(document(&json!([{"type":"group","id":"g","presentation":"row","children":[]}])).is_ok());
+        assert!(document(&json!([{"type":"group","id":"g","presentation":"grid"}])).is_err());
+        assert!(document(&json!([{"type":"button","id":"b","label":"x","action":"format-disk"}])).is_err());
+        let rail=|button:Value|document(&json!([{"type":"group","id":"r","presentation":"rail","children":[button]}]));
+        assert!(rail(json!({"type":"button","id":"b","label":"Старт","icon":"play","command":"start","help":"Стакова кадрите"})).is_ok());
+        assert!(rail(json!({"type":"button","id":"b","label":"Филм","action":"quick-view"})).is_ok());
+        assert!(rail(json!({"type":"button","id":"b","label":"Стартирай всичко","icon":"play"})).is_err());
+        assert!(rail(json!({"type":"button","id":"b","label":"Старт"})).is_err());
+        assert!(rail(json!({"type":"text","id":"b","label":"Старт"})).is_err());
+        assert!(document(&json!([{"type":"group","id":"g","children":[{"type":"group","id":"r","presentation":"rail"}]}])).is_err());
+        assert_eq!(document(&json!([{"type":"button","id":"b","icon":"../x"}])).unwrap_err(),"Невалидна икона на бутон.");
+        let with=|key:&str,value:Value|{ let mut e=good.clone();e[key]=value;document(&json!([e])).unwrap_err() };
+        assert_eq!(with("value",json!("f9")),"Избраният кадър не е в списъка.");
+        assert_eq!(with("x",json!({"key":"when"})),"Невалидна ос на кадрите.");
+        assert_eq!(with("groups",json!([{"id":"cloud","label":"Облак","color":"red"}])),"Невалидни групи на кадрите.");
+        for rows in [json!([{"id":"f1"}]),json!([{"id":"f1","name":"a"},{"id":"f1","name":"b"}]),json!([{"id":"f1","name":"a","group":"rain"}]),json!([{"id":"f1","name":"a","list":[1]}])] {
+            assert_eq!(with("rows",rows),"Невалидни редове на кадрите.");
+        }
     }
 
     #[test]

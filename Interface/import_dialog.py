@@ -15,9 +15,11 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QDrag
 from PySide6.QtWidgets import (QAbstractItemView, QDialogButtonBox, QFormLayout, QLineEdit, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QMessageBox,
                                QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from Backend.Archive import kinds
+from Backend.Archive.foreign import is_foreign
 from Backend.Archive.structure import FIELDS, MANUAL_LIMIT, destination, fields, missing, render, schema
 from Backend.Fits.images import component
-from Interface import icons
+from Interface import archive_signs as signs, icons
 from Interface.archive_create import segment
 from Interface.archive_panel import line
 from Interface.worker import background
@@ -31,7 +33,8 @@ TAGS = [('Без етикет', None), ('Астрофотография', dict(k
 
 
 def archives_with_path(app):
-    return [a for a in app.settings.value.get('archives', []) if (a.get('path') or a.get('storage') == 'reference') and not a.get('hidden')]
+    return [a for a in app.settings.value.get('archives', []) if (a.get('path') or a.get('storage') == 'reference') and not a.get('hidden')
+            and (a.get('writable') or not is_foreign(a['id']))]
 
 
 def accept_frame_drop(event):
@@ -271,10 +274,12 @@ class ImportDialog(QDialog):
         foot = QHBoxLayout()
         foot.setContentsMargins(12, 8, 12, 10)
         foot.addLayout(mode_row)
-        remembered = QLabel('Изборът се запомня')
-        remembered.setObjectName('muted')
+        self.remembered = QLabel()
+        self.remembered.setObjectName('muted')
+        self.mode.idToggled.connect(self._mode_changed)
+        self._mode_changed()
         foot.setSpacing(12)
-        foot.addWidget(remembered)
+        foot.addWidget(self.remembered)
         foot.addWidget(self.progress, 1)
         foot.addStretch(0)
         foot.addWidget(cancel)
@@ -316,6 +321,25 @@ class ImportDialog(QDialog):
         self.expand_button.setEnabled(enabled)
         self.collapse_button.setEnabled(enabled)
 
+    def _mode_changed(self, *_):
+        """A move without a backup leaves each frame on one disk only: it is said beside the choice."""
+        copied = self.app.protection.copied
+        alone = self.mode.checkedId() == 1 and not copied
+        self.remembered.setText('Няма резервно копие' if alone else 'Изборът се запомня' if copied else '')
+        self.remembered.setStyleSheet(f'color:{MISSING}' if alone else '')
+
+    def _ask_alone(self):
+        """A move without a backup: 'copy', 'move', or None to stop."""
+        box = QMessageBox(QMessageBox.Warning, 'Премести', 'Няма резервно копие на кадрите', parent=self)
+        box.setInformativeText('След преместването всеки кадър остава само в архива. Ако дискът се повреди, кадрите се губят.\n\n'
+                               'По-сигурно е сега да копираш, а източника да почистиш след резервно копие.')
+        copy = box.addButton('Копирай', QMessageBox.AcceptRole)
+        move = box.addButton('Премести въпреки това', QMessageBox.DestructiveRole)
+        box.addButton('Отказ', QMessageBox.RejectRole)
+        box.setDefaultButton(copy)
+        box.exec()
+        return {copy: 'copy', move: 'move'}.get(box.clickedButton())
+
     def _archive_changed(self):
         self._set_folder_buttons(False)
         row = next((a for a in archives_with_path(self.app) if a['id'] == self.archive_id()), {})
@@ -325,9 +349,9 @@ class ImportDialog(QDialog):
         self.hint.setVisible(bool(self.levels))
         self.is_stack = row.get('type', self.archive_id()) == 'stacks'
         movable = bool(self.layout_spec and row.get('storage') != 'reference')
-        self.mode.button(0).setText('Само препратки' if row.get('storage') == 'reference' else 'Копирай')
+        self.mode.button(0).setText('Изпрати копие' if is_foreign(row.get('id', '')) else 'Само препратки' if row.get('storage') == 'reference' else 'Копирай')
         self.mode.button(1).setEnabled(movable)
-        self.mode.button(1 if movable and row.get('importDefault') == 'move' else 0).setChecked(True)
+        self.mode.button(1 if movable and row.get('importDefault') == 'move' and self.app.protection.copied else 0).setChecked(True)
         if self.token:
             # Rebuild the new layout from exactly the rows still in the preview.
             if not self.files:
@@ -433,7 +457,9 @@ class ImportDialog(QDialog):
                 item = QTreeWidgetItem([f['name']])
                 item.setData(0, Qt.UserRole, index)
                 item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled)
-                item.setIcon(0, icons.archive_icon('fits'))
+                kind = kinds.file_kind(f['name'], f['kind'] or '')  # known before the file is in the archive
+                item.setIcon(0, signs.icon(kind, 16))
+                item.setToolTip(0, signs.word(kind, f['name']))
                 self._mark(item)
                 if index in selected:
                     item.setSelected(True)
@@ -642,13 +668,13 @@ class ImportDialog(QDialog):
             node.values = values + node.values[depth:]
             self.folders[node.path_parts] = node
         folder.setText(0, path[-1])
+        self._sign(folder)
         self.placements.update(updates)
         self._refresh_items(items)
         return True
 
     def _add_folder(self, parent, prefix, values):
         folder = QTreeWidgetItem(parent, [prefix[-1]])
-        folder.setIcon(0, icons.archive_icon('folder'))
         folder.setFlags(Qt.ItemIsEnabled)
         folder.path_parts = prefix
         folder.count = 0
@@ -659,8 +685,21 @@ class ImportDialog(QDialog):
             if len(prefix) > 1:
                 flags |= Qt.ItemIsSelectable | Qt.ItemIsDragEnabled
             folder.setFlags(flags)
+        self._sign(folder)
         self.folders[prefix] = folder
         return folder
+
+    def _sign(self, folder):
+        """A folder gets the sign of what it holds: a telescope, the kind of its object, the Moon of its night."""
+        values = getattr(folder, 'values', [])
+        field, value = (self.levels[len(values) - 1].get('field'), values[-1]) if 0 < len(values) <= len(self.levels) else ('', '')
+        kind, night = 'folder', ''
+        if field == 'object':
+            kind = kinds.object_kind(value)
+            folder.setToolTip(0, signs.word(kind))
+        elif field in ('telescope', 'night'):
+            kind, night = field, str(value or '') if field == 'night' else ''
+        folder.setIcon(0, signs.icon(kind, 16, night))
 
     def _folder_for(self, parts, meta, name):
         parent = self.table.invisibleRootItem()
@@ -930,7 +969,12 @@ class ImportDialog(QDialog):
         if skipped and QMessageBox.question(self, 'Внеси файлове', f'{len(skipped)} файла нямат място и ще отидат в „Неизвестен…“. Да продължа ли?') != QMessageBox.Yes:
             return
         mode = 'move' if self.mode.checkedId() == 1 else 'copy'
-        if mode == 'move' and QMessageBox.question(
+        if mode == 'move' and not self.app.protection.copied:
+            mode = self._ask_alone()
+            if not mode:
+                return
+            self.mode.button(1 if mode == 'move' else 0).setChecked(True)
+        elif mode == 'move' and QMessageBox.question(
                 self, 'Премести', 'След проверка на копията оригиналите ще отидат в кошчето. Да продължа ли?',
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return

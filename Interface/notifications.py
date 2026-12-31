@@ -2,7 +2,8 @@
 from datetime import datetime
 from PySide6.QtCore import QSettings, QTimer, Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QListWidget,
-    QPushButton, QStyle, QSystemTrayIcon, QToolButton, QVBoxLayout)
+    QPushButton, QStyle, QSystemTrayIcon, QVBoxLayout)
+from Interface.rail import status_button
 
 
 class Notifications(QDialog):
@@ -11,8 +12,7 @@ class Notifications(QDialog):
         self.main, self.events = window, events
         self.setWindowTitle('Известия')
         self.resize(540, 410)
-        self.button = QToolButton(window)
-        self.button.setObjectName('flat')
+        self.button = status_button('speech', window)
         self.button.clicked.connect(self.open_center)
         self.settings = QSettings(QSettings.IniFormat,QSettings.UserScope,'AstroArchive','Beta2')
         self.tray = None

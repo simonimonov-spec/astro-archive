@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout
                                QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHeaderView)
 from Interface.top_bar import TOOLS
 from Interface.worker import background
+from Backend.Archive.foreign import is_foreign
 
 ONE = 'Само за един файл или папка (папката важи за всичко в нея).'
 
@@ -51,8 +52,11 @@ def build(panel, chosen):
     """The menu for the chosen archive entries, or for the open folder when nothing is chosen."""
     m = QMenu(panel)
     m.setToolTipsVisible(True)
+    foreign = is_foreign(panel.archive or '')
     if not chosen:
         m.addAction('Постави\tCtrl+V', panel.paste).setEnabled(panel.can_paste)
+        if foreign:
+            return m
         m.addAction('Нова папка тук…', panel.new_folder)
         m.addSeparator()
         _place(panel, m, chosen)
@@ -72,6 +76,8 @@ def build(panel, chosen):
     if len(chosen) == 1 and chosen[0]['kind'] == 'folder':
         m.addAction('Отвори в нов раздел', lambda: panel.new_tab(panel.archive, chosen[0]['relativePath']))
         m.addSeparator()
+    if foreign:
+        return _foreign(panel, m, chosen, files)
     file_actions(m,panel,[e['id'] for e in files if e.get('id')])
     m.addAction('Отвори кошчето…',lambda:show_trash(panel))
     m.addSeparator()
@@ -90,19 +96,11 @@ def build(panel, chosen):
     if panel.found:
         parent = chosen[0]['relativePath'].rpartition('/')[0]
         single(m.addAction('Отвори папката, в която е', lambda: panel.go(panel.archive, parent)), several)
-    if files:
-        if any(e.get('id') for e in files):  # only frames are judged
-            m.addAction('Одобри', lambda: panel.decide('approved'))
-            m.addAction('Изключи', lambda: panel.decide('excluded'))
-            m.addAction('За преглед', lambda: panel.decide('review'))
-            m.addSeparator()
+    _judge(panel, m, files)
     if entries:
         m.addMenu(_tags(panel, m, entries))
         m.addAction('Добави към група…', panel.to_group).setEnabled(any(e.get('id') for e in entries))  # files go to a group, by id
-        tools = m.addMenu('Инструменти')
-        for name in TOOLS:
-            tools.addAction(name, lambda n=name: panel.toolRequested.emit(n))
-        m.addSeparator()
+        _tools(panel, m)
         one = entries[0]
         single(m.addAction('Информация…', lambda: information(panel, one)), several)
         single(m.addAction('Редактирай информацията…', lambda: edit(panel, one)), several)
@@ -119,6 +117,33 @@ def build(panel, chosen):
     m.addAction('Постави\tCtrl+V', panel.paste).setEnabled(panel.can_paste)
     m.addAction('Нова папка тук…', panel.new_folder).setEnabled(bool(panel.archive))
     m.addAction('В кошчето', panel.trash)
+    return m
+
+
+def _judge(panel, m, files):
+    if any(e.get('id') for e in files):  # only frames are judged
+        m.addAction('Одобри', lambda: panel.decide('approved'))
+        m.addAction('Изключи', lambda: panel.decide('excluded'))
+        m.addAction('За преглед', lambda: panel.decide('review'))
+        m.addSeparator()
+
+
+def _tools(panel, m):
+    tools = m.addMenu('Инструменти')
+    for name in TOOLS:
+        tools.addAction(name, lambda n=name: panel.toolRequested.emit(n))
+    m.addSeparator()
+
+
+def _foreign(panel, m, chosen, files):
+    """What can be done with the files of another computer: nothing is changed there."""
+    if panel.found:
+        parent = chosen[0]['relativePath'].rpartition('/')[0]
+        single(m.addAction('Отвори папката, в която е', lambda: panel.go(panel.archive, parent)), len(chosen) > 1)
+    _judge(panel, m, files)
+    _tools(panel, m)
+    single(m.addAction('Информация…', lambda: information(panel, chosen[0])), len(chosen) > 1)
+    m.addAction('Копирай\tCtrl+C', lambda: panel.remember('copy'))
     return m
 
 
@@ -154,6 +179,8 @@ def locate(panel, target):
         return None
     target = Path(target)
     for a in panel.archives():
+        if not a.get('path'):
+            continue  # its files are elsewhere
         try:
             relative = target.resolve().relative_to(Path(a['path']).resolve())
         except (ValueError, OSError):
@@ -245,7 +272,7 @@ def information(panel, e):
     rows = [('Път', e['relativePath'] or e['name']), ('Изображения', str(data['count'])),
             ('Размер', f"{(data['totals'].get('bytes') or 0) / 1048576:.2f} MB".replace('.', ','))]
     rows += [(f['title'], str(data['values'][f['key']])) for f in data['fields'] if data['values'].get(f['key']) not in (None, '')]
-    extra = [('Редактирай информацията…', lambda: edit(panel, e))] if data['count'] else []
+    extra = [('Редактирай информацията…', lambda: edit(panel, e))] if data['count'] and not is_foreign(panel.archive) else []
     if e.get('id') and e['kind'] != 'folder':
         extra.append(('Отвори в работното поле', lambda: panel.activate(e)))
     table_dialog(panel, f"Информация · {e['name']}", rows, extra)

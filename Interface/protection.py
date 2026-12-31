@@ -5,8 +5,10 @@ import datetime as dt
 from pathlib import Path
 import time
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel,
-                               QLineEdit, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QCheckBox, QComboBox, QFileDialog, QLabel, QLineEdit, QMessageBox, QProgressBar
+from Interface.fields import Fields
+from Interface.icons import GREEN, RED
+from Interface.rail import button, main, plain, quiet
 from Interface.worker import background
 from Backend.Foundation.protection import Vault
 from Backend.Foundation.protection_manager import Manager
@@ -41,104 +43,80 @@ def status(manager):
     return f'Папки с копия · {len(targets)} от 2', 'Последен запис на най-старото копие · ' + when(oldest)
 
 
-def label(text='', muted=False):
+def label(text=''):
     item = QLabel(text)
     item.setTextFormat(Qt.PlainText)
-    item.setWordWrap(True)
-    if muted:
-        item.setObjectName('muted')
     return item
 
 
-class ProtectionPanel(QWidget):
+class ProtectionPanel(Fields):
     def __init__(self, manager: Manager):
-        super().__init__()
+        super().__init__(140, 206)
         self.manager = manager
-        self.setObjectName('protection')
-        self.box = box = QVBoxLayout(self)
-        box.setContentsMargins(0, 0, 0, 0)
-        box.setSpacing(7)
         self.controls = []
         self.pending = False
         self.vault = None
-        self.heading('Резервни копия')
-        box.addWidget(label('Избери празни папки на отделни носители. Пази едното копие извън дома. '
-                            'Настройките тук се прилагат с „Приложи“.', True))
         cfg = manager.config
+        copies = self.section('Резервни копия').beside(self.button(quiet, 'task', 'Провери всички версии', lambda: self.run('verify'))).beside(
+            self.button(main, 'copy', 'Копирай сега', lambda: self.run('backup'), height=28))
         self.fields, self.info = [], []
-        for i in range(2):
-            line = self.row()
-            line.addWidget(label(str(i + 1)))
-            field = QLineEdit()
+        for i, name in enumerate(('Първо копие', 'Второ копие, извън дома')):
+            field = QLineEdit(cfg['targets'][i]['path'] if i < len(cfg['targets']) else '')
             field.setPlaceholderText('Папка на друг диск' if i == 0 else 'Втора папка по избор')
-            if i < len(cfg['targets']):
-                field.setText(cfg['targets'][i]['path'])
             field.setCursorPosition(0)
-            line.addWidget(field, 1)
+            field.setFixedHeight(26)
             self.fields.append(field)
             self.controls.append(field)
-            self.button(line, 'Избери…', lambda _, f=field: self.choose(f))
-            status = label('', True)
-            self.info.append(status)
-            box.addWidget(status)
-        line = self.row()
+            copies.line((field, 1), self.button(plain, 'open', 'Избери папка…', lambda f=field: self.choose(f)), name=name)
+            dot, status = QLabel(), label()
+            dot.setFixedSize(8, 8)
+            status.setObjectName('fieldnote')
+            status.setWordWrap(True)
+            copies.line(dot, (status, 1), name='', height=0)
+            self.info.append((copies.row, dot, status))
+        copies.note('Избери празни папки на отделни дискове. Пази едното копие извън дома.')
         self.auto = QCheckBox('Автоматично')
         self.auto.setChecked(cfg.get('automatic', True) if cfg['targets'] else True)
-        line.addWidget(self.auto)
         self.period = QComboBox()
         for hrs, text in [(1,'Всеки час'), (6,'На 6 часа'), (12,'На 12 часа'), (24,'Всеки ден'), (168,'Всяка седмица')]:
             self.period.addItem(text, hrs)
         self.period.setCurrentIndex(self.period.findData(cfg['hours']))
+        self.period.setFixedSize(130, 26)
         self.controls.extend((self.period, self.auto))
-        line.addWidget(self.period)
-        line.addStretch()
-        self.button(line, 'Приложи', self.configure)
+        copies.line(self.auto, self.period, self.button(quiet, 'tick', 'Приложи', self.configure), None, name='График')
+        copies.note('Автоматичните копия и дневната проверка вървят само докато програмата е отворена.')
         self.warning = label()
-        self.warning.setStyleSheet('color:#e8bc78')
-        box.addWidget(self.warning)
-        box.addWidget(label('Автоматичните копия и дневната проверка работят при включен график и отворена програма.', True))
-        line = self.row()
-        self.button(line, 'Копирай сега', lambda: self.run('backup')).setObjectName('accent')
-        self.button(line, 'Провери всички версии', lambda: self.run('verify'))
-        line.addStretch()
-        self.stop = QPushButton('Спри')
-        self.stop.clicked.connect(manager.cancel.set)
-        line.addWidget(self.stop)
+        copies.note(self.warning)
+        self.warning.setObjectName('fieldwarn')
         self.progress = QProgressBar()
         self.progress.setFixedHeight(12)
         self.progress.setTextVisible(False)
-        box.addWidget(self.progress)
+        self.stop = button(quiet, 'close', 'Спри', run=manager.cancel.set)
+        copies.line((self.progress, 1), self.stop)
+        self.working = copies.row
         self.result = label()
         self.result.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        box.addWidget(self.result)
-        self.heading('Възстановяване')
-        line = self.row()
-        self.locations = QComboBox()
-        line.addWidget(self.locations, 1)
-        self.controls.append(self.locations)
-        self.button(line, 'Версии', self.history)
-        self.button(line, 'Отвори друго копие…', self.external)
-        line = self.row()
-        self.versions = QComboBox()
-        self.versions.setPlaceholderText('Избери „Версии“')
-        self.versions.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        line.addWidget(self.versions, 1)
-        self.controls.append(self.versions)
-        self.button(line, 'В нова папка…', self.restore)
-        self.locations.currentIndexChanged.connect(self.clear_versions)
-        self.file = QComboBox()
+        copies.note(self.result)
+        self.result.setObjectName('')
+        self.say('')
+        back = self.section('Възстановяване')
+        self.locations, self.versions, self.file = QComboBox(), QComboBox(), QComboBox()
+        self.versions.setPlaceholderText('Прочети версиите')
         self.file.setEditable(True)
         self.file.setInsertPolicy(QComboBox.NoInsert)
-        self.file.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.file.lineEdit().setPlaceholderText('Избери файл от версията')
-        self.controls.append(self.file)
+        self.file.lineEdit().setPlaceholderText('Избери файл')
+        for box in (self.locations, self.versions, self.file):
+            box.setMinimumWidth(0)
+            box.setMinimumContentsLength(4)
+            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            box.setFixedHeight(26)
+            self.controls.append(box)
+        back.line((self.locations, 1), self.wide('open', 'Отвори друго копие…', self.external), name='От копие')
+        back.line((self.versions, 1), self.button(plain, 'refresh', 'Прочети версиите', self.history), self.wide('restore', 'Всичко в нова папка…', self.restore), name='Версия')
+        back.line((self.file, 1), self.button(plain, 'refresh', 'Прочети файловете', self.files), self.wide('bring', 'Извлечи файла…', self.extract), name='Един файл')
+        back.note('Файловете и предишните версии остават непокътнати. При възстановяване автоматизациите се изключват.')
+        self.locations.currentIndexChanged.connect(self.clear_versions)
         self.versions.currentIndexChanged.connect(self.file.clear)
-        line = self.row()
-        self.button(line, 'Файлове', self.files)
-        line.addWidget(self.file, 1)
-        self.button(line, 'Извлечи…', self.extract)
-        box.addWidget(label('Файловете и предишните версии остават непокътнати. '
-                            'При възстановяване автоматизациите се изключват.', True))
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.seen = None
@@ -153,23 +131,21 @@ class ProtectionPanel(QWidget):
         self.timer.stop()
         super().hideEvent(event)
 
-    def heading(self, text):
-        title = label(text)
-        title.setStyleSheet('font-size:15px;font-weight:600;margin-top:3px')
-        self.box.addWidget(title)
+    def button(self, kind, icon, text, run, **more):
+        """One that rests while the copies work."""
+        b = button(kind, icon, text, run=run, **more)
+        b.setAutoDefault(False)
+        self.controls.append(b)
+        return b
 
-    def row(self):
-        row = QHBoxLayout()
-        self.box.addLayout(row)
-        return row
+    def wide(self, icon, text, run):
+        b = self.button(quiet, icon, text, run)
+        b.setMinimumWidth(164)
+        return b
 
-    def button(self, row, text, slot):
-        button = QPushButton(text)
-        button.setAutoDefault(False)
-        button.clicked.connect(slot)
-        self.controls.append(button)
-        row.addWidget(button)
-        return button
+    def say(self, text):
+        self.result.setText(text)
+        self.result.setVisible(bool(text))
 
     def choose(self, field):
         path = QFileDialog.getExistingDirectory(self, 'Празна папка за резервни копия')
@@ -185,8 +161,7 @@ class ProtectionPanel(QWidget):
         busy = self.manager.lock.locked() or self.pending
         for widget in self.controls:
             widget.setEnabled(not busy)
-        self.stop.setEnabled(busy)
-        self.progress.setVisible(busy)
+        self.working.setVisible(busy)
         n, count = self.manager.progress or (0, 0)
         self.progress.setRange(0, count)
         self.progress.setValue(n)
@@ -201,18 +176,20 @@ class ProtectionPanel(QWidget):
             self.locations.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             for n, path in enumerate(paths, 1):
                 self.locations.addItem(f'Копие {n} · {path}', path)
-        for i, status in enumerate(self.info):
-            status.setVisible(i < len(targets))
+        for i, (row, dot, status) in enumerate(self.info):
+            row.setVisible(i < len(targets))
             if i >= len(targets):
                 continue
             t = targets[i]
             problem = t.get('backupError') or t.get('verifyError')
+            dot.setStyleSheet(f"background:{RED if problem else GREEN if t.get('backup') else '#e8bc78'};border-radius:4px")
             if t.get('withoutBaseline') and not problem:
                 status.setToolTip(f"Без предишна контролна сума · {t['withoutBaseline']}")
             else:
                 status.setToolTip('')
             status.setText(problem or f"Запис · {when(t.get('backup'))}    Проверка · {when(t.get('verified'))}"
                            + (f"    Записи · {t['records']}" if 'records' in t else ''))
+        self.locations.setPlaceholderText('Още няма копие')
         self.warning.setText(self.manager.problem or ('Липсва независимо резервно копие.' if not targets
                              else 'Провери дали папките са на отделни физически дискове.'))
         if targets:
@@ -225,7 +202,7 @@ class ProtectionPanel(QWidget):
     def start(self, text, work, done):
         if self.pending:
             return
-        self.result.setText(text)
+        self.say(text)
         self.pending = True
         self.refresh()
 
@@ -235,40 +212,40 @@ class ProtectionPanel(QWidget):
             if ok:
                 done(value)
             else:
-                self.result.setText('Проблем · ' + str(value))
+                self.say('Проблем · ' + str(value))
         background(work, lambda value: complete(value, True), lambda error: complete(error, False))
 
     def configure(self):
         paths = [f.text().strip() for f in self.fields if f.text().strip()]
         if not paths:
-            self.result.setText('Избери поне една папка.')
+            self.say('Избери поне една папка.')
             return
         period, auto = self.period.currentData(), self.auto.isChecked()
         self.start('Проверка на папките…', lambda: self.manager.configure(paths, period, auto),
-                   lambda _: self.result.setText('Графикът е записан.' if auto else 'Избрано е ръчно копиране.'))
+                   lambda _: self.say('Графикът е записан.' if auto else 'Избрано е ръчно копиране.'))
 
     def run(self, action):
         def done(report):
             if not report['ok']:
                 if any(r.get('partial') for r in report['results']):
                     self.clear_versions()
-                    self.result.setText('Непълно копие. Отвори „Версии“ за спасените файлове.')
+                    self.say('Непълно копие. Прочети версиите за спасените файлове.')
                     return
-                self.result.setText('Има грешки. Провери реда на всяко копие.')
+                self.say('Има грешки. Провери реда на всяко копие.')
                 return
             result = report['results'][0]
             text = 'Копията са записани и проверени.' if action == 'backup' else 'Всички версии са проверени.'
             if result.get('withoutBaseline'):
                 text += f" Без предишен отпечатък в каталога · {result['withoutBaseline']}"
-            self.result.setText(text)
+            self.say(text)
             self.clear_versions()
         self.start('Копиране…' if action == 'backup' else 'Проверка…', lambda: self.manager.run(action), done)
 
-    def history(self, checked=False, folder=None):
+    def history(self, folder=None):
         self.clear_versions()
         index = self.locations.currentIndex()
         if folder is None and index < 0:
-            self.result.setText('Избери хранилище.')
+            self.say('Избери хранилище.')
             return
         def read():
             vault = Vault.open(folder) if folder else self.manager._vault(self.manager.config['targets'][index])
@@ -280,7 +257,7 @@ class ProtectionPanel(QWidget):
                 self.versions.addItem(prefix + when(int(name[:20]) / 1e9) + ' · ' + name[21:29], name)
             if versions:
                 self.versions.setCurrentIndex(0)
-            self.result.setText(f'Версии · {len(versions)}   {self.vault.path}')
+            self.say(f'Версии · {len(versions)}   {self.vault.path}')
         self.start('Зареждане…', read, done)
 
     def external(self):
@@ -290,7 +267,7 @@ class ProtectionPanel(QWidget):
 
     def selected(self):
         if not self.vault or not self.versions.currentData():
-            self.result.setText('Първо избери версия.')
+            self.say('Първо избери версия.')
             return None, None
         return self.vault, self.versions.currentData()
 
@@ -303,7 +280,7 @@ class ProtectionPanel(QWidget):
             self.file.addItems(names)
             self.file.setCurrentIndex(0)
             self.file.completer().setFilterMode(Qt.MatchContains)
-            self.result.setText(f'Файлове · {len(names)}')
+            self.say(f'Файлове · {len(names)}')
         self.start('Прочитане…', lambda: sorted(vault.manifest(version)['files']), done)
 
     def extract(self):
@@ -314,7 +291,7 @@ class ProtectionPanel(QWidget):
         path, _ = QFileDialog.getSaveFileName(self, 'Извлечи в нов файл', Path(name).name)
         if path:
             self.start('Извличане…', lambda: self.manager.extract(vault, version, name, Path(path)),
-                       lambda out: self.result.setText('Проверен файл · ' + str(out)))
+                       lambda out: self.say('Проверен файл · ' + str(out)))
 
     def restore(self):
         vault, version = self.selected()
@@ -326,9 +303,9 @@ class ProtectionPanel(QWidget):
         target = Path(parent) / ('AstroArchive-' + dt.datetime.now().strftime('%Y%m%d-%H%M%S'))
         question = f'Да възстановя ли цялата версия от {self.versions.currentText()} в нова папка?\n{target}'
         if version.endswith('.partial.json'):
-            question = f'Аварийното копие съдържа само проверени файлове без каталог. Да ги извлека ли?\\n{target}'
+            question = f'Аварийното копие съдържа само проверени файлове без каталог. Да ги извлека ли?\n{target}'
         if QMessageBox.question(self, 'Възстановяване', question, QMessageBox.Yes | QMessageBox.No,
                                 QMessageBox.No) != QMessageBox.Yes:
             return
         self.start('Възстановяване…', lambda: self.manager.restore(vault, version, target),
-                   lambda r: self.result.setText(f"Възстановени · {r['restored']}   {r['path']}"))
+                   lambda r: self.say(f"Възстановени · {r['restored']}   {r['path']}"))

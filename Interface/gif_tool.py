@@ -13,13 +13,15 @@ The archive files are only read; the GIF is a new file.
 """
 from __future__ import annotations
 import base64
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
-                               QLabel, QListView, QListWidget, QListWidgetItem, QProgressBar, QPushButton,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout,
+                               QLabel, QListView, QListWidget, QListWidgetItem, QProgressBar,
                                QRadioButton, QSlider, QToolButton, QVBoxLayout, QWidget)
-from Interface.frame import NoWheel, ToolHeader
-from Interface.quality_tool import QualityTool, bulgarian, section, small
+from Interface.fields import Fields, fill, headed
+from Interface.frame import ToolHeader
+from Interface.quality_tool import STYLE, QualityTool, bulgarian
+from Interface.rail import button, main, plain, sign
 
 SIZES = [320, 480, 640, 800, 1024]
 LIMIT = 300
@@ -27,24 +29,6 @@ LIMIT = 300
 
 def picture(data_url):
     return QImage.fromData(base64.b64decode(data_url.split(',', 1)[1]))
-
-
-def player_icon(play):
-    """▶ or ❚❚ drawn as shapes: the text glyphs came out tiny in the button's font."""
-    pix = QPixmap(32, 32)
-    pix.setDevicePixelRatio(2)
-    pix.fill(Qt.transparent)
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor('#e6e6e6'))
-    if play:
-        p.drawPolygon([QPointF(4, 2), QPointF(14, 8), QPointF(4, 14)])
-    else:
-        p.drawRect(QRectF(3.5, 2, 3.5, 12))
-        p.drawRect(QRectF(9, 2, 3.5, 12))
-    p.end()
-    return QIcon(pix)
 
 
 class GifView(QWidget):
@@ -133,6 +117,7 @@ class GifTool(QWidget):
     _holder = QualityTool._holder
     _open_chart = QualityTool._open_chart
     _fit_in_area = QualityTool._fit_in_area
+    NARROW = 250  # no rail: there is one button
 
     def __init__(self, app, parent=None):
         super().__init__(parent)
@@ -142,74 +127,30 @@ class GifTool(QWidget):
         self.ids, self.frames, self.images, self.excluded, self.position = [], [], {}, set(), 0
         self.task, self.prepared_for, self.saving = None, None, False
         self.box = [.1, .1, .8, .8]
-        self.setStyleSheet('QWidget#qleft{background:#252525} QFrame#qsection{border-bottom:1px solid #3a3a3a} QLabel#qhead{font-weight:600;color:#cccccc}'
-                           ' QLabel#qhead:disabled{color:#5f5f5f} QWidget#qualitytool{background:#1e1e1e} QComboBox{background:#2a2a2a;'
-                           'border:1px solid #3a3a3a;border-radius:4px;padding:1px 4px}'
-                           ' QListWidget#strip{background:#1b1b1b;border:none;border-top:1px solid #333}'
-                           ' QListWidget#strip::item{border:1px solid #444;border-radius:2px;margin:2px}'
-                           ' QListWidget#strip::item:selected{border:2px solid #3584e4;background:transparent}')
-        left = QWidget()
-        left.setObjectName('qleft')
-        col = QVBoxLayout(left)
-        col.setContentsMargins(0, 0, 0, 0)
-        col.setSpacing(0)
+        self.setStyleSheet(STYLE + 'QListWidget#strip{background:#1b1b1b;border:none;border-top:1px solid #333}'
+                           'QListWidget#strip::item{border:1px solid #444;border-radius:2px;margin:2px}'
+                           'QListWidget#strip::item:selected{border:2px solid #3584e4;background:transparent}')
         self.header = ToolHeader('Създаване на GIF')
-        col.addWidget(self.header)
-
-        box, lay = section('Данни')
-        self.files = QLabel()
-        self.files.setObjectName('muted')
-        self.files.setWordWrap(True)
-        self.progress = QProgressBar()
+        page = self.fields = Fields()
+        self.files, self.progress, self.phase = QLabel(), QProgressBar(), QLabel()
         self.progress.hide()
-        self.phase = QLabel()
-        self.phase.setObjectName('muted')
-        self.phase.setWordWrap(True)
+        page.section('Кадри').note(self.files).put(self.progress).note(self.phase)
         self.phase.hide()
-        for w in (self.files, self.progress, self.phase):
-            lay.addWidget(w)
-        col.addWidget(box)
-
-        self.frames_box, lay = section('Кадри')
         self.c_align, self.c_same = QCheckBox('Подравни по звездите'), QCheckBox('Еднакво разтягане')
-        for c in (self.c_align, self.c_same):
+        self.speed, self.size, self.c_pingpong = QSlider(Qt.Horizontal), QComboBox(), QCheckBox('Обратно и напред')
+        self.c_time, self.c_crop = QCheckBox('Час върху кадъра'), QCheckBox('Изрежи по пунктира')
+        for c in (self.c_align, self.c_same, self.c_time):
             c.setChecked(True)
-            lay.addWidget(c)
-        col.addWidget(self.frames_box)
-
-        self.anim_box, lay = section('Анимация')
-        self.speed_label, self.speed = QLabel(), QSlider(Qt.Horizontal)
         self.speed.setRange(1, 30)
         self.speed.setValue(8)
-        lay.addWidget(self.speed_label)
-        lay.addWidget(self.speed)
-        form = QFormLayout()
-        form.setSpacing(3)
-        self.size = QComboBox()
-        for value in SIZES:
-            self.size.addItem(f'{value} px', value)
+        fill(self.size, [(value, f'{value} px') for value in SIZES])
         self.size.setCurrentIndex(SIZES.index(640))
-        form.addRow('Размер', self.size)
-        lay.addLayout(form)
-        self.c_crop, self.c_time, self.c_pingpong = QCheckBox('Изрязване (пунктирът)'), QCheckBox('Час върху кадъра'), QCheckBox('Обратно и напред')
-        self.c_time.setChecked(True)
-        for c in (self.c_crop, self.c_time, self.c_pingpong):
-            lay.addWidget(c)
-        col.addWidget(self.anim_box)
-
-        self.save_box, lay = section('Запазване')
-        self.b_create = QPushButton('Създай GIF…')
-        self.b_create.setObjectName('accent')
-        lay.addWidget(self.b_create)
-        col.addWidget(self.save_box)
-        col.addStretch(1)
-        self._no_wheel = NoWheel(self)
-        for w in left.findChildren(QComboBox) + left.findChildren(QSlider):
-            w.setFocusPolicy(Qt.StrongFocus)
-            w.installEventFilter(self._no_wheel)
-        for w in left.findChildren(QCheckBox) + left.findChildren(QLabel):
-            w.setMinimumWidth(0)
-        left.setFixedWidth(250)
+        self.frames_box = page.section('').tick(self.c_align).tick(self.c_same)
+        self.move_box = page.section('Движение').slide('Скорост', self.speed, lambda value: f'{value} кадъра/с').tick(self.c_pingpong)
+        self.anim_box = page.section('Картина').pick('Размер', self.size).tick(self.c_time).tick(self.c_crop)
+        self.b_create = button(main, 'save', 'Създай GIF…', run=self.save)
+        page.lay.addSpacing(14)
+        page.lay.addWidget(self.b_create)
 
         # Right: the frame, the player and the strip. Hidden until the frames are ready.
         self.right_part = QWidget()
@@ -227,11 +168,7 @@ class GifTool(QWidget):
         body.addWidget(self.view, 1)
         player = QHBoxLayout()
         player.setContentsMargins(8, 4, 8, 4)
-        self.b_play = QToolButton()
-        self.b_play.setFixedSize(30, 24)
-        self.b_play.setIconSize(QSize(16, 16))
-        self.b_play.setIcon(player_icon(True))
-        self.b_play.setToolTip('Пусни / спри')
+        self.b_play = plain(QToolButton(), 'play', 'Пусни / спри')
         self.slider = QSlider(Qt.Horizontal)
         self.slider.setToolTip('Кадър')
         self.count = QLabel()
@@ -261,7 +198,7 @@ class GifTool(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
-        row.addWidget(left)
+        row.addWidget(headed(self.header, page))
         row.addWidget(self.right_part, 1)
 
         self.timer = QTimer(self, timeout=self._tick)
@@ -277,7 +214,6 @@ class GifTool(QWidget):
         self.c_time.toggled.connect(self.refresh)
         self.c_pingpong.toggled.connect(lambda *_: (setattr(self, 'position', 0), self.refresh()))
         self.view.changed.connect(lambda: setattr(self, 'box', list(self.view.crop)))
-        self.b_create.clicked.connect(self.save)
         self._speed()
         self.set_files([])
 
@@ -388,17 +324,16 @@ class GifTool(QWidget):
 
     # Player
     def _speed(self, *_):
-        self.speed_label.setText(f'Скорост · {self.speed.value()} кадъра/с')
         self.timer.setInterval(round(1000 / self.speed.value()))
 
     def play(self):
         if len(self.sequence()) >= 2:
             self.timer.start()
-            self.b_play.setIcon(player_icon(False))
+            sign(self.b_play, 'pause')
 
     def stop(self):
         self.timer.stop()
-        self.b_play.setIcon(player_icon(True))
+        sign(self.b_play, 'play')
 
     def _tick(self):
         played = self.sequence()
@@ -415,8 +350,9 @@ class GifTool(QWidget):
         busy = self.task is not None
         has = bool(self.frames) and self.prepared_for == self.ids
         self.frames_box.setEnabled(len(self.ids) >= 2 and not busy)
+        self.move_box.setEnabled(has)
         self.anim_box.setEnabled(has)
-        self.save_box.setEnabled(has and not busy and bool(self.kept()))
+        self.b_create.setEnabled(has and not busy and bool(self.kept()))
         self._open_chart(has)
         played = self.sequence() if has else []
         self.position = min(self.position, max(0, len(played) - 1))

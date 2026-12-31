@@ -33,7 +33,7 @@ class CoverageProducts:
         rows=[r for r in requested if r.get('transform')];skipped=len(chosen)-len(rows)
         if not rows:raise ValueError('Няма кадри с известно общо разположение. Качеството им остава независимо от това; за мозайка е нужно общо звездно или WCS решение.')
         if len({r['reference'] for r in rows})!=1:raise ValueError('Избери една координатна група. Различните телескопи/филтри още нямат общо решение за покритие.')
-        signatures=[]
+        signatures=[];q.catalog.bring([r['id'] for r in rows],cancel,progress)
         for r in rows:
             stat=q.catalog.path(r['id']).stat()
             if (stat.st_size,stat.st_mtime_ns)!=(r.get('sourceSize'),r.get('sourceMtime')):raise ValueError('Кадър е променен след анализа. Преизчисли анализа преди покритието.')

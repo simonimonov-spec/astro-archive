@@ -17,7 +17,7 @@ class SideDock(QWidget):
         self.setObjectName('side')
         self.setAttribute(Qt.WA_StyledBackground)  # paints its own solid background over the see-through window
         self.keys = ['archive', 'groups']
-        self.tabs = QTabBar()
+        self.tabs = QTabBar(drawBase=False)  # the base is painted in the system's colours, dark in the day theme
         self.tabs.setExpanding(False)
         self.tabs.addTab('Архив')
         self.tabs.addTab('Групи')

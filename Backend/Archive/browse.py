@@ -68,3 +68,21 @@ class BrowseIndex:
         else:group=cache['groups'].get(rel,group)
         state=self.catalog.index_status(archive)
         return group_details(group,kind,row['meta'] if row else None,building=state['building'],stale=state['stale'])
+    def beneath(self,archive,relative=''):
+        """What the sums of the folders directly in `relative` do not hold: {folder: dict(nights, approved, excluded, review, all)}."""
+        start=relative+'/' if relative else '';found={}
+        for rel,row in self.get(archive)['files'].items():
+            if not rel.startswith(start) or '/' not in rel[len(start):]:continue
+            one=found.setdefault(start+rel[len(start):].split('/',1)[0],dict(nights=set(),approved=0,excluded=0,review=0,all=0))
+            meta=row['meta'];one['all']+=1;one['nights'].update(n for n in meta.get('sourceNights') or [meta.get('night')] if n)
+        with self.catalog.store.db() as db:  # asked anew: a judgement does not change the records
+            for rel,decision in db.execute("SELECT f.relative,d.decision FROM decisions d JOIN files f ON f.id=d.file WHERE f.archive=? AND f.deleted=0 AND f.relative>=? AND f.relative<?",(archive,start,relative+'0' if relative else '\U0010ffff')):
+                one=found.get(start+rel[len(start):].split('/',1)[0])
+                if one and decision in one:one[decision]+=1
+        for one in found.values():one['nights']=len(one['nights'])
+        return found
+    def last_stacks(self,objects):
+        """{object: id of its newest stack that is not excluded}, from all own archives."""
+        with self.catalog.store.db() as db:
+            return {name:ident for name,ident,_ in db.execute("SELECT f.c_object,f.id,max(coalesce(json_extract(f.meta,'$.created'),'')) FROM files f LEFT JOIN decisions d ON d.file=f.id "
+                "WHERE f.deleted=0 AND f.archive NOT GLOB 'remote-*' AND f.c_kind='stack' AND coalesce(d.decision,'')<>'excluded' AND f.c_object IN (SELECT value FROM json_each(?)) GROUP BY f.c_object",(json.dumps(sorted(objects)),))}

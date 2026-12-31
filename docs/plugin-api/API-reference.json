@@ -39,6 +39,7 @@
     "select",
     "button",
     "group",
+    "frames",
     "table",
     "list",
     "chart",

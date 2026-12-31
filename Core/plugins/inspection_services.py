@@ -157,9 +157,10 @@ class InspectionServices:
             if matrix.shape!=(3,3) or not np.isfinite(matrix).all() or abs(np.linalg.det(matrix))<1e-12:raise ValueError('Невалидна проекция.')
             return warp(p['image'],p['matrix'],p['shape'],order=p.get('order',1),cval=p.get('cval',0))
         if action=='annotate':return self.annotate(owner,p)
-        if action=='capabilities':return dict(warningTypes=list(WARNING_TYPES),scopes=list(WARNING_SCOPES),mark=True)
+        if action=='capabilities':return dict(warningTypes=list(WARNING_TYPES),scopes=list(WARNING_SCOPES),mark=True,frames=True,rail=True)   # what the interface draws: the element "frames", the buttons in a rail
         if action=='mark':return self.mark(p)
         if action=='decide':return self.decide(p)
+        if action=='decisions':return dict(decisions=self.service.catalog.decisions(self.identifiers(p.get('ids'))))   # what stands now, whoever decided it
         raise ValueError('Непозната операция на инспекционния SDK.')
 
     def decide(self,p):

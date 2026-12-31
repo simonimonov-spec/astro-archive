@@ -118,7 +118,7 @@ def main():
         back('папка със собствено име: отмяна')
 
         # Names
-        for view in ('huge', 'large', 'medium', 'list', 'details'):
+        for view in ('huge', 'large', 'medium', 'rows', 'list', 'details'):
             new()
             panel.set_view(view)
             desk.go(night42)
@@ -293,7 +293,7 @@ def main():
         back('грешка по средата на кошчето: отмяна')
 
         # Small things
-        for view in ('details', 'list'):
+        for view in ('details', 'list', 'rows'):
             desk.go(object42)
             panel.set_view(view)
             panel.set_group('type')

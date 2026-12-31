@@ -112,17 +112,18 @@ class Gif:
     def __init__(self, catalog, plans):
         self.catalog, self.plans = catalog, plans
 
-    def _items(self, ids):
+    def _items(self, ids, cancel=None, progress=None):
         ids = [str(i) for i in ids or []]
         rows = {r['id']: r for r in self.catalog.query(dict(ids=ids), slim=True)} if ids else {}
         if any(i not in rows for i in ids):
             raise ValueError('Някои кадри вече ги няма в архива.')
+        self.catalog.bring(ids, cancel, progress, whole=True)
         return [(rows[i], self.catalog.path(i)) for i in ids]
 
     def preview(self, ids, align, same, cancel, progress):
         """Small frames for the timeline and the player, in time order."""
         result = []
-        items = self._items(ids)
+        items = self._items(ids, cancel, progress)
         names = {row['id']: path.name for row, path in items}
         frames, missed = render(items, 480, align, same, None, cancel, progress)
         for row, image, when in frames:
@@ -133,7 +134,7 @@ class Gif:
 
     def save(self, ids, edge=640, fps=8, align=True, same=True, crop=None, timestamp=True,
              pingpong=False, target='frames', plan='', folder=None, cancel=None, progress=None):
-        items = self._items(ids)
+        items = self._items(ids, cancel, progress)
         fps = max(.5, min(30, float(fps)))
         part = progress and (lambda done, total, text: progress(2 * done, 3 * total, text))  # the last third is for the file
         frames, _ = render(items, edge, align, same, crop, cancel, part)
@@ -157,6 +158,7 @@ class Gif:
             if not folder or not Path(folder).is_dir():
                 raise ValueError('Избери папка за GIF-а.')
         elif target == 'frames':
+            self.catalog.require_own(first['archive'])
             folder = self.catalog.path(first['id']).parent
         else:
             raise ValueError('Непознато място за запис.')

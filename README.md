@@ -23,6 +23,9 @@ Astro Archive подрежда и пази астрономическите сн
 - **Компресия без загуба.** Кадрите стават `.fit.fz`, всяко копие се проверява до пиксел, оригиналът отива в кошчето. Siril чете тези файлове направо.
 - **Бърз преглед** (Инструменти). Кадрите един след друг като филм, подравнени по звездите; A одобрява, X отхвърля.
 - **Отчет за обект** (Инструменти). Часове по нощи и филтри, калибрация и готов текст за AstroBin.
+- **Архивът познава какво има в него.** Всеки тип файл и всеки вид обект има свой знак: light, dark, flat, стак, снимка, видео; галактика, мъглявина, куп, комета, планета. Нощта показва Луната си. Видът се вижда още при внасянето и нищо не се праща навън.
+- **Изгледи на архива** (бутонът „Преглед“ или Ctrl и колелцето). „Колони“ е по подразбиране: за обект – нощи, кадри и време, за нощ – Луната и подборът, за кадър – часът и оценката. „Редове с картинка“ и „Албум“ показват последния стак на обекта и кадрите нощ по нощ. „Променен“, „Тип“ и „Размер“ се включват с десен бутон върху заглавията.
+- **Път, „Назад“ и „Напред“.** Всяка папка в пътя е бутон, а дървото следва отворената папка.
 
 ## Какво е новото в Beta 2
 
@@ -50,7 +53,7 @@ Astro Archive Beta 2 is a file manager for astronomical images, now with its own
 
 Starting the script creates a desktop shortcut with the application icon if one with that name does not already exist. Existing shortcuts are left unchanged. If you move the application folder, delete the old shortcut and start the script from its new location to create a new one.
 
-In the code since Beta 2.0.1, not released yet: **Storage** (a map of the used space, with links to stacks and analyses), lossless compression to `.fit.fz`, **Blink**, and an **Object report** with text for AstroBin.
+In the code since Beta 2.0.1, not released yet: **Storage** (a map of the used space, with links to stacks and analyses), lossless compression to `.fit.fz`, **Blink**, an **Object report** with text for AstroBin, and an archive that knows what it holds: a sign for every kind of file and object, the Moon of every night, and three views (columns, rows with a picture, an album).
 
 ## Лиценз
 

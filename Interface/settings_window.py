@@ -1,52 +1,51 @@
-"""The settings (chosen variant 1): a window of its own, outside the work area, with the sections
-listed on the left and the chosen one on the right. "Запази" keeps the changes, "Отказ" drops them,
-"По подразбиране" puts the open section back to its defaults.
+"""The settings: a window of its own, outside the work area, with the sections listed on the left and the chosen
+one on the right, in the manner of the tools (Interface/fields.py). "Запази" lights when something is changed and
+keeps the changes, "Отказ" drops them, "Начални стойности" puts the open section back to its defaults.
 
-It keeps the settings of Beta 1.4:
-- Облик: theme (night sky, violet nebula, day, red observing mode with the pictures tinted red too,
-  own colours), work area background (theme, colour or picture), smooth animations;
-- Архиви и папки: the archives (change folder, remove, new), the database folder, asking about
-  pasted files that do not match the folder, telescope names;
-- Памет и работа: worker threads and the memory limit;
-- Изглед: the columns of the archive list and the quality tool's extended measures;
-- Плъгини: on/off with their permissions, problems, the plugins folder;
-- Език: Bulgarian or English;
-- За програмата: version and new versions, restart, archive check, logs.
-Plugin switches, the database folder and the archive check act at once, as in Beta 1.4.
+- Облик и език: theme (night sky, violet nebula, day, red observing mode with the pictures tinted red too,
+  own colours), work area background (theme, colour or picture), smooth animations, Bulgarian or English;
+- Архиви: the archives (change folder, remove, new), the columns of the archive list, the quality tool's extended
+  measures, asking about pasted files that do not match the folder;
+- Телескопи: telescope names, network folders;
+- Профили: the user's profiles, what kind of astronomer they are;
+- Резервни копия: Interface/protection.py;
+- Данни и памет: the database folder, worker threads, the memory limit, the archive check;
+- Плъгини: on/off with their permissions, problems, the plugins folder, the catalogue;
+- За програмата: version and new versions, logs, restart.
+Plugin switches, the database folder, a new archive and the archive check act at once.
 """
 from __future__ import annotations
 import copy, os
 from pathlib import Path
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog, QFormLayout,
-                               QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QListWidget, QMessageBox, QPushButton,
-                               QRadioButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
-                               QVBoxLayout, QWidget)
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+                               QHeaderView, QInputDialog, QLabel, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea,
+                               QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 from Backend.Foundation.branding import APP_NAME, APP_VERSION
-from Interface import translate
-from Interface.archive_panel import COLUMNS
+from Interface import icons, theme, translate
+from Interface.archive_list import COLUMNS, EXTRA, shown, toggled
+from Interface.fields import BAR, Fields, Place
+from Interface.rail import button, main, plain, quiet, rule
 from Interface.worker import background
 from Core.native import user_profile
 
-SECTIONS = [('look', 'Облик'), ('archives', 'Архиви и папки'), ('protection', 'Защита на данните'), ('memory', 'Памет и работа'), ('view', 'Изглед'),
-            ('plugins', 'Плъгини'), ('language', 'Език'), ('users', 'Профили'), ('about', 'За програмата')]
-THEMES = [('builtin.night', 'Нощно небе'), ('builtin.violet', 'Виолетова мъглявина'), ('builtin.day', 'Дневен режим'),
-          ('builtin.red', 'Червен режим за наблюдение'), ('builtin.custom', 'Свои цветове')]
+THEMES = [('builtin.night', 'Нощно небе', 'Нощно небе'), ('builtin.violet', 'Виолетова', 'Виолетова мъглявина'), ('builtin.day', 'Дневна', 'Дневен режим'),
+          ('builtin.red', 'Червена', 'Червен режим за наблюдение'), ('builtin.custom', 'Свои цветове', 'Свои цветове')]
 CUSTOM = [('background', 'Фон'), ('surface', 'Панели'), ('text', 'Текст'), ('muted', 'Бледен текст'), ('accent', 'Акцент'), ('border', 'Линии')]
 DEFAULT_PREFERENCES = dict(themeId='builtin.night', customColors={}, redImageTint=False, backgroundMode='theme', backgroundColor='#0c111a', animations=True)
+SECTIONS = ((('look', 'Облик и език', 'palette'), ('archives', 'Архиви', 'folder'), ('scopes', 'Телескопи', 'telescope'), ('users', 'Профили', 'user')),
+            (('copies', 'Резервни копия', 'shield'), ('system', 'Данни и памет', 'disk')),
+            (('plugins', 'Плъгини', 'plugin'), ('about', 'За програмата', 'info')))
+FORMER = dict(protection='copies', memory='system', view='archives', language='look')  # names of sections that plugins and buttons still use
+TABLE = ('QTableWidget{background:#28292b;border:none;border-radius:6px;outline:0}QTableWidget::item{padding:0 10px;border-top:1px solid #343538}'
+         'QTableWidget::item:selected{background:#28456b;color:#ffffff}QHeaderView{background:transparent}'
+         'QHeaderView::section{background:transparent;border:none;color:#8f8f8f;padding:6px 13px;font-weight:400}')
 
 
 def note(text):
     label = QLabel(text)
-    label.setObjectName('muted')
-    label.setWordWrap(True)
-    return label
-
-
-def heading(text):
-    label = QLabel(text)
-    label.setStyleSheet('font-weight:600;color:#d6d6d6;margin-top:6px')
+    label.setObjectName('fieldnote')
     return label
 
 
@@ -73,6 +72,40 @@ class ColourButton(QPushButton):
             self.changed.emit(chosen.name())
 
 
+class Tile(QRadioButton):
+    """A theme, shown as a small window in its own colours."""
+    def __init__(self, ident, name, preferences):
+        super().__init__(name)
+        self.ident, self.preferences = ident, preferences
+        self.setFixedSize(100, 92)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def hitButton(self, place):
+        return self.rect().contains(place)
+
+    def paintEvent(self, _):
+        own = dict(self.preferences, themeId=self.ident)
+        colour = lambda grey: QColor(*theme.recolour_rgb(theme._rgb(grey), own))
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        on = self.isChecked()
+        p.setPen(QPen(QColor(theme.ink('#3584e4' if on else '#484a4e')), 2 if on else 1))
+        p.setBrush(colour('#1e1e1e'))
+        p.drawRoundedRect(QRectF(1.5, 1.5, 97, 61), 7, 7)
+        p.setPen(Qt.NoPen)
+        for grey, box, r in (('#2d2d2d', (6, 6, 88, 9), 2), ('#252525', (6, 18, 24, 40), 2), ('#3584e4', (9, 22, 18, 5), 2), ('#9a9a9a', (9, 31, 14, 2), 1),
+                             ('#9a9a9a', (9, 37, 17, 2), 1), ('#e4e4e4', (35, 21, 40, 3), 1), ('#9a9a9a', (35, 28, 54, 2), 1), ('#9a9a9a', (35, 34, 47, 2), 1),
+                             ('#3a3a3a', (35, 46, 26, 9), 3), ('#3584e4', (64, 46, 26, 9), 3)):
+            p.setBrush(colour(grey))
+            p.drawRoundedRect(QRectF(*box), r, r)
+        p.setBrush(Qt.NoBrush)
+        if self.hasFocus():
+            p.setPen(QColor(theme.ink('#5a5c60')))
+            p.drawRoundedRect(QRectF(.5, 66.5, 99, 20), 4, 4)
+        p.setPen(QColor(theme.ink('#ffffff' if on else '#b4b4b4')))
+        p.drawText(QRectF(0, 67, 100, 22), Qt.AlignHCenter | Qt.AlignTop, self.text())
+
+
 class SettingsWindow(QDialog):
     saved = Signal()
     restart_requested = Signal()
@@ -83,127 +116,179 @@ class SettingsWindow(QDialog):
         self.setWindowTitle('Настройки')
         self.setWindowFlags(Qt.Window)  # a window of its own, not in the work area
         self.setObjectName('settings')
-        self.setStyleSheet('QDialog#settings, QWidget#settingspage, QScrollArea, QScrollArea > QWidget > QWidget {background:#1e1e1e}')
+        self.setStyleSheet('QDialog#settings, QDialog#settings QWidget#fields{background:#1e1e1e}'
+                           'QFrame#settingsnav{background:#232323;border:none;border-right:1px solid #333}'
+                           'QFrame#settingsnav QPushButton{padding:1px 8px;color:#cfcfcf}QFrame#settingsnav QPushButton:checked{color:#ffffff}')
         self.resize(780, 540)
         v = app.settings.value
         self.preferences = copy.deepcopy(v['preferences'])
         self.archives = copy.deepcopy(v['archives'])
         self.aliases = dict(v.get('aliases') or {})
+        self.pending_image = self.opened = None
+        self.unsaved = False
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         body = QHBoxLayout()
         body.setSpacing(0)
-        self.list = QListWidget()
-        self.list.setObjectName('settingsnav')
-        self.list.setFixedWidth(180)
-        self.list.setStyleSheet('QListWidget#settingsnav{background:#232323;border:none;border-right:1px solid #333;padding-top:6px}'
-                                'QListWidget#settingsnav::item{padding:7px 12px}'
-                                'QListWidget#settingsnav::item:selected{background:#2f4a6b;border-left:2px solid #3584e4;color:white}')
-        self.pages = QStackedWidget()
-        self.builders = {}
-        for key, label in SECTIONS:
-            self.list.addItem(label)
-            page = QWidget()
-            page.setObjectName('settingspage')
-            page.setAttribute(Qt.WA_StyledBackground)
-            page_lay = QVBoxLayout(page)
-            page_lay.setContentsMargins(18, 12, 18, 12)
-            page_lay.setSpacing(6)
-            getattr(self, '_' + key)(page_lay)
-            page_lay.addStretch(1)
-            scroll = QScrollArea()
-            scroll.setWidget(page)
-            scroll.setWidgetResizable(True)
-            scroll.setFrameShape(QFrame.NoFrame)
-            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # long paths are shortened, never pushed sideways
-            self.pages.addWidget(scroll)
-        body.addWidget(self.list)
+        body.addWidget(self._nav())
+        self.pages, self.areas, self.plugin_page = QStackedWidget(), {}, None
+        for key, *_ in (entry for group in SECTIONS for entry in group):
+            if key == 'copies':
+                from Interface.protection import ProtectionPanel
+                page = self.protection = ProtectionPanel(app.protection)
+            else:
+                page = Fields(140, 206)
+                getattr(self, '_' + key)(page)
+            self.areas[key] = self._area(page)
         body.addWidget(self.pages, 1)
         lay.addLayout(body, 1)
+        self.b_default = button(quiet, 'undo', 'Начални стойности', 'Връща отворения раздел към началните стойности', self.defaults, height=30)
+        self.b_cancel = button(quiet, 'close', 'Отказ', run=self.reject, height=30)
+        self.b_save = button(main, 'tick', 'Запази', run=self.save)
+        self.b_save.setDefault(True)
+        self.state = note('')
         bottom = QHBoxLayout()
         bottom.setContentsMargins(12, 8, 12, 10)
-        self.b_default = QPushButton('По подразбиране')
-        self.b_default.setToolTip('Връща отворения раздел към началните стойности')
-        self.b_cancel, self.b_save = QPushButton('Отказ'), QPushButton('Запази')
-        self.b_save.setObjectName('accent')
-        bottom.addWidget(self.b_default)
-        bottom.addStretch(1)
-        bottom.addWidget(self.b_cancel)
-        bottom.addWidget(self.b_save)
+        bottom.setSpacing(6)
+        for w in (self.b_default, self.state, None, self.b_cancel, self.b_save):
+            bottom.addWidget(w) if w else bottom.addStretch(1)
         line = QFrame()
         line.setObjectName('divider')
         line.setFixedHeight(1)
         lay.addWidget(line)
         lay.addLayout(bottom)
-        self.list.currentRowChanged.connect(self.pages.setCurrentIndex)
-        self.list.currentRowChanged.connect(lambda row: self.b_default.setEnabled(SECTIONS[row][0] in ('look', 'memory', 'view', 'language')))
-        self.b_default.clicked.connect(self.defaults)
-        self.b_cancel.clicked.connect(self.reject)
-        self.b_save.clicked.connect(self.save)
+        self.opened = self._state()
+        for key, area in self.areas.items():
+            if key in ('copies', 'plugins'):  # they act at once
+                continue
+            for kind, signal in ((QCheckBox, 'toggled'), (QComboBox, 'currentIndexChanged'), (QSpinBox, 'valueChanged'),
+                                 (ColourButton, 'changed'), (QTableWidget, 'cellChanged'), (QPlainTextEdit, 'textChanged')):
+                for field in area.widget().findChildren(kind):
+                    getattr(field, signal).connect(self._mark)
+        self.themes.idToggled.connect(self._mark)  # after the theme itself is noted
+        self._mark()
         self.show_section('look')
 
-    def show_section(self, key):
-        keys = [k for k, _ in SECTIONS]
-        row = keys.index(key) if key in keys else 0
-        self.list.setCurrentRow(row)
-        self.pages.setCurrentIndex(row)  # also back from a plugin's own page
+    def _nav(self):
+        """The list of the sections, in three groups."""
+        nav = QFrame()
+        nav.setObjectName('settingsnav')
+        nav.setFixedWidth(182)
+        side = QVBoxLayout(nav)
+        side.setContentsMargins(8, 10, 8, 8)
+        side.setSpacing(2)
+        self.nav = {}
+        group = QButtonGroup(self)
+        for n, entries in enumerate(SECTIONS):
+            if n:
+                side.addSpacing(4)
+                side.addWidget(rule(False, 165))
+                side.addSpacing(4)
+            for key, label, icon in entries:
+                b = self.nav[key] = button(quiet, icon, label, run=lambda k=key: self.show_section(k), height=32)
+                b.setCheckable(True)
+                b.setAutoDefault(False)
+                b.setToolTip('')
+                group.addButton(b)
+                side.addWidget(b)
+        side.addStretch(1)
+        return nav
 
-    # Облик ----------------------------------------------------------------------------
-    def _look(self, lay):
-        lay.addWidget(heading('Тема'))
+    def _area(self, page):
+        page.lay.setContentsMargins(20, 14, 20, 14)
+        page.lay.addStretch(1)
+        area = QScrollArea()
+        area.setWidget(page)
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # long paths are shortened, never pushed sideways
+        area.verticalScrollBar().setStyleSheet(BAR.replace('#252525', '#1e1e1e'))
+        area.setMinimumWidth(page.minimumSizeHint().width())  # a translation may be longer; the scroll bar stands in the margin
+        self.pages.addWidget(area)
+        return area
+
+    def show_section(self, key):
+        key = FORMER.get(key, key) if FORMER.get(key, key) in self.areas else 'look'
+        self.section = key
+        self.nav[key].setChecked(True)
+        self.pages.setCurrentWidget(self.areas[key])  # also back from a plugin's own page
+        self.b_default.setVisible(key in ('look', 'archives', 'system'))
+        self._mark()
+
+    # What is changed ------------------------------------------------------------------
+    def _state(self):
+        """All that „Запази“ stores: compared with the same at the opening, it says whether something is changed."""
+        return copy.deepcopy(dict(
+            preferences=self.preferences, view=self._customization(), language=self.language(), picture=self.pending_image,
+            archives=self.archives, aliases=self._aliases(), shares=self._shares(), paste=self.paste_ask.isChecked(),
+            workers=self.workers.value(), memory=self.memory.value(), user=self.active_name,
+            users={k: v for k, v in self.drafts.items() if k != self.active_name}, astronomer=[k for k, box in self.profiles.items() if box.isChecked()]))
+
+    def _mark(self, *_):
+        if self.opened is None:  # still being built
+            return
+        self.unsaved = self._state() != self.opened
+        self.b_save.setEnabled(self.unsaved)
+        self.state.setText({'plugins': 'Промените тук важат веднага.', 'copies': 'Папките и графикът важат след „Приложи“.'}.get(
+            self.section, 'Има незапазени промени.' if self.unsaved else '') if hasattr(self, 'section') else '')
+
+    # Облик и език ---------------------------------------------------------------------
+    def _look(self, page):
+        part = page.section('Тема')
         self.themes = QButtonGroup(self)
-        for i, (ident, label) in enumerate(THEMES):
-            r = QRadioButton(label)
-            r.setProperty('theme', ident)
-            self.themes.addButton(r, i)
-            lay.addWidget(r)
+        for i, (ident, name, whole) in enumerate(THEMES):
+            tile = Tile(ident, name, self.preferences)
+            tile.setToolTip(whole)
+            self.themes.addButton(tile, i)
+        part.line(*self.themes.buttons(), None, height=92)
         self.red_tint = QCheckBox('Оцветявай и снимките в червено')
         self.red_tint.setToolTip('Пази нощното зрение: снимките също се показват в червено')
-        lay.addWidget(self.red_tint)
+        part.put(self.red_tint)
         self.custom_box = QWidget()
         grid = QGridLayout(self.custom_box)
-        grid.setContentsMargins(20, 0, 0, 0)
+        grid.setContentsMargins(2, 4, 0, 2)
         self.colour_buttons = {}
         for i, (key, label) in enumerate(CUSTOM):
-            button = ColourButton('#000000')
-            button.changed.connect(lambda value, k=key: self.preferences.setdefault('customColors', {}).__setitem__(k, value))
-            self.colour_buttons[key] = button
+            colour = ColourButton('#000000')
+            colour.changed.connect(lambda value, k=key: self._own_colour(k, value))
+            self.colour_buttons[key] = colour
             grid.addWidget(QLabel(label), i // 2, (i % 2) * 2)
-            grid.addWidget(button, i // 2, (i % 2) * 2 + 1)
+            grid.addWidget(colour, i // 2, (i % 2) * 2 + 1)
         grid.setColumnStretch(4, 1)  # the colours stay together on the left
         grid.setHorizontalSpacing(10)
-        lay.addWidget(self.custom_box)
-        lay.addWidget(heading('Фон на работното поле'))
-        row = QHBoxLayout()
+        part.put(self.custom_box)
         self.background = QComboBox()
         for key, label in (('theme', 'Фон от темата'), ('color', 'Собствен цвят'), ('image', 'Собствена снимка')):
             self.background.addItem(label, key)
         self.background_colour = ColourButton('#0c111a')
         self.background_colour.changed.connect(lambda value: self.preferences.__setitem__('backgroundColor', value))
-        self.b_image = QPushButton('Избери снимка…')
-        self.b_image.clicked.connect(self._image)
-        self.image_name = note('')
-        for w in (self.background, self.background_colour, self.b_image):
-            row.addWidget(w)
-        row.addStretch(1)
-        lay.addLayout(row)
-        lay.addWidget(self.image_name)
-        self.image_note = note('PNG или JPEG; пази се копие до 3840 px.')
-        lay.addWidget(self.image_note)
-        lay.addWidget(heading('Движение'))
+        self.b_image = button(quiet, 'picture', 'Избери снимка…', run=self._image)
+        self.image_name, self.image_note = note(''), note('PNG или JPEG; пази се копие до 3840 px.')
         self.animations = QCheckBox('Плавни анимации')
-        lay.addWidget(self.animations)
-        lay.addWidget(note('Без мигащи или пулсиращи светлини. Темата се прилага при „Запази“.'))
+        page.section('Работно поле').pick('Фон', self.background, self.background_colour, self.b_image).note(self.image_name).note(self.image_note).tick(self.animations)
+        from Interface.translate import chosen as language_of
+        self.languages = QComboBox()
+        for ident, label in (('bg', 'Български'), ('en', 'English')):
+            self.languages.addItem(label, ident)
+        self.languages.setCurrentIndex(max(0, self.languages.findData(language_of(self.preferences))))
+        page.section('Език · Language').pick('Език', self.languages, note('Сменя се при следващото пускане.'))
         self.themes.idToggled.connect(lambda i, on: on and self._theme(THEMES[i][0]))
         self.red_tint.toggled.connect(lambda on: self.preferences.__setitem__('redImageTint', on))
         self.background.currentIndexChanged.connect(lambda *_: self._background(self.background.currentData()))
         self.animations.toggled.connect(lambda on: self.preferences.__setitem__('animations', on))
         self._fill_look()
 
+    def language(self):
+        return self.languages.currentData() or 'bg'
+
+    def _own_colour(self, key, value):
+        self.preferences.setdefault('customColors', {})[key] = value
+        self.themes.button(4).update()  # its small window is in these colours
+
     def _fill_look(self):
         p = self.preferences
-        ids = [t for t, _ in THEMES]
+        ids = [t for t, *_ in THEMES]
         self.themes.button(ids.index(p.get('themeId')) if p.get('themeId') in ids else 0).setChecked(True)
         self.red_tint.setChecked(bool(p.get('redImageTint')))
         from Core.appearance import NIGHT
@@ -246,107 +331,61 @@ class SettingsWindow(QDialog):
             return
         self.pending_image = 'data:image/jpeg;base64,' + base64.b64encode(out.getvalue()).decode()
         self.image_name.setText(f'Избрана: {Path(path).name}')
+        self._mark()
 
-    # Архиви и папки -------------------------------------------------------------------
-    def _archives(self, lay):
-        lay.addWidget(heading('Архиви'))
-        self.archive_rows = QVBoxLayout()
-        lay.addLayout(self.archive_rows)
-        b_new = QPushButton('+ Нов архив…')
-        b_new.clicked.connect(self._new_archive)
-        lay.addWidget(b_new, 0, Qt.AlignLeft)
-        lay.addWidget(note('Подробната структура на всеки архив се избира при създаването му.'))
-        lay.addWidget(heading('Място на базата данни'))
-        self.data_folder = note('')
-        lay.addWidget(self.data_folder)
-        row = QHBoxLayout()
-        b_move, b_back = QPushButton('Смени…'), QPushButton('Върни по подразбиране')
-        b_move.clicked.connect(lambda: self._data('data.location.choose'))
-        b_back.clicked.connect(lambda: self._data('data.location.default'))
-        row.addWidget(b_move)
-        row.addWidget(b_back)
-        row.addStretch(1)
-        lay.addLayout(row)
-        lay.addWidget(note('При нормално затваряне базата се копира и проверява. Старата папка се запазва. Връщането по подразбиране изисква свободна папка за базата.'))
-        lay.addWidget(heading('Поставяне'))
-        self.paste_ask = QCheckBox('Питай, когато поставените файлове не съвпадат с папката')
-        lay.addWidget(self.paste_ask)
-        lay.addWidget(heading('Имена на телескопите'))
-        lay.addWidget(note('Име от хедъра → името, което да показва архивът.'))
-        self.alias_table = QTableWidget(0, 2)
-        self.alias_table.setHorizontalHeaderLabels(['От хедъра', 'Показвай като'])
-        self.alias_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.alias_table.verticalHeader().hide()
-        self.alias_table.setMinimumHeight(110)
-        lay.addWidget(self.alias_table)
-        row = QHBoxLayout()
-        b_add, b_remove = QPushButton('+ Ред'), QPushButton('Махни реда')
-        b_add.clicked.connect(lambda: self.alias_table.insertRow(self.alias_table.rowCount()))
-        b_remove.clicked.connect(lambda: self.alias_table.removeRow(self.alias_table.currentRow()) if self.alias_table.currentRow() >= 0 else None)
-        row.addWidget(b_add)
-        row.addWidget(b_remove)
-        row.addStretch(1)
-        lay.addLayout(row)
-        lay.addWidget(heading('Мрежови пътища на телескопи'))
-        lay.addWidget(note(r'По един на ред, например \\seestar.local\EMMC Images. Когато пътят стане достъпен, програмата предлага внасяне.'))
-        from PySide6.QtWidgets import QPlainTextEdit
-        self.shares = QPlainTextEdit('\n'.join(self.app.settings.value.get('telescopeShares') or []))
-        self.shares.setMaximumHeight(70)
-        lay.addWidget(self.shares)
-        lay.addWidget(heading('Профил на астронома'))
-        lay.addWidget(note('Определя кои файлове се внасят и какво се показва. Може няколко.'))
-        self.profiles = {}
-        try:
-            described = self.app.astronomer_profiles()
-        except Exception:
-            described = dict(active=[], profiles=[])
-        for item in described['profiles']:
-            box = QCheckBox(item['name'])
-            box.setChecked(item['id'] in described['active'])
-            box.setToolTip(item.get('description', ''))
-            self.profiles[item['id']] = box
-            lay.addWidget(box)
+    # Архиви ---------------------------------------------------------------------------
+    def _archives(self, page):
+        self.archive_rows = page.section('Архиви').beside(button(quiet, 'plus', 'Нов архив…', 'Подробната структура на архива се избира при създаването му.', self._new_archive))
         self._fill_archives()
-
-    def _fill_archives(self):
-        while self.archive_rows.count():
-            item = self.archive_rows.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        for archive in self.archives:
-            if archive.get('hidden') or archive.get('ownerPlugin'):
-                continue
-            line = QWidget()
-            row = QHBoxLayout(line)
-            row.setContentsMargins(0, 0, 0, 0)
-            text = QLabel()
-            path = archive.get('path') or 'без папка'
-            text.setText(archive['name'] + '\n' + text.fontMetrics().elidedText(path, Qt.ElideMiddle, 330))
-            text.setToolTip(path)
-            from PySide6.QtWidgets import QSizePolicy
-            text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-            change, remove = QPushButton('Смени папката…'), QPushButton('Премахни')
-            change.clicked.connect(lambda _=False, a=archive: self._change_folder(a))
-            remove.clicked.connect(lambda _=False, a=archive: self._remove_archive(a))
-            row.addWidget(text, 1)
-            row.addWidget(change)
-            row.addWidget(remove)
-            self.archive_rows.addWidget(line)
-        try:
-            data = self.app.call('data.location.get', {})
-            self.data_folder.setText(data['folder'] + (f"\nПри следващо стартиране: {data['pending']}" if data.get('pending') else '') + ('\n' + data['lastError'] if data.get('lastError') else ''))
-        except Exception as error:
-            self.data_folder.setText(str(error))
+        custom = self.preferences.get('customization') or {}
+        hidden = set(custom.get('hiddenColumns') or [])
+        always = QCheckBox(COLUMNS[0][1])
+        always.setChecked(True)
+        always.setEnabled(False)
+        always.setToolTip('Вижда се винаги')
+        self.column_boxes = {}
+        for key, label in COLUMNS[1:]:
+            box = self.column_boxes[key] = QCheckBox(label)
+            box.setChecked(shown(key, hidden))
+        self.extended = QCheckBox('Разширени показатели в „Качество на кадрите“')
+        self.extended.setChecked(bool(custom.get('qualityExtended')))
+        page.section('Таблици').line(note('Колони в архива'), height=22).ticks([always, *self.column_boxes.values()], 4).tick(self.extended)
+        self.paste_ask = QCheckBox('Питай, когато поставените файлове не съвпадат с папката')
         try:
             self.paste_ask.setChecked(self.app.call('archive.paste.setting', {})['ask'] is not False)
         except Exception:
             self.paste_ask.setChecked(True)
-        self.alias_table.setRowCount(0)
-        for key, value in sorted(self.aliases.items()):
-            r = self.alias_table.rowCount()
-            self.alias_table.insertRow(r)
-            self.alias_table.setItem(r, 0, QTableWidgetItem(key))
-            self.alias_table.setItem(r, 1, QTableWidgetItem(value))
+        page.section('Поставяне').tick(self.paste_ask)
+        from Interface.plugin_ui import PluginForm, approved
+        for p, c in approved(self.app, 'customization'):  # the plugins' own view settings (they save them themselves)
+            part = page.section(c.get('title') or p['name'])
+            if c.get('description'):
+                part.note(c['description'])
+            form = PluginForm(self.app, p['id'], c['id'])
+            form.render(c.get('elements', []))
+            part.put(form)
+
+    def _hidden_columns(self):
+        return [toggled(k) for k, box in self.column_boxes.items() if box.isChecked() == (k in EXTRA)]
+
+    def _customization(self):
+        return dict(self.preferences.get('customization') or {},
+                    hiddenColumns=self._hidden_columns(),
+                    qualityExtended=self.extended.isChecked())
+
+    def _fill_archives(self):
+        self.archive_rows.clear()
+        for archive in self.archives:
+            if archive.get('hidden') or archive.get('ownerPlugin'):
+                continue
+            sign = QLabel()
+            sign.setPixmap(icons.glyph('folder', '#8f8f8f', 18).pixmap(18, 18))
+            name = Place(archive['name'], 'fieldvalue')
+            name.setFixedWidth(114)
+            path = Place(archive['path']) if archive.get('path') else Place('Избери папка', 'fieldwarn')
+            self.archive_rows.line(sign, name, (path, 1), button(plain, 'open', tip='Смени папката…', run=lambda a=archive: self._change_folder(a)),
+                                   button(plain, 'trash', tip='Премахни от програмата. Файловете остават в папката си.', run=lambda a=archive: self._remove_archive(a), colour=icons.RED), height=30)
+        self._mark()
 
     def _change_folder(self, archive):
         folder = QFileDialog.getExistingDirectory(self, f"Папка за „{archive['name']}“", archive.get('path') or '')
@@ -361,19 +400,58 @@ class SettingsWindow(QDialog):
             self._fill_archives()
 
     def _new_archive(self):
-        if self.archive_panel is not None:
-            self.archive_panel.create_archive()
-            self.archives = copy.deepcopy(self.app.settings.value['archives'])
-            self._fill_archives()
-
-    def _data(self, method):
-        try:
-            result = self.app.call(method, {})
-        except Exception as error:
-            QMessageBox.warning(self, 'База данни', str(error))
+        """It is made at once, by its own window; the changes that are not saved yet stay."""
+        if self.archive_panel is None:
             return
-        if not (result or {}).get('cancelled'):
-            self._fill_archives()
+        before = {a['id'] for a in self.app.settings.value['archives']}
+        self.archive_panel.create_archive()
+        new = [a for a in self.app.settings.value['archives'] if a['id'] not in before]
+        self.archives += copy.deepcopy(new)
+        self.opened['archives'] += copy.deepcopy(new)
+        self._fill_archives()
+
+    # Телескопи ------------------------------------------------------------------------
+    def _scopes(self, page):
+        table = self.alias_table = QTableWidget(0, 2)
+        table.setHorizontalHeaderLabels(['От хедъра', 'Показвай като'])
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        table.verticalHeader().hide()
+        table.verticalHeader().setDefaultSectionSize(30)
+        table.setShowGrid(False)
+        table.setStyleSheet(TABLE)
+        for key, value in sorted(self.aliases.items()):
+            self._alias(key, value)
+        self._size_table()
+        page.section('Имена на телескопите').beside(button(quiet, 'plus', 'Ред', 'Нов ред', self._alias)).beside(
+            button(plain, 'trash', tip='Махни реда', run=self._remove_alias, colour=icons.RED)).line(
+            note('Име от хедъра и името, което да показва архивът.'), height=20).put(table)
+        self.shares = QPlainTextEdit('\n'.join(self.app.settings.value.get('telescopeShares') or []))
+        self.shares.setFixedHeight(74)
+        self.shares.setStyleSheet('QPlainTextEdit{background:#28292b;border:none;border-radius:6px;padding:5px 7px;color:#e2e2e2}')
+        page.section('Мрежови папки на телескопи').line(note('По една на ред. Когато стане достъпна, програмата предлага внасяне.'), height=20).put(self.shares)
+        self.shares.setToolTip(r'Например \\seestar.local\EMMC Images')
+
+    def _alias(self, key='', value=''):
+        table, row = self.alias_table, self.alias_table.rowCount()
+        table.insertRow(row)
+        table.setItem(row, 0, QTableWidgetItem(key))
+        table.setItem(row, 1, QTableWidgetItem(value))
+        self._size_table()
+        if not key:
+            table.setCurrentCell(row, 0)
+
+    def _remove_alias(self):
+        if self.alias_table.currentRow() >= 0:
+            self.alias_table.removeRow(self.alias_table.currentRow())
+            self._size_table()
+            self._mark()
+
+    def _size_table(self):
+        self.alias_table.setFixedHeight(34 + 30 * min(8, max(3, self.alias_table.rowCount())))
+
+    def _shares(self):
+        return [x.strip() for x in self.shares.toPlainText().splitlines() if x.strip()]
 
     def _aliases(self):
         out = {}
@@ -384,118 +462,103 @@ class SettingsWindow(QDialog):
                 out[key] = value
         return out
 
-    # Памет и работа -------------------------------------------------------------------
-    def _protection(self, lay):
-        from Interface.protection import ProtectionPanel
-        self.protection = ProtectionPanel(self.app.protection)
-        lay.addWidget(self.protection)
-
-    def _memory(self, lay):
+    # Данни и памет --------------------------------------------------------------------
+    def _system(self, page):
         v = self.app.settings.value
-        form = QFormLayout()
-        self.workers = QSpinBox()
+        self.data_folder, self.data_note = Place('', 'fieldvalue'), note('')
+        page.section('База данни').beside(button(quiet, 'open', 'Смени…', 'Смени папката на базата данни', lambda: self._data('data.location.choose'))).beside(
+            button(quiet, 'undo', 'Върни по подразбиране', 'Изисква свободна папка за базата', lambda: self._data('data.location.default'))).line(
+            (self.data_folder, 1), name='Папка').note(self.data_note).note('При нормално затваряне базата се копира и проверява. Старата папка се запазва.')
+        self._fill_data()
+        self.workers, self.memory = QSpinBox(), QSpinBox()
         self.workers.setRange(1, os.cpu_count() or 1)
         self.workers.setValue(int(v.get('workers', 1)))
-        self.memory = QSpinBox()
         self.memory.setRange(128, 65536)
         self.memory.setSingleStep(256)
         self.memory.setSuffix(' MB')
         self.memory.setValue(int(v.get('memoryMb', 1024)))
-        for w in (self.workers, self.memory):
-            w.setButtonSymbols(QSpinBox.NoButtons)
-            w.setFixedWidth(110)
-        form.addRow('Нишки за работа', self.workers)
-        form.addRow('Памет за изображения', self.memory)
-        lay.addLayout(form)
-        lay.addWidget(note(f'Компютърът има {os.cpu_count() or 1} нишки. Повече нишки мерят по-бързо, но натоварват компютъра.'))
-        lay.addWidget(note('Паметта е горната граница за отворени кадри, покритие и стакове. При голямо покритие програмата казва, ако не стига.'))
+        self.memory.setToolTip('При голямо покритие програмата казва, ако не стига.')
+        page.section('Работа').num('Нишки за работа', self.workers, 86, f'от {os.cpu_count() or 1}. Повече е по-бързо, но натоварва компютъра.').num(
+            'Памет за изображения', self.memory, 86, 'Горна граница за кадри, покритие и стакове.')
+        self.b_audit = button(quiet, 'task', 'Провери и обнови', 'Провери и обнови архивите', self._audit)
+        self.audit_text = note('Проверява видимите архиви, включително съдържанието по SHA-256. Липсващите контролни суми се отчитат отделно. Оригиналите не се променят.')
+        page.section('Проверка на архивите').beside(self.b_audit).note(self.audit_text)
 
-    # Изглед ---------------------------------------------------------------------------
-    def _view(self, lay):
-        custom = self.preferences.get('customization') or {}
-        lay.addWidget(heading('Колони в архива'))
-        lay.addWidget(note('„Име“ се вижда винаги.'))
-        self.column_boxes = {}
-        hidden = set(custom.get('hiddenColumns') or [])
-        for key, label in COLUMNS[1:]:  # the name is always shown
-            box = QCheckBox(label)
-            box.setChecked(key not in hidden)
-            self.column_boxes[key] = box
-            lay.addWidget(box)
-        lay.addWidget(heading('Качество на кадрите'))
-        self.extended = QCheckBox('Разширени показатели в таблицата по подразбиране')
-        self.extended.setChecked(bool(custom.get('qualityExtended')))
-        lay.addWidget(self.extended)
-        from Interface.plugin_ui import PluginForm, approved
-        for p, c in approved(self.app, 'customization'):  # the plugins' own view settings (they save them themselves)
-            lay.addWidget(heading(c.get('title') or p['name']))
-            if c.get('description'):
-                lay.addWidget(note(c['description']))
-            form = PluginForm(self.app, p['id'], c['id'])
-            form.render(c.get('elements', []))
-            lay.addWidget(form)
+    def _fill_data(self):
+        try:
+            data = self.app.call('data.location.get', {})
+            self.data_folder.setText(data['folder'])
+            said = '\n'.join(filter(None, (f"При следващо стартиране: {data['pending']}" if data.get('pending') else '', data.get('lastError'))))
+        except Exception as error:
+            said = str(error)
+        self.data_note.setText(said)
+        self.data_note.setVisible(bool(said))
 
-    def _customization(self):
-        return dict(self.preferences.get('customization') or {},
-                    hiddenColumns=[k for k, box in self.column_boxes.items() if not box.isChecked()],
-                    qualityExtended=self.extended.isChecked())
+    def _data(self, method):
+        try:
+            result = self.app.call(method, {})
+        except Exception as error:
+            QMessageBox.warning(self, 'База данни', str(error))
+            return
+        if not (result or {}).get('cancelled'):
+            self._fill_data()
 
     # Плъгини --------------------------------------------------------------------------
-    def _plugins(self, lay):
-        lay.addWidget(note('Включването и изключването се запазва веднага. Всеки плъгин е в своя подпапка на Plugins.'))
-        self.plugin_rows = QVBoxLayout()
-        lay.addLayout(self.plugin_rows)
-        row = QHBoxLayout()
-        b_scan, b_folder, b_add = QPushButton('Провери папката'), QPushButton('Папка на плъгините'), QPushButton('Добави от папка…')
-        b_scan.clicked.connect(self._scan_plugins)
-        b_folder.clicked.connect(lambda: self._call('ui.plugins.folder'))
-        b_add.clicked.connect(self._add_plugin)
-        for b in (b_scan, b_folder, b_add):
-            row.addWidget(b)
-        row.addStretch(1)
-        lay.addLayout(row)
-        lay.addWidget(heading('Каталог в GitHub'))
-        lay.addWidget(note('Официалните плъгини: всеки пакет се проверява (SHA-256) преди инсталиране. '
-                           'Обновяването се прилага при следващо пускане на програмата.'))
-        self.b_catalog = QPushButton('Провери каталога и версиите')
-        self.b_catalog.clicked.connect(self._refresh_catalog)
-        lay.addWidget(self.b_catalog, 0, Qt.AlignLeft)
+    def _plugins(self, page):
+        self.b_catalog = button(quiet, 'refresh', 'Провери за нови', 'Провери каталога и версиите в GitHub', self._refresh_catalog)
+        more = plain(QToolButton(), 'more', 'Още')
+        menu = QMenu(more)
+        for icon, text, run in (('plus', 'Добави от папка…', self._add_plugin), ('open', 'Отвори папката на плъгините', lambda: self._call('ui.plugins.folder')),
+                                ('refresh', 'Прочети папката отново', self._scan_plugins)):
+            menu.addAction(icons.glyph(icon), text, run)
+        more.setMenu(menu)
+        more.setPopupMode(QToolButton.InstantPopup)
+        self.plugin_rows = page.section('Инсталирани').beside(self.b_catalog).beside(more)
+        self.catalog_rows = page.section('От каталога в GitHub')
         self.catalog_note = note('')
         self.catalog_note.hide()
-        lay.addWidget(self.catalog_note)
-        self.catalog_rows = QVBoxLayout()
-        lay.addLayout(self.catalog_rows)
+        page.section('').note('Всеки пакет се проверява (SHA-256), преди да се инсталира. Обновяването се прилага при следващо пускане.').note(self.catalog_note)
         self._fill_plugins()
-        self._fill_catalog()
 
     def _fill_plugins(self):
-        while self.plugin_rows.count():
-            item = self.plugin_rows.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
         translate.learn(self.app.plugins.records.values())  # also of one that was just added
-        plugins = self.app.plugins.list()
+        self.plugin_rows.clear()
+        self.catalog_rows.clear()
+        listed, plugins = {item['id']: item for item in self.app.downloads.list()}, self.app.plugins.list()
         if not plugins:
-            self.plugin_rows.addWidget(note('Няма намерени плъгини.'))
+            self.plugin_rows.note('Няма намерени плъгини.')
         for p in plugins:
-            box = QCheckBox(f"{p['name']}  ·  {p['version']}")
+            box, item = QCheckBox(p['name']), listed.get(p['id'], {})
             box.setChecked(p['enabled'])
             box.setToolTip(p.get('description') or '')
             box.toggled.connect(lambda on, p=p, box=box: self._toggle_plugin(p, on, box))
-            self.plugin_rows.addWidget(box)
+            actions = []
+            if item.get('updateAvailable'):
+                actions.append(button(main, 'bring', 'Обнови', run=lambda i=item: self._update_plugin(i), height=26))
             if p['enabled'] and p.get('uiAllowed'):  # its own settings pages
-                for c in p['contributions']:
-                    if c['slot'] == 'settings':
-                        link = QPushButton(c.get('title') or 'Настройки')
-                        link.setStyleSheet('text-align:left;margin-left:22px')
-                        link.clicked.connect(lambda _=False, p=p, c=c: self.open_plugin_page(p['id'], c['id']))
-                        self.plugin_rows.addWidget(link)
+                actions += [button(plain, 'menu', tip=c.get('title') or 'Настройки', run=lambda p=p, c=c: self.open_plugin_page(p['id'], c['id']))
+                            for c in p['contributions'] if c['slot'] == 'settings']
+            if item.get('installed'):
+                actions.append(button(plain, 'trash', tip='Премахни', run=lambda i=item: self._remove_plugin(i), colour=icons.RED))
+            self.plugin_rows.line(box, note(p['version']), None, *actions, height=30)
             if p.get('problem'):
-                problem = note('! ' + str(p['problem']))
-                problem.setStyleSheet('color:#e0b050')
-                self.plugin_rows.addWidget(problem)
+                self._problem(p['problem'])
         for problem in getattr(self.app.plugins, 'problems', []) or []:
-            self.plugin_rows.addWidget(note('! ' + str(problem.get('message') if isinstance(problem, dict) else problem)))
+            self._problem(problem.get('message') if isinstance(problem, dict) else problem)
+        for item in listed.values():
+            if not item.get('installed'):
+                name = QLabel(item.get('name', item['id']))
+                name.setToolTip(item.get('description', ''))
+                self.catalog_rows.line(name, note(item.get('version', '')), None, button(quiet, 'bring', 'Инсталирай', run=lambda i=item: self._install_plugin(i)), height=30)
+        if not listed:
+            self.catalog_rows.note('Списъкът още не е зареден. Натисни „Провери за нови“.')
+        elif all(item.get('installed') for item in listed.values()):
+            self.catalog_rows.note('Всички плъгини от каталога са инсталирани.')
+
+    def _problem(self, text):
+        label = QLabel('! ' + str(text))
+        self.plugin_rows.note(label)
+        label.setObjectName('fieldwarn')
 
     def _toggle_plugin(self, plugin, on, box):
         if on:
@@ -510,7 +573,6 @@ class SettingsWindow(QDialog):
             if on:  # the confirmation covers its interface too (its fields, tools and settings pages)
                 revision = next(p['uiRevision'] for p in listing if p['id'] == plugin['id'])
                 self.app.plugins.allow_ui(plugin['id'], revision, True)
-            from PySide6.QtCore import QTimer
             QTimer.singleShot(0, self._fill_plugins)  # its settings pages appear or go
         except Exception as error:
             QMessageBox.warning(self, 'Плъгин', str(error))
@@ -522,21 +584,14 @@ class SettingsWindow(QDialog):
         """A plugin's own settings page, in place of the plugins list (← goes back)."""
         from Interface.plugin_ui import PluginForm, contribution, events, respond
         plugin, entry = contribution(self.app, plugin_id, contribution_id)
-        page = QWidget()
-        page.setObjectName('settingspage')
-        page.setAttribute(Qt.WA_StyledBackground)
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(18, 12, 18, 12)
-        back = QPushButton('← Плъгини')
-        back.clicked.connect(lambda: self.show_section('plugins'))
-        lay.addWidget(back, 0, Qt.AlignLeft)
-        lay.addWidget(heading(entry.get('title') or plugin['name']))
+        page = Fields(140, 206)
+        part = page.section(entry.get('title') or plugin['name'])
+        part.head.layout().insertWidget(0, button(plain, 'back', tip='Всички плъгини', run=lambda: self.show_section('plugins')))
         if entry.get('description'):
-            lay.addWidget(note(entry['description']))
+            part.note(entry['description'])
         form = PluginForm(self.app, plugin_id, contribution_id)
         form.render(entry.get('elements', []))
-        lay.addWidget(form)
-        lay.addStretch(1)
+        part.put(form)
         def changed(item):
             try:
                 if item.get('name') == 'plugin.ui.changed' and item.get('plugin') == plugin_id and item.get('contribution') == contribution_id:
@@ -544,54 +599,17 @@ class SettingsWindow(QDialog):
             except RuntimeError:
                 pass
         events(self.app).event.connect(changed)
-        scroll = QScrollArea()
-        scroll.setWidget(page)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        if getattr(self, 'plugin_page', None) is not None:
+        self.show_section('plugins')
+        if self.plugin_page is not None:
             self.pages.removeWidget(self.plugin_page)
             self.plugin_page.deleteLater()
-        self.plugin_page = scroll
-        self.pages.addWidget(scroll)
-        self.pages.setCurrentWidget(scroll)
+        self.plugin_page = self._area(page)
+        self.pages.setCurrentWidget(self.plugin_page)
         if entry.get('activate'):
             try:
                 respond(self, self.app, plugin_id, self.app.plugins.activate(plugin_id, contribution_id, {}), quiet=True)
             except Exception as error:
-                lay.insertWidget(2, note(f'! {error}'))
-
-    def _fill_catalog(self):
-        while self.catalog_rows.count():
-            item = self.catalog_rows.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        entries = self.app.downloads.list()
-        if not entries:
-            self.catalog_rows.addWidget(note('Списъкът още не е зареден. Натисни „Провери каталога и версиите“.'))
-        for item in entries:
-            line = QWidget()
-            row = QHBoxLayout(line)
-            row.setContentsMargins(0, 2, 0, 2)
-            state = 'има обновяване' if item.get('updateAvailable') else 'инсталиран' if item.get('installed') else ''
-            text = QLabel(f"{item.get('name', item['id'])}  ·  {item.get('version', '')}" + (f'  ·  {state}' if state else ''))
-            text.setToolTip(item.get('description', ''))
-            from PySide6.QtWidgets import QSizePolicy
-            text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-            row.addWidget(text, 1)
-            if item.get('updateAvailable'):
-                b = QPushButton('Обнови')
-                b.setObjectName('accent')
-                b.clicked.connect(lambda _=False, i=item: self._update_plugin(i))
-                row.addWidget(b)
-            if item.get('installed'):
-                b = QPushButton('Премахни')
-                b.clicked.connect(lambda _=False, i=item: self._remove_plugin(i))
-            else:
-                b = QPushButton('Инсталирай')
-                b.clicked.connect(lambda _=False, i=item: self._install_plugin(i))
-            row.addWidget(b)
-            self.catalog_rows.addWidget(line)
+                part.note(f'! {error}')
 
     def _refresh_catalog(self):
         self.b_catalog.setEnabled(False)
@@ -600,7 +618,7 @@ class SettingsWindow(QDialog):
         def done(_):
             self.b_catalog.setEnabled(True)
             self.catalog_note.setText(self.app.downloads.problem or 'Списъкът е обновен.')
-            self._fill_catalog()
+            self._fill_plugins()
         def failed(error):
             self.b_catalog.setEnabled(True)
             self.catalog_note.setText(str(error))
@@ -612,7 +630,6 @@ class SettingsWindow(QDialog):
         def done(_):
             self.catalog_note.setText(f"„{item.get('name', item['id'])}“ е инсталиран. Включи го от списъка горе.")
             self._fill_plugins()
-            self._fill_catalog()
         background(lambda: self.app.downloads.install(item['id']), done, lambda e: self.catalog_note.setText(f'Не се инсталира: {e}'))
 
     def _update_plugin(self, item):
@@ -637,7 +654,6 @@ class SettingsWindow(QDialog):
         except Exception as error:
             QMessageBox.warning(self, 'Плъгин', str(error))
         self._fill_plugins()
-        self._fill_catalog()
 
     def _add_plugin(self):
         folder = QFileDialog.getExistingDirectory(self, 'Папка на плъгин с plugin.json')
@@ -649,7 +665,6 @@ class SettingsWindow(QDialog):
             QMessageBox.warning(self, 'Плъгин', str(error))
             return
         self._fill_plugins()
-        self._fill_catalog()
 
     def _scan_plugins(self):
         try:
@@ -658,24 +673,17 @@ class SettingsWindow(QDialog):
             QMessageBox.warning(self, 'Плъгини', str(error))
         self._fill_plugins()
 
-    # Език -----------------------------------------------------------------------------
-    def _language(self, lay):
-        self.languages = QButtonGroup(self)
-        for i, (ident, label) in enumerate((('bg', 'Български'), ('en', 'English'))):
-            r = QRadioButton(label)
-            r.setProperty('language', ident)
-            from Interface.translate import chosen as language_of
-            r.setChecked(language_of(self.preferences) == ident)
-            self.languages.addButton(r, i)
-            lay.addWidget(r)
-        lay.addWidget(note('Езикът се сменя при следващото пускане на програмата.'))
-
-    def language(self):
-        return self.languages.checkedButton().property('language') if self.languages.checkedButton() else 'bg'
-
-    def _users(self, lay):
-        lay.addWidget(heading('Потребителски профили'))
-        lay.addWidget(note('Всеки профил запомня облика, езика, колоните, показателите за качество и избора на астрономически профили.'))
+    # Профили --------------------------------------------------------------------------
+    def _users(self, page):
+        self.profiles = {}
+        try:
+            described = self.app.astronomer_profiles()
+        except Exception:
+            described = dict(active=[], profiles=[])
+        for item in described['profiles']:
+            box = self.profiles[item['id']] = QCheckBox(item['name'])
+            box.setChecked(item['id'] in described['active'])
+            box.setToolTip(item.get('description', ''))
         data = self.app.settings.value
         self.drafts = copy.deepcopy(data.get('userProfiles') or {})
         self.active_name = data.get('activeUserProfile') or 'Основен'
@@ -684,23 +692,19 @@ class SettingsWindow(QDialog):
         self.user_list = QComboBox()
         self._refresh_users()
         self.user_list.activated.connect(lambda _: self._switch_user(self.user_list.currentText()))
-        lay.addWidget(self.user_list)
-        for actions in [(('Нов от текущия…', 'new'), ('Преименувай…', 'rename'), ('Премахни', 'delete')),
-                        (('Внеси…', 'import'), ('Изнеси…', 'export'))]:
-            row = QHBoxLayout()
-            for label, action in actions:
-                button = QPushButton(label)
-                button.clicked.connect(lambda _, key=action: self._user_action(key))
-                row.addWidget(button)
-            row.addStretch(1)
-            lay.addLayout(row)
-        lay.addWidget(note('Промените се прилагат със „Запази“. Износът записва текущата чернова веднага в нов файл.'))
-        lay.addWidget(note('Архивите, плъгините, снимката за фон, паметта и нишките остават на този компютър.'))
+        do = lambda action: lambda: self._user_action(action)
+        page.section('Потребителски профил').beside(button(quiet, 'bring', 'Внеси…', 'Внеси профил от файл', do('import'))).beside(
+            button(quiet, 'save', 'Изнеси…', 'Изнеси текущия профил веднага в нов файл', do('export'))).pick(
+            'Профил', self.user_list, button(plain, 'plus', tip='Нов от текущия…', run=do('new')), button(plain, 'edit', tip='Преименувай…', run=do('rename')),
+            button(plain, 'trash', tip='Премахни', run=do('delete'), colour=icons.RED)).note(
+            'Помни облика, езика, колоните, показателите за качество и профила на астронома. Архивите, плъгините, снимката за фон, паметта и нишките остават на този компютър.')
+        page.section('Профил на астронома').line(note('Определя кои файлове се внасят и какво се показва. Може няколко.'), height=20).ticks(self.profiles.values(), 2)
 
     def _refresh_users(self):
         self.user_list.clear()
         self.user_list.addItems(list(self.drafts))
         self.user_list.setCurrentText(self.active_name)
+        self._mark()
 
     def _snapshot(self):
         chosen = [k for k, box in self.profiles.items() if box.isChecked()]
@@ -708,7 +712,7 @@ class SettingsWindow(QDialog):
             raise ValueError('Избери поне един профил на астронома.')
         profile = {k: copy.deepcopy(self.preferences.get(k, v)) for k, v in DEFAULT_PREFERENCES.items()}
         profile.update(languageId=self.language(), astronomerProfiles=chosen,
-                       hiddenColumns=[k for k, box in self.column_boxes.items() if not box.isChecked()],
+                       hiddenColumns=self._hidden_columns(),
                        qualityExtended=self.extended.isChecked())
         return profile
 
@@ -727,11 +731,9 @@ class SettingsWindow(QDialog):
         self.active_name = name
         self.preferences.update({k: copy.deepcopy(target[k]) for k in DEFAULT_PREFERENCES})
         self._fill_look()
-        for button in self.languages.buttons():
-            if button.property('language') == target['languageId']:
-                button.setChecked(True)
+        self.languages.setCurrentIndex(self.languages.findData(target['languageId']))
         for key, box in self.column_boxes.items():
-            box.setChecked(key not in target['hiddenColumns'])
+            box.setChecked(shown(key, target['hiddenColumns']))
         self.extended.setChecked(target['qualityExtended'])
         for key, box in self.profiles.items():
             box.setChecked(key in target['astronomerProfiles'])
@@ -787,32 +789,15 @@ class SettingsWindow(QDialog):
             QMessageBox.warning(self, 'Профили', str(error))
 
     # За програмата --------------------------------------------------------------------
-    def _about(self, lay):
-        title = QLabel(f'{APP_NAME} · {APP_VERSION}')
-        title.setStyleSheet('font-size:12pt;font-weight:600')
-        lay.addWidget(title)
-        lay.addWidget(note(f'Данни: {self.app.store.folder}'))
-        lay.addWidget(heading('Нова версия'))
+    def _about(self, page):
         self.update_text = note('Не е проверявано.')
-        b_check = QPushButton('Провери за нова версия')
-        b_check.clicked.connect(self._check_update)
-        lay.addWidget(b_check, 0, Qt.AlignLeft)
-        lay.addWidget(self.update_text)
-        lay.addWidget(heading('Програмата'))
-        b_restart = QPushButton('Рестартирай програмата')
-        b_restart.clicked.connect(lambda: self.restart())
-        lay.addWidget(b_restart, 0, Qt.AlignLeft)
-        lay.addWidget(note('Затваря и стартира отново цялата програма.'))
-        lay.addWidget(heading('Проверка на архивите'))
-        self.b_audit = QPushButton('Провери и обнови архивите')
-        self.b_audit.clicked.connect(self._audit)
-        lay.addWidget(self.b_audit, 0, Qt.AlignLeft)
-        self.audit_text = note('Проверява видимите архиви, включително съдържанието по SHA-256. Липсващите контролни суми се отчитат отделно. Оригиналите не се променят.')
-        lay.addWidget(self.audit_text)
-        lay.addWidget(heading('Дневници'))
-        b_logs = QPushButton('Отвори папката с дневниците')
-        b_logs.clicked.connect(lambda: self._call('debug.logs.folder'))
-        lay.addWidget(b_logs, 0, Qt.AlignLeft)
+        self.update_text.setWordWrap(True)
+        part = page.section(APP_NAME)
+        part.title.setStyleSheet('font-size:12pt;font-weight:600;color:#e4e4e4')
+        part.line(QLabel(APP_VERSION), (self.update_text, 1), button(quiet, 'refresh', 'Провери за нова версия', run=self._check_update), name='Версия', height=0)
+        part.line((Place(str(self.app.store.folder), 'fieldvalue'), 1), name='Данни', height=30)
+        part.line((note('За търсене на причината при проблем'), 1), button(quiet, 'open', 'Отвори папката', 'Отвори папката с дневниците', lambda: self._call('debug.logs.folder')), name='Дневници', height=30)
+        part.line((note('Затваря и пуска отново цялата програма'), 1), button(quiet, 'again', 'Рестартирай', run=self.restart), name='Рестарт', height=30)
 
     def _call(self, method, p=None):
         try:
@@ -845,21 +830,20 @@ class SettingsWindow(QDialog):
 
     # Saving ---------------------------------------------------------------------------
     def defaults(self):
-        key = SECTIONS[self.list.currentRow()][0]
-        if key == 'look':
+        if self.section == 'look':
             self.preferences.update(copy.deepcopy(DEFAULT_PREFERENCES))
+            self.pending_image = None
             self._fill_look()
-        elif key == 'memory':
+        elif self.section == 'system':
             from Core.native import normalize_profile
             defaults = normalize_profile(self.app.settings.core, b'{}')
             self.workers.setValue(defaults['workers'])
             self.memory.setValue(defaults['memoryMb'])
-        elif key == 'view':
+        elif self.section == 'archives':
             for box in self.column_boxes.values():
                 box.setChecked(True)
             self.extended.setChecked(False)
-        elif key == 'language':
-            self.languages.button(0).setChecked(True)
+        self._mark()
 
     def save(self):
         app = self.app
@@ -875,9 +859,9 @@ class SettingsWindow(QDialog):
             changes = dict(userProfiles=copy.deepcopy(self.drafts), activeUserProfile=self.active_name,
                            astronomerProfiles=profiles.validate(current['astronomerProfiles']),
                            pasteAsk=self.paste_ask.isChecked(),
-                           telescopeShares=validate_network([x.strip() for x in self.shares.toPlainText().splitlines() if x.strip()]))
+                           telescopeShares=validate_network(self._shares()))
             preferences = dict(self.preferences, customization=self._customization(), languageId=self.language(), languageChosen=True)
-            if getattr(self, 'pending_image', None):
+            if self.pending_image:
                 changes['backgroundDataUrl'] = self.pending_image
             app.save_settings(dict(archives=self.archives, aliases=self._aliases(), workers=self.workers.value(),
                                    memoryMb=self.memory.value(), preferences=preferences), window_changes=changes)

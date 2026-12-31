@@ -3,12 +3,14 @@
 The folders in the archive keep their classic layout; the database records
 where each file came from (``source_imports``). Cleaning happens only for an
 object folder whose every kept file is verified to have an exact copy in the
-archive, and the removed files go to the program's trash (recoverable).
+archive, and the removed files go to the program's trash (recoverable). Of a
+frame compressed in the archive the trash keeps the whole original.
 """
 from __future__ import annotations
 import secrets, threading, time, uuid
 from pathlib import Path
 from Backend.Archive import assets as asset_model, profiles
+from Backend.Archive.foreign import is_foreign
 from Backend.Archive.sources import detect, layouts
 from Backend.Fits.images import FITS, IMAGES
 from Backend.Foundation.runtime import digest
@@ -136,6 +138,9 @@ def run(catalog, plan, options, cancel, progress):
 
 def clean_group(catalog, item, wanted, failed, report, cancel, step):
     """Clean an object's folders only when every kept file is safely archived."""
+    own = [a['id'] for a in catalog.settings.value['archives'] if a.get('path') and not a.get('sharedSource')
+           and not is_foreign(a['id']) and not catalog.is_reference(a['id'])]
+    packed = {}
     for root in item['cleanRoots']:
         inside = [f for f in wanted if Path(f['path']).is_relative_to(root)]
         problem = None
@@ -149,11 +154,11 @@ def clean_group(catalog, item, wanted, failed, report, cancel, step):
                     path = Path(f['path'])
                     value = digest(path)
                     copy = catalog.source_cleanup.verified_copy(path, value, outside=root)
-                    if not copy:
+                    if not copy and not catalog.packed_twin(path, own, packed):
                         problem = 'няма проверено копие на ' + f['relative']
                         break
                     checked[path] = (value, copy)
-                except OSError as error:
+                except (OSError, ValueError) as error:
                     problem = str(error)
                     break
         if problem:

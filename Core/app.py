@@ -5,6 +5,7 @@ import copy, csv, hashlib, io, json, os, shutil, threading, time, uuid
 from pathlib import Path
 from Backend.Foundation.runtime import ROOT,Store,Settings,Events,Jobs,read_json,atomic_json,within
 from Backend.Archive import archives as archive_model
+from Backend.Archive.foreign import is_foreign
 from Backend.Archive.catalog import Catalog
 from Backend.Archive.editing import ArchiveEditor
 from Backend.Archive.structure import schema,validate,FIELDS
@@ -250,7 +251,8 @@ class App:
         try:return self.bridge.invoke(method,p or {})
         finally:self.jobs.leave_call()
     def shared_decision(self,p):
-        result=self._core_call('python.archive.decide',p);self.session.decisions(p.get('ids'));return result
+        result=self._core_call('python.archive.decide',p);self.session.decisions(p.get('ids'))
+        self.events.emit('decisions.changed',ids=list(p.get('ids') or []),decision=p.get('decision'));return result
     def shared_viewer(self,method,p):
         p=dict(p);snapshot=p.pop('viewState',None)
         with self.viewer_guard:
@@ -368,13 +370,18 @@ class App:
         state=self.catalog.index_status(ident)
         if state.get('state') in ('unavailable','needsReview'):return state['state']
         return 'unproven' if state.get('unproven') else 'ok'
-    def remove_archive(self,p):
-        """Explicit removal: forgets the archive and its records. Files on disk are never touched."""
+    def take_frames(self,p):
+        """Files of another computer's archive are copied into an own archive."""
+        return self.task('archive','Изтегляне от другия компютър',lambda cancel,progress:self.catalog.foreign.take(p['archiveId'],set(p['relativePaths']),p['targetArchiveId'],cancel,progress),'important')
+    def remove_archive(self,p,owner=None):
+        """Explicit removal: forgets the archive and its records. Files on disk are never touched.
+        ``owner``: the plugin that added a foreign archive removes it itself."""
         ident=p.get('archiveId')
         if not isinstance(ident,str) or not any(a.get('id')==ident for a in self.settings.value['archives']):raise ValueError('Непознат архив.')
         archive=next(a for a in self.settings.value['archives'] if a['id']==ident)
-        if ident.startswith(('shared-','plugin-')) or archive.get('ownerPlugin') or archive.get('sharedSource'):raise ValueError('Управлява се от плъгина.')
+        if (ident.startswith(('shared-','plugin-')) or archive.get('ownerPlugin') or archive.get('sharedSource')) and not (owner and archive.get('ownerPlugin')==owner and is_foreign(ident)):raise ValueError('Управлява се от плъгина.')
         if p.get('confirmed') is not True:raise ValueError('Потвърди премахването на архива.')
+        if is_foreign(ident):self.catalog.foreign.forget(ident)
         with self.catalog.operation_lock,self.catalog.scan_locks.setdefault(ident,threading.Lock()),self.store.db() as db:
             # Its trash entries need the archive to be restored or deleted: never orphan them.
             waiting=db.execute("SELECT COUNT(*) FROM trash WHERE json_extract(manifest,'$.file.archive')=?",(ident,)).fetchone()[0]
@@ -855,7 +862,7 @@ class App:
                     if self.shared_sources.get(archive):
                         entry = self.shared_sources.entry_metadata(archive, relative)
                     else:
-                        path = self.catalog.resolve(archive, relative)
+                        path = None if is_foreign(archive) else self.catalog.resolve(archive, relative)
                         entry = self.catalog.entry(archive, relative.replace('\\','/'), path)
                     result.append(dict(item, **{k:entry[k] for k in ('bytes','modified','info','details')}))
                 except (OSError,ValueError) as error:result.append(dict(**item,bytes=None,modified=None,info={},details=dict(kind='folder',frames=None,totalExposure=None,problem=str(error),building=False,stale=True)))
@@ -881,7 +888,7 @@ class App:
             def audit(c,r):
                 errors=[];files=verified=skipped=0
                 for a in self.settings.value['archives']:
-                    if a.get('hidden'):skipped+=1;continue
+                    if a.get('hidden') or is_foreign(a['id']):skipped+=1;continue  # the files of another computer are checked there
                     checked=self.catalog.scan(a['id'],c,r,verify=True);files+=checked['files'];errors.extend(checked['errors'])
                     verified+=checked.get('verified',0)
                     if checked.get('unavailable') or checked.get('needsReview'):
@@ -1102,7 +1109,7 @@ class App:
                 raise ValueError('Невалиден списък със съседни кадри.')
             nearby = []
             for ident in ids:
-                if ident.startswith('shared-'):
+                if ident.startswith('shared-') or not self.catalog.here(ident):
                     continue
                 try:
                     nearby.append(self.catalog.path(ident))

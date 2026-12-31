@@ -28,6 +28,7 @@ class Workspace(QMdiArea):
         self.next_star = QTimer(self, singleShot=True, timeout=self._launch)
         self.next_star.start(1500)
         self.subWindowActivated.connect(lambda *_: self.viewport().update())
+        self.settled = QTimer(self, singleShot=True, interval=250, timeout=self._in_sight)  # once the side panel has slid
 
     def set_background(self, picture):
         """The work area's colour now, and `picture` (a data URL) if the user chose a picture for it."""
@@ -44,10 +45,17 @@ class Workspace(QMdiArea):
         return not self.subWindowList()
 
     def resizeEvent(self, event):
+        from Interface.frame import settle
         super().resizeEvent(event)
+        for window in self.subWindowList():  # e.g. the archive panel was hidden: a full or a snapped window takes its place
+            settle(window)
+        self.settled.start()
+
+    def _in_sight(self):
+        """A smaller work area does not hide more than half of a window."""
+        from Interface.frame import within
         for window in self.subWindowList():
-            if window.filled:  # e.g. the archive panel was hidden: the full window takes its place
-                window.setGeometry(self.viewport().rect())
+            window.move(within(window, window.pos()))
 
     def _launch(self):
         if self.isVisible():  # also with windows open: the logo and the star stay behind them
