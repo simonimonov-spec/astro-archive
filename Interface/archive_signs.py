@@ -196,6 +196,37 @@ def draw_dot(p, centre, decision, size=7):
     p.restore()
 
 
+def computer(name):
+    """The word for a computer: '' is this one."""
+    return name or tr('Локален')
+
+
+def computers_width(metrics, names):
+    return sum(metrics.horizontalAdvance(computer(name)) + 34 for name in names)
+
+
+def draw_computers(p, r, names):
+    """Where something is, one label beside the other; the last is cut when it has no room."""
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    left = r.left()
+    for name in names:
+        words = p.fontMetrics()
+        wide = min(words.horizontalAdvance(computer(name)) + 28, r.right() - left)
+        if wide < 24:
+            break
+        colour = '#7fb0ef' if name else '#c4c4c4'
+        box = QRectF(left + .5, r.center().y() - 8.5, wide, 18)
+        p.setPen(QPen(QColor(theme.ink('#3f5b7d' if name else '#4a4a4a')), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(box, 5, 5)
+        p.drawPixmap(QPointF(left + 5, r.center().y() - 6), icons.glyph('network' if name else 'computer', colour, 13).pixmap(13, 13))
+        p.setPen(QColor(theme.ink(colour)))
+        p.drawText(box.adjusted(22, 0, -4, 0), Qt.AlignVCenter | Qt.AlignLeft, words.elidedText(computer(name), Qt.ElideRight, int(wide) - 26))
+        left += wide + 6
+    p.restore()
+
+
 def draw_cover(p, box, pixmap, radius=6):
     """A picture that fills the box, cut at its edges."""
     clip, ratio, size = QPainterPath(), box.width() / box.height(), pixmap.size()

@@ -52,7 +52,7 @@ def build(panel, chosen):
     """The menu for the chosen archive entries, or for the open folder when nothing is chosen."""
     m = QMenu(panel)
     m.setToolTipsVisible(True)
-    foreign = is_foreign(panel.archive or '')
+    foreign = any(is_foreign(panel.of(e) or '') for e in chosen or [{}])
     if not chosen:
         m.addAction('Постави\tCtrl+V', panel.paste).setEnabled(panel.can_paste)
         if foreign:
@@ -74,7 +74,7 @@ def build(panel, chosen):
         m.addMenu(panel._open_with(files, m))
         m.addSeparator()
     if len(chosen) == 1 and chosen[0]['kind'] == 'folder':
-        m.addAction('Отвори в нов раздел', lambda: panel.new_tab(panel.archive, chosen[0]['relativePath']))
+        m.addAction('Отвори в нов раздел', lambda: panel.new_tab(panel.of(chosen[0]), chosen[0]['relativePath']))
         m.addSeparator()
     if foreign:
         return _foreign(panel, m, chosen, files)
@@ -95,7 +95,7 @@ def build(panel, chosen):
             return m
     if panel.found:
         parent = chosen[0]['relativePath'].rpartition('/')[0]
-        single(m.addAction('Отвори папката, в която е', lambda: panel.go(panel.archive, parent)), several)
+        single(m.addAction('Отвори папката, в която е', lambda: panel.go(panel.of(chosen[0]), parent)), several)
     _judge(panel, m, files)
     if entries:
         m.addMenu(_tags(panel, m, entries))
@@ -107,7 +107,7 @@ def build(panel, chosen):
         m.addAction('Преименувай\tF2', panel.rename)
         if one['kind'] == 'folder' or several:
             single(m.addAction('Именуване по формула…', lambda: naming(panel, one)), several or one['kind'] != 'folder')
-        stack = one.get('id') and ((one.get('info') or {}).get('kind') == 'stack' or panel.archive == 'stacks' or (one.get('details') or {}).get('kind') == 'stack')
+        stack = one.get('id') and ((one.get('info') or {}).get('kind') == 'stack' or panel.of(one) == 'stacks' or (one.get('details') or {}).get('kind') == 'stack')
         if stack or several:
             single(m.addAction('Изходни кадри…', lambda: provenance(panel, one)), several or not stack)
             single(m.addAction('Намери вечерите…', lambda: nights(panel, one)), several or not stack)
@@ -139,11 +139,11 @@ def _foreign(panel, m, chosen, files):
     """What can be done with the files of another computer: nothing is changed there."""
     if panel.found:
         parent = chosen[0]['relativePath'].rpartition('/')[0]
-        single(m.addAction('Отвори папката, в която е', lambda: panel.go(panel.archive, parent)), len(chosen) > 1)
+        single(m.addAction('Отвори папката, в която е', lambda: panel.go(panel.of(chosen[0]), parent)), len(chosen) > 1)
     _judge(panel, m, files)
     _tools(panel, m)
     single(m.addAction('Информация…', lambda: information(panel, chosen[0])), len(chosen) > 1)
-    m.addAction('Копирай\tCtrl+C', lambda: panel.remember('copy'))
+    m.addAction('Копирай\tCtrl+C', lambda: panel.remember('copy')).setEnabled(len({panel.of(e) for e in chosen}) == 1)
     return m
 
 
@@ -207,12 +207,12 @@ def link_information(panel, path):
 # Tags --------------------------------------------------------------------------------------------
 def _tags(panel, parent, entries):
     menu = QMenu('Етикет', parent)
-    stack = panel.archive == 'stacks'
+    stack = panel.of(entries[0]) == 'stacks'
     def apply(tag):
         ids = [e['id'] for e in entries if e.get('id')]
         folders = [e['relativePath'] for e in entries if e['kind'] == 'folder']
         def work():
-            for params in ([dict(ids=ids, tag=tag)] if ids else []) + ([dict(archiveId=panel.archive, relativePaths=folders, tag=tag)] if folders else []):
+            for params in ([dict(ids=ids, tag=tag)] if ids else []) + ([dict(archiveId=panel.of(entries[0]), relativePaths=folders, tag=tag)] if folders else []):
                 result = panel.app.call('archive.tag.set', params)
                 if isinstance(result, dict) and result.get('taskId'):
                     panel.app.wait_task(result)
@@ -265,14 +265,14 @@ def table_dialog(panel, title, rows, extra=()):
 
 def information(panel, e):
     try:
-        data = panel.app.call('archive.metadata.describe', dict(archiveId=panel.archive, relativePath=e['relativePath']))
+        data = panel.app.call('archive.metadata.describe', dict(archiveId=panel.of(e), relativePath=e['relativePath']))
     except Exception as error:
         QMessageBox.warning(panel, 'Информация', str(error))
         return
     rows = [('Път', e['relativePath'] or e['name']), ('Изображения', str(data['count'])),
             ('Размер', f"{(data['totals'].get('bytes') or 0) / 1048576:.2f} MB".replace('.', ','))]
     rows += [(f['title'], str(data['values'][f['key']])) for f in data['fields'] if data['values'].get(f['key']) not in (None, '')]
-    extra = [('Редактирай информацията…', lambda: edit(panel, e))] if data['count'] and not is_foreign(panel.archive) else []
+    extra = [('Редактирай информацията…', lambda: edit(panel, e))] if data['count'] and not is_foreign(panel.of(e)) else []
     if e.get('id') and e['kind'] != 'folder':
         extra.append(('Отвори в работното поле', lambda: panel.activate(e)))
     table_dialog(panel, f"Информация · {e['name']}", rows, extra)
@@ -281,7 +281,7 @@ def information(panel, e):
 def edit(panel, e):
     """The header information of a file or of everything in a folder: change, see what moves, confirm."""
     try:
-        data = panel.app.call('archive.metadata.describe', dict(archiveId=panel.archive, relativePath=e['relativePath']))
+        data = panel.app.call('archive.metadata.describe', dict(archiveId=panel.of(e), relativePath=e['relativePath']))
     except Exception as error:
         QMessageBox.warning(panel, 'Информация', str(error))
         return
@@ -326,7 +326,7 @@ def edit(panel, e):
             note.setText('Няма промяна.')
             return
         try:
-            preview = panel.app.call('archive.metadata.preview', dict(archiveId=panel.archive, relativePath=e['relativePath'], values=changed))
+            preview = panel.app.call('archive.metadata.preview', dict(archiveId=panel.of(e), relativePath=e['relativePath'], values=changed))
         except Exception as error:
             note.setText(str(error))
             return
@@ -440,7 +440,7 @@ def naming(panel, e):
     from PySide6.QtWidgets import QLineEdit
     from Backend.Archive.structure import FIELDS
     try:
-        structure = panel.app.call('archive.structure.sample', dict(archiveId=panel.archive))['structure']
+        structure = panel.app.call('archive.structure.sample', dict(archiveId=panel.of(e)))['structure']
     except Exception as error:
         QMessageBox.warning(panel, 'Именуване', str(error))
         return
@@ -473,7 +473,7 @@ def naming(panel, e):
     lay.addWidget(buttons)
     def go():
         try:
-            preview = panel.app.call('archive.entries.renamePreview', dict(archiveId=panel.archive, relativePath=e['relativePath'],
+            preview = panel.app.call('archive.entries.renamePreview', dict(archiveId=panel.of(e), relativePath=e['relativePath'],
                                                                          formulas=[f.text() for f in levels], fileFormula=file_formula.text()))
         except Exception as error:
             problem.setText(str(error))

@@ -345,6 +345,8 @@ class SettingsWindow(QDialog):
         always.setToolTip('Вижда се винаги')
         self.column_boxes = {}
         for key, label in COLUMNS[1:]:
+            if key == 'where' and not self.app.catalog.joint.on:
+                continue  # only while the archives of other computers are shown with the own ones
             box = self.column_boxes[key] = QCheckBox(label)
             box.setChecked(shown(key, hidden))
         self.extended = QCheckBox('Разширени показатели в „Качество на кадрите“')
@@ -366,7 +368,8 @@ class SettingsWindow(QDialog):
             part.put(form)
 
     def _hidden_columns(self):
-        return [toggled(k) for k, box in self.column_boxes.items() if box.isChecked() == (k in EXTRA)]
+        kept = {'where'} & set((self.preferences.get('customization') or {}).get('hiddenColumns') or []) - set(self.column_boxes)  # it has no box now
+        return [*kept, *(toggled(k) for k, box in self.column_boxes.items() if box.isChecked() == (k in EXTRA))]
 
     def _customization(self):
         return dict(self.preferences.get('customization') or {},

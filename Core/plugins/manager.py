@@ -228,7 +228,8 @@ class PluginManager:
             except Exception as error:self.problems.append(ident+': '+str(error))
             for name in list(sys.modules):
                 if name==live['package'] or name.startswith(live['package']+'.'):sys.modules.pop(name,None)
-        self.service.host_services.owners.discard(ident);self.service.catalog.foreign.disconnect(ident)
+        self.service.host_services.owners.discard(ident);shared=self.service.catalog.foreign.disconnect(ident)
+        if shared and not exiting:self.events.emit('archive.changed')  # its archives are no longer shown
         if not exiting:self.events.emit('plugin.ui.removed',plugin=ident)
     def toggle(self,ident,enabled,confirmed=False):
         with self.lock:

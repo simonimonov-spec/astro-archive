@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 import numpy as np
+from astropy.io import fits
 from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QTransform
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QSpinBox,
@@ -37,6 +38,14 @@ def load(path, edge=EDGE):
     data, header, _ = pixels(path)
     step = max(1, math.ceil(max(data.shape[:2]) / edge)) if edge else 1
     return reduced(data, header, step), header, step
+
+
+def load_glance(path):
+    """The small copy of a frame that is still on its way (Share.dll makes it), its header, and the values of the frame's own
+    pixels after it, from which the brightness is taken."""
+    data, header, _ = load(path)
+    sample = np.moveaxis(a, 0, -1) if (a := fits.getdata(path, 1)).ndim == 3 else a
+    return data, header, reduced(sample.astype(np.float32), header, 1)
 
 
 def frame_info(header):
@@ -432,18 +441,17 @@ class ImageWindow(QWidget):
     that fills the work area it has no margins and they float over it, see-through."""
     deleteRequested = Signal()
 
-    def __init__(self, path, title, sync, parent=None):
+    def __init__(self, path, title, sync, parent=None, glance=None):
         super().__init__(parent)
         self.path, self.title, self.sync = Path(path), title, sync
-        self.data, header, self.step = load(self.path)
-        self.full = False  # True once read at full resolution for 1:1
+        header = self._read(glance)
         self.levels = None  # when following another window's stretch
         self.setObjectName('imagewindow')
         self.setAttribute(Qt.WA_StyledBackground)
         self.setStyleSheet('QWidget#imagewindow{background:#1e1e1e}')
         self.view = ImageView()
         self.header_info = frame_info(header)
-        self.view.info = list(self.header_info)
+        self.set_lines(())
         self.view.show_info = False
         self.b_zoom = header_button('100 %', 'Цялата снимка ↔ без празни ленти (и с двойно натискане върху снимката)')
         self.b_one = header_button('1:1', 'Пиксел за пиксел: един пиксел от файла на един пиксел от екрана, без смаляване')
@@ -496,9 +504,33 @@ class ImageWindow(QWidget):
         self.b_zoom.clicked.connect(self.view.toggle)
         self.b_one.clicked.connect(self.one_to_one)
         self.panel.changed.connect(self._display)
+        self._needs_file()
         self.view.viewChanged.connect(lambda: self.sync.view_moved(self))
         self.view.viewChanged.connect(self._title)
         self.render()
+
+    def _read(self, glance=None):
+        """The pixels of the file, or of the small copy of one that is on its way; gives the header."""
+        self.coming, self.sample = 'Идва…' if glance else '', None
+        if glance:
+            self.data, header, self.sample = load_glance(glance)
+            self.step = 1
+        else:
+            self.data, header, self.step = load(self.path)
+        self.full = False  # True once read at full resolution for 1:1
+        return header
+
+    def _needs_file(self):
+        for b in (self.b_one, self.b_tiles, self.b_copy):
+            b.setEnabled(not self.coming)
+
+    def come(self, path):
+        """The file is here and takes the place of its small copy."""
+        self.show_file(path, self.title, self.lines)
+
+    def not_coming(self):
+        self.coming = 'Малко копие'
+        self._title()
 
     @property
     def mode(self):
@@ -568,19 +600,22 @@ class ImageWindow(QWidget):
 
     def set_lines(self, lines):
         """The frame's data from an analysis, shown under the header data in the box."""
+        self.lines = list(lines)
         self.view.info = self.header_info + [(k, v) for k, v in lines]
         self.view.update()
 
-    def show_file(self, path, title, lines=()):
+    def show_file(self, path, title, lines=(), glance=None):
         """Step to another file in the same window, keeping zoom, stretch and links."""
         self.path, self.title = Path(path), title
-        self.data, header, self.step = load(self.path)
-        self.full = False
-        self.header_info = frame_info(header)
+        view = None if self.view.fitting else self.view.view()
+        self.header_info = frame_info(self._read(glance))
+        self._needs_file()
         self.header.title.setText(title)
         self.set_lines(lines)
         self.levels = self.levels if self.sync.source not in (None, self) else None
         self.render()
+        if view:
+            self.view.apply_view(view)  # the same part of the picture, which may have another number of pixels
         self.sync.stretch_changed(self)
         self._title()
         if self.b_size.isChecked():
@@ -683,7 +718,7 @@ class ImageWindow(QWidget):
     def _title(self):
         """The zoom, in file pixels, on the zoom button (and in the hidden title for a minimized window)."""
         step = 1 if self.b_tiles.isChecked() else self.step  # the tiles are always full-resolution pixels
-        percent = f'{self.view.zoom / step * 100:.0f} %'
+        percent = self.coming or f'{self.view.zoom / step * 100:.0f} %'
         self.b_zoom.setText(percent)
         holder = self.parentWidget()
         if holder is not None and holder.inherits('QMdiSubWindow'):
@@ -710,8 +745,10 @@ class ImageWindow(QWidget):
         options = self.panel.options()
         if self.levels:
             options['fixed'] = self.levels
-        source = self.data
-        if self.b_tiles.isChecked():  # tiles come from the file at full resolution, stretched like the whole picture
+        elif self.sample is not None:
+            options['fixed'] = stretch(self.sample, options)[1]  # as the whole frame will be drawn
+        source, tiles = self.data, self.b_tiles.isChecked() and not self.coming
+        if tiles:  # tiles come from the file at full resolution, stretched like the whole picture
             if getattr(self, 'full_data', None) is None or self.full_path != self.path:
                 self.full_data, self.full_path = (self.data if self.step == 1 else load(self.path, edge=None)[0]), self.path
             source = inspection_tiles(self.full_data, tile=self.panel.tile.value())
@@ -721,7 +758,7 @@ class ImageWindow(QWidget):
         except ValueError:  # the other window's levels do not fit (a flat picture): use this picture's own
             options.pop('fixed', None)
             shown, used = stretch(source, options)
-        if not self.b_tiles.isChecked():
+        if not tiles:
             self.used_levels = used
         shown = apply_view_options(shown, options)
         counts, found = histogram(self.data[::4, ::4], 128)

@@ -146,10 +146,11 @@ class ArchiveServices:
         """Archives between computers. The plugin keeps the connection; the records and the files are kept by
         Backend/Archive/foreign.py."""
         service, here = self.service, self.service.catalog.foreign
-        if action == 'share-connect':  # fetch, refresh and send, called straight from the tools' threads
-            if set(p) != {'fetch', 'refresh', 'send'} or not all(callable(f) for f in p.values()):
+        if action == 'share-connect':  # fetch, refresh, send and glance, called straight from the tools' threads
+            if set(p) - {'glance'} != {'fetch', 'refresh', 'send'} or not all(callable(f) for f in p.values()):
                 raise ValueError('Невалидна връзка за споделяне.')
             here.connect(owner, dict(p))
+            service.events.emit('archive.changed')  # its archives are shown from now on
             return dict(connected=True)
         if action == 'share-list':  # the own archives, and a number that grows with every change in them
             with service.store.db() as db:
@@ -196,12 +197,19 @@ class ArchiveServices:
         if action == 'share-detach':
             self.foreign_row(owner, p['id'])
             return service.remove_archive(dict(archiveId=p['id'], confirmed=True), owner)
-        if action == 'share-room':  # the temporary folder: how much it may take, how much it takes now
+        if action == 'share-together':  # foreign archives in one list with the own ones (Backend/Archive/joint.py)
+            service.catalog.joint.on = p['on'] is True
+            service.events.emit('archive.changed')
+            return dict(on=service.catalog.joint.on)
+        if action == 'share-disks':  # where the copies of foreign files are kept: [[drive, bytes]], the first is filled first
+            if 'disks' in p:
+                here.keep_on([(str(drive), max(10**9, int(limit))) for drive, limit in p['disks']])
+            return dict(disks=here.state_of_disks(), others=here.others())
+        if action == 'share-room':  # the same for the plugin up to V-3.0, which knows one disk
             if 'limit' in p:
-                here.limit = max(10**9, int(p['limit']))
-                here.make_room(0)
+                here.keep_on([('', max(10**9, int(p['limit'])))])
             used, files = here.used()
-            return dict(limit=here.limit, used=used, files=files)
+            return dict(limit=here.disks[0][1], used=used, files=files)
         raise ValueError('Непозната операция на архивния SDK.')
 
     def invoke(self, owner, action, p):

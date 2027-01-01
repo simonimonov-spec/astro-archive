@@ -7,6 +7,7 @@ from Backend.Foundation.runtime import atomic_json, read_json, within, digest, p
 from Backend.Fits.images import metadata, IMAGES, FITS, numbered, component, finite, METADATA_VERSION, METADATA_FIELDS
 from Backend.Archive.structure import schema,destination,render,preset
 from Backend.Archive.browse import BrowseIndex, blank, accumulate
+from Backend.Archive.joint import Joint
 from Backend.Archive import assets as asset_model
 from Backend.Archive.search import Search
 from Backend.Archive.archives import archive_for
@@ -116,7 +117,7 @@ class Catalog:
     def __init__(self,store,settings,events):
         self.store,self.settings,self.events=store,settings,events
         self.scan_locks={};self.scan_states={};self.operation_lock=threading.RLock();self.heal_misses={};self.heal_cooldowns={}
-        self.browse=BrowseIndex(self);self.shared_sources=None;self.search=Search(store,settings);self.foreign=foreign.Foreign(self)
+        self.browse=BrowseIndex(self);self.shared_sources=None;self.search=Search(store,settings);self.foreign=foreign.Foreign(self);self.joint=Joint(self)
         from Backend.Archive.journal import Journal
         self.journal=Journal(store.folder);self._verify_guard=threading.Lock();self._verifier=None;self._verify_again=False
     def index_status(self,archive):
@@ -216,6 +217,17 @@ class Catalog:
         """False for a frame of another computer that would have to be brought first."""
         row=self.record(ident)
         return not foreign.is_foreign(row['archive']) or self.foreign.here(row)
+    def glance(self,ident):
+        """For a frame of another computer that is not here: a small copy to look at until it comes, or None."""
+        row=self.record(ident)
+        return self.foreign.glance(row) if foreign.is_foreign(row['archive']) else None
+    def look_ahead(self,idents,stop):
+        """Bring the small copies of frames that will probably be opened next, until ``stop`` is set."""
+        for ident in idents:
+            with self.foreign.ahead:  # one at a time: the line is also for what is waited for
+                if stop.is_set():return
+                try:self.glance(ident)
+                except (OSError,ValueError):return  # opening the frame tells the trouble
     def path(self,ident,cancel=None):
         row=self.record(ident)
         if foreign.is_foreign(row['archive']):return self.foreign.path(row,cancel)
@@ -266,8 +278,7 @@ class Catalog:
             while len(self.heal_misses)>=self.HEAL_MISS_LIMIT:self.heal_misses.pop(next(iter(self.heal_misses)),None)  # drop the oldest
             self.heal_misses[ident]=time.monotonic()
         if outcome['restored'] or outcome['updated']:
-            with self.browse.lock:
-                if archive in self.browse.cache:self.browse.cache[archive]['validated']=0
+            self.browse.outdate(archive)
             self.events.emit('archive.changed')
         for path in outcome['paths'].values():return Path(path)
         raise FileNotFoundError('Файлът липсва в архива.')
@@ -590,8 +601,7 @@ class Catalog:
             state.update(state='cancelled' if isinstance(error,InterruptedError) else 'failed',complete=False,problem=str(error));publish(True);raise
         finally:
             lock.release();self.heal_misses.clear();self.heal_cooldowns.pop(archive,None)
-            with self.browse.lock:
-                if archive in self.browse.cache:self.browse.cache[archive]['validated']=0
+            self.browse.outdate(archive)
             self.events.emit('archive.changed');self.events.emit('archive.summary.changed',archiveId=archive)
     def index_changed(self,archive,items,cancel,progress,state,publish,errors,total,root,label):
         """Read and record the changed files of a scan in Storage.dll (Rust/Storage/src/work.rs):
@@ -1732,17 +1742,17 @@ class Catalog:
     def entry(self,archive,rel,path=None,layout=None):
         # A listing passes the archive's layout: a preset one is copied anew at every schema() call.
         cache=self.browse.get(archive);row=cache['files'].get(rel);folder=row is None and (path is None or path.is_dir())
-        layout=layout or schema(self.settings,archive);depth=len(Path(rel).parts);level=layout['levels'][depth-1] if folder and 0<depth<=len(layout['levels']) else {}
+        layout=layout or schema(self.settings,archive);depth=rel.count('/')+bool(rel);level=layout['levels'][depth-1] if folder and 0<depth<=len(layout['levels']) else {}
         meta=row['meta'] if row else {};group=cache['groups'].get(rel,blank());kind='day' if level.get('field')=='night' else 'folder'
         if row:kind=meta.get('kind','frame')
-        details=self.browse.details(archive,rel,kind);s=None
+        details=self.browse.details(archive,rel,kind,cache);s=None
         if path:
             try:s=path.stat()
             except OSError:s=path.lstat() if path.is_symlink() else None  # a link whose target is gone, or a disk that is not connected
         info=dict(group['info']) if folder else {k:(', '.join(map(str,v)) if isinstance(v,list) else str(v)) for k,v in meta.items() if k not in ('headers','sourceFiles','provenanceOverride','missingFields') and v is not None}
         info['realTelescope']=info.get('telescope','');info['sourceStackCount']=meta.get('sourceStackCount',0) if row else ''
         aliases=self.settings.value.get('preferences',{}).get('customization',{}).get('archive',{}).get('telescopeLabels',{})
-        name=Path(rel).name;caption=name
+        name=rel.rpartition('/')[2];ending=os.path.splitext(name)[1].lower();caption=name
         if row:
             formula=layout.get('fileFormula','{filename}')
             if formula=='{filename}':
@@ -1753,23 +1763,23 @@ class Catalog:
                 # Custom header formulas use the saved index, never reread FITS.
                 full=cache.setdefault('headerDetails',{}).get(row['id'])
                 if full is None:full=self.record(row['id'])['meta'];cache['headerDetails'][row['id']]=full
-                meta=full
-            caption=render(formula,meta,name,aliases)
+                caption=render(formula,full,name,aliases)
         elif level:
             values=dict(info,night=(details.get('lastObservation') or '')[:10]);caption=render(level['formula'],values,name,aliases)
             # A folder the user named otherwise shows its own name, as in Explorer.
             if not group['files'] or component(render(level['formula'],values,name))!=name:caption=name
-        return dict(id=row['id'] if row else None,archiveId=archive,relativePath=rel,name=name,displayName=caption,kind='folder' if folder else 'fits' if Path(rel).suffix.lower() in FITS else 'image' if Path(rel).suffix.lower() in IMAGES else 'file',bytes=group['bytes'] if folder else row['size'] if row else s.st_size if s else None,
+        return dict(id=row['id'] if row else None,archiveId=archive,relativePath=rel,name=name,displayName=caption,kind='folder' if folder else 'fits' if ending in FITS else 'image' if ending in IMAGES else 'file',bytes=group['bytes'] if folder else row['size'] if row else s.st_size if s else None,
             modified=(dt.datetime(1970,1,1,tzinfo=dt.timezone.utc)+dt.timedelta(seconds=s.st_mtime if s else row['mtime']/1e9 if row else time.time())).isoformat(),details=details,info=info,isLink=False,icon=level.get('icon') if folder else None)
     def virtual_children(self,archive,relative):
         """Folders and images directly below ``relative`` in a reference archive's virtual tree.
 
         Folders are the path prefixes of the recorded files and materials."""
         relative=relative.replace('\\','/').strip('/');prefix=relative+'/' if relative else ''
+        cache=self.browse.get(archive);known=cache['children'].get(relative,())  # the recorded files; the materials are asked for
         with self.store.db() as db:
-            rows=[r[0] for table in ('files','assets') for r in db.execute(f'SELECT relative FROM {table} WHERE archive=? AND deleted=0 AND substr(relative,1,?)=?',(archive,len(prefix),prefix))]
-        if relative and not rows:raise FileNotFoundError('Папката не е в архива.')
-        found={}
+            rows=[r[0] for r in db.execute('SELECT relative FROM assets WHERE archive=? AND deleted=0 AND substr(relative,1,?)=?',(archive,len(prefix),prefix))]
+        if relative and not rows and not known:raise FileNotFoundError('Папката не е в архива.')
+        found={rel[len(prefix):]:rel in cache['files'] for rel in known}
         for rel in rows:
             head,_,rest=rel[len(prefix):].partition('/')
             if rest:found[head]=False
@@ -1819,11 +1829,11 @@ class Catalog:
     def virtual_listing(self,archive,relative,offset,search,limit=100):
         names=sorted(self.virtual_children(archive,relative),key=lambda e:(e[0],e[1].casefold()))
         filtered=[e for e in names if search.casefold() in e[1].casefold()];offset=max(0,int(offset))
-        layout=schema(self.settings,archive)
+        layout=schema(self.settings,archive);files=self.browse.get(archive)['files']
         entries=[]
         for is_file,name in filtered[offset:offset+limit]:
             rel=(relative+'/' if relative else '')+name
-            material=is_file and rel not in self.browse.get(archive)['files']
+            material=is_file and rel not in files
             entries.append(self.entry(archive,rel,self.resolve(archive,rel) if material else None,layout))
         anchor='/'.join(relative.split('/')[:max(0,len(layout['levels'])-1)]) if relative else ''
         menu=self.listing_menu(archive,anchor);label=self.settings.archive(archive).get('name') or archive

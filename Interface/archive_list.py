@@ -13,14 +13,14 @@ from Interface import archive_signs as signs, theme
 from Interface.translate import tr
 
 ASKED, PICTURE = Qt.UserRole + 1, Qt.UserRole + 2  # whether an entry's picture was asked for; the picture
-COLUMNS = [('name', 'Име'), ('nights', 'Нощи'), ('frames', 'Кадри'), ('time', 'Време'), ('clock', 'Час'), ('exposure', 'Експ.'), ('filter', 'Филтър'), ('gain', 'Gain'), ('offset', 'Offset'), ('held', 'Темп.'), ('moon', 'Луна'),
+COLUMNS = [('name', 'Име'), ('nights', 'Нощи'), ('frames', 'Кадри'), ('time', 'Време'), ('clock', 'Час'), ('exposure', 'Експ.'), ('where', 'Къде'), ('filter', 'Филтър'), ('gain', 'Gain'), ('offset', 'Offset'), ('held', 'Темп.'), ('moon', 'Луна'),
            ('judged', 'Подбор'), ('last', 'Последно'), ('night', 'Нощ'), ('modified', 'Променен'), ('type', 'Тип'), ('size', 'Размер')]
 PLACE = {key: at for at, (key, _) in enumerate(COLUMNS)}
 TITLES = {('objects', 'name'): 'Обект', ('objects', 'filter'): 'Филтри', ('nights', 'name'): 'Нощ',
           ('dark', 'name'): 'Експозиция', ('dark', 'last'): 'Снети', ('bias', 'name'): 'Gain и offset', ('bias', 'last'): 'Снети', ('flat', 'name'): 'Телескоп и филтър', ('flat', 'last'): 'Снети'}
-LEVELS = {'objects': ('name', 'nights', 'frames', 'time', 'filter', 'last'), 'nights': ('name', 'frames', 'time', 'filter', 'moon', 'judged'),
-          'dark': ('name', 'frames', 'gain', 'offset', 'held', 'last'), 'bias': ('name', 'frames', 'last'), 'flat': ('name', 'nights', 'frames', 'last'),
-          'files': ('name', 'clock', 'exposure', 'filter', 'judged'), 'folders': ('name', 'frames', 'time', 'last')}  # what a folder holds: the columns it has
+LEVELS = {'objects': ('name', 'nights', 'frames', 'time', 'where', 'filter', 'last'), 'nights': ('name', 'frames', 'time', 'where', 'filter', 'moon', 'judged'),
+          'dark': ('name', 'frames', 'where', 'gain', 'offset', 'held', 'last'), 'bias': ('name', 'frames', 'where', 'last'), 'flat': ('name', 'nights', 'frames', 'where', 'last'),
+          'files': ('name', 'clock', 'exposure', 'where', 'filter', 'judged'), 'folders': ('name', 'frames', 'time', 'where', 'last')}  # what a folder holds: the columns it has („Къде“: ArchivePanel.columns)
 EXTRA = ('night', 'modified', 'type', 'size')  # in every folder, once the user asks for them
 VIEWS = [('details', 'Колони', 20), ('list', 'Списък', 18), ('rows', 'Редове с картинка', 68), ('medium', 'Албум · средни', 130), ('large', 'Албум · големи', 200), ('huge', 'Албум · много големи', 430)]
 ALBUM = ('medium', 'large', 'huge')
@@ -120,6 +120,8 @@ class Rows(QStyledItemDelegate):
         if key in NUMBERS:
             option.displayAlignment = Qt.AlignRight | Qt.AlignVCenter
             option.text += '\u2002'  # air before the next column
+        elif key == 'where':
+            option.text = ''  # paint() draws it
         elif key == 'judged' and option.text:
             option.text = '\u2003 ' + option.text  # after the dot
 
@@ -129,7 +131,7 @@ class Rows(QStyledItemDelegate):
         if e['kind'] == 'group':
             return super().helpEvent(event, view, option, index)
         place = self.panel.text(e, len(COLUMNS)) if self.panel.found else ''
-        QToolTip.showText(event.globalPos(), '\n'.join(x for x in (e['name'], tr(self.panel.type_of(e)), tr(WORDS.get(self.panel.decisions.get(e.get('id')), '')), place) if x), view)
+        QToolTip.showText(event.globalPos(), '\n'.join(x for x in (e['name'], tr(self.panel.type_of(e)), tr(WORDS.get(self.panel.decisions.get(e.get('id')), '')), self.panel.joined and self.panel.text(e, PLACE['where']), place) if x), view)
         return True
 
     # Drawing ------------------------------------------------------------------------------
@@ -143,7 +145,10 @@ class Rows(QStyledItemDelegate):
             return self._tile(p, option, index, e)
         super().paint(p, option, index)
         decision, r = self.panel.decisions.get(e.get('id')), option.rect
-        if self.panel.view == 'details' and index.column() < len(COLUMNS) and COLUMNS[index.column()][0] == 'judged':
+        key = COLUMNS[index.column()][0] if index.column() < len(COLUMNS) else ''
+        if self.panel.view == 'details' and key == 'where':
+            signs.draw_computers(p, r.adjusted(4, 0, -4, 0), self.panel.where(e))
+        elif self.panel.view == 'details' and key == 'judged':
             if e['kind'] == 'folder':
                 bar = self.panel.judged(e)
                 bar and signs.draw_bar(p, QRectF(r.left() + 6, r.center().y() - 2, r.width() - 16, 6), *bar)
@@ -235,7 +240,7 @@ class Rows(QStyledItemDelegate):
             decision = panel.decisions.get(e['id'])
             wide = self._write(p, QRect(right - 90, r.top() + 29, 90, 20), tr(WORDS.get(decision, 'неоценен')), '#a4a4a4', align=Qt.AlignRight)
             signs.draw_dot(p, QPointF(right - wide - 10, r.top() + 40), decision)
-        under = panel.about(e, 'nights', 'frames', 'filter', 'last') if folder else ' · '.join(x for x in (exposure_text(info.get('exposure')), info.get('filter'), e['displayName'] if clock else tr(panel.type_of(e)), '' if clock else size_text(e.get('bytes'))) if x)
+        under = panel.about(e, 'where', 'nights', 'frames', 'filter', 'last') if folder else ' · '.join(x for x in (panel.joined and panel.text(e, PLACE['where']), exposure_text(info.get('exposure')), info.get('filter'), e['displayName'] if clock else tr(panel.type_of(e)), '' if clock else size_text(e.get('bytes'))) if x)
         self._write(p, QRect(left, r.top() + 29, right - left - (100 if judged or e.get('id') else 0), 20), under, '#a4a4a4', cut=Qt.ElideRight if folder else Qt.ElideMiddle)
         p.restore()
 
@@ -257,7 +262,7 @@ class Rows(QStyledItemDelegate):
         if folder:
             p.drawPixmap(QPoint(box.left() + 2, box.bottom() + 7), signs.picture(panel.role(e), 16, signs.night_of(e)))
             self._write(p, QRect(box.left() + 22, box.bottom() + 5, w - 22, 20), signs.shown_name(e), '#f0f0f0', bold=True, size=10)
-            self._write(p, QRect(box.left() + 2, box.bottom() + 25, w - 2, 18), panel.about(e, 'nights' if panel.facts.get(e['relativePath'], {}).get('nights') and e.get('icon') == 'object' else 'frames', 'time'), '#a4a4a4')
+            self._write(p, QRect(box.left() + 2, box.bottom() + 25, w - 2, 18), panel.about(e, 'where', 'nights' if panel.facts.get(e['relativePath'], {}).get('nights') and e.get('icon') == 'object' else 'frames', 'time'), '#a4a4a4', cut=Qt.ElideRight)
         else:
             if e.get('id'):
                 signs.draw_dot(p, QPointF(box.left() + 5, box.bottom() + 13), decision, 6)

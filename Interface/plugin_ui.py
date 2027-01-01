@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLayout,
                                QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
                                QTableWidget, QTableWidgetItem, QHeaderView, QToolTip, QVBoxLayout, QWidget)
 from Interface import icons, translate
@@ -512,10 +512,28 @@ class PluginForm(QWidget):
                         label.setWordWrap(False)
             row.addStretch(1)
             return
-        row, halves = None, False
+        row, halves, grid = None, False, None
+        rows = [c.get('type') == 'group' and c.get('presentation') == 'row' and not c.get('label') for c in e.get('children', [])]
         buttons = [c for c in e.get('children', []) if c.get('type') == 'button' and c.get('visible') is not False]
         side_by_side = len(buttons) > 1 and sum(len(c.get('label') or '') for c in buttons) <= (26 if self.narrow else 110)  # long names would be cut
-        for child in e.get('children', []):
+        for at, child in enumerate(e.get('children', [])):
+            if rows[at] and (grid or rows[at + 1:at + 2] == [True]):  # rows one under another: a table, its first column takes the rest
+                if grid is None:
+                    grid = QGridLayout(horizontalSpacing=10, verticalSpacing=4)
+                    grid.setColumnStretch(0, 1)
+                    lay.addLayout(grid)
+                line = grid.rowCount()
+                for column, part in enumerate(child.get('children', [])):
+                    widget = self._element(part)
+                    if widget is not None:
+                        grid.addWidget(widget, line, column)
+                        for label in [widget] * (column > 0 and isinstance(widget, QLabel)):
+                            label.setWordWrap(False)
+                        for combo in widget.findChildren(QComboBox):  # the longest choice is never cut
+                            combo.setMinimumWidth(max((combo.fontMetrics().horizontalAdvance(combo.itemText(i)) for i in range(combo.count())), default=0) + 46)
+                row = None
+                continue
+            grid = None
             widget = self._element(child)
             if widget is None:
                 continue

@@ -1,8 +1,9 @@
 """The main window of Astro Archive Beta 2: top bar, work area, right-hand panel, status."""
 from __future__ import annotations
 import importlib
+import threading
 from pathlib import Path
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter
 from PySide6.QtWidgets import QHBoxLayout, QMainWindow, QMessageBox, QStatusBar, QVBoxLayout, QWidget
 from Backend.Foundation.branding import APP_NAME, APP_VERSION
@@ -14,7 +15,7 @@ from Interface.rail import status_button
 from Interface.side_dock import SideDock
 from Interface.startup import GRIP, PLACES, Later, fitted, last_place
 from Interface.top_bar import TOOLS, TopBar
-from Interface.worker import background, frame_path
+from Interface.worker import background, frame_path, glance
 from Interface.workspace import Shelf, Workspace
 
 ASSETS = Path(__file__).with_name('assets')
@@ -138,7 +139,8 @@ class MainWindow(QMainWindow):
         self.side.shown.connect(lambda key: self.set_compact(False) if key not in ('archive', '') else None)  # e.g. a plugin opens Groups
         self.history.listeners.append(self.top.set_history)
         self.top.set_history(self.history.state())
-        self.archive.openImage.connect(self.open_image)
+        self.archive.openFrame.connect(self.open_frame)
+        self.arriving = QThreadPool(self, maxThreadCount=4)  # whole frames from another computer, apart from the quick work
         self.archive.selectionChanged.connect(self._tool_files)
         self.archive.openAnalysis.connect(self.open_analysis)
         self.archive.openLink.connect(self.open_link)
@@ -384,12 +386,53 @@ class MainWindow(QMainWindow):
             self.groups.part.refresh()
         self.status.showMessage('Архивът е обновен.', 3000)
 
-    def open_image(self, path, title, deletable=True, lines=()):
+    def open_frame(self, ident, title, deletable=True, lines=()):
+        """A frame of an archive in a window. Of one on another computer a small copy is shown first."""
+        try:
+            path, small = self._first(ident)
+        except (OSError, ValueError) as error:  # gone, or the other computer does not answer
+            QMessageBox.warning(self, title, str(error))
+            return None
+        shown, stop = [], threading.Event()
+        if small:
+            self._follow(ident, shown, stop)  # now: the line does not wait for the window to be made
+        content = self.open_image(path, title, deletable, lines, small)
+        if content is None:
+            stop.set()
+            return None
+        shown.append(content)
+        content.destroyed.connect(lambda *_: stop.set())
+        return content
+
+    def _first(self, ident):
+        """What can be shown of a frame now: (its path, None), or (where it will be, its small copy) while it is on its way."""
+        small = glance(self.app.catalog, ident)
+        return (self.app.catalog.place(ident) if small else frame_path(self.app.catalog, ident)), small
+
+    def _follow(self, ident, shown, stop, then=None):
+        """Bring the file whose small copy is in the window ``shown`` holds, and show it there, unless ``stop`` is set."""
+        def here(path):
+            if stop.is_set() or not shown:
+                return
+            try:
+                shown[0].come(path)
+            except Exception as error:
+                failed(f'Файлът не се отвори: {error}')
+                return
+            if then:
+                then()
+        def failed(error):
+            if shown and not stop.is_set():
+                shown[0].not_coming()
+                QMessageBox.warning(self, shown[0].title, error)
+        background(lambda: self.app.catalog.path(ident, stop), here, failed, self.arriving)
+
+    def open_image(self, path, title, deletable=True, lines=(), glance=None):
         """An image in the work area. One from the archive can be sent to the trash from its rail."""
         from Interface.image_window import ImageSync, ImageWindow
         self.sync = self.sync or ImageSync()
         try:
-            content = ImageWindow(path, title, self.sync)
+            content = ImageWindow(path, title, self.sync, glance=glance)
         except Exception as error:
             QMessageBox.warning(self, title, f'Файлът не се отвори: {error}')
             return None
@@ -540,34 +583,48 @@ class MainWindow(QMainWindow):
     def _frame_path(self, source, ident):
         row = source.row(ident) or {}
         try:
-            return str(frame_path(self.app.catalog, ident)), row
+            return *self._first(ident), row
         except Exception:
-            return row.get('path') or '', row
+            return row.get('path') or '', None, row
 
     def open_frames(self, source, ids, current, label):
         """Frames from the quality tool (or a saved analysis) in one window that steps through them."""
         at = ids.index(current) if current in ids else 0
-        path, row = self._frame_path(source, ids[at])
-        content = self.open_image(path, row.get('name') or Path(path).name, deletable=False, lines=self._lines(row))
+        shown, stop = [], threading.Event()
+        def come(i, small):
+            """The file of a small copy, and then the next frames of the other computer, while this one is looked at."""
+            now = stop
+            near = [ids[j] for j in (i + 1, i + 2, i - 1) if 0 <= j < len(ids)]
+            background(lambda: self.app.catalog.look_ahead(near, now))  # a step shows one of them at once
+            ahead = lambda: background(lambda: self.app.catalog.bring(ids[i + 1:i + 4], now))
+            if small:
+                self._follow(ids[i], shown, now, ahead)
+            else:
+                ahead()
+        path, small, row = self._frame_path(source, ids[at])
+        come(at, small)
+        content = self.open_image(path, row.get('name') or Path(path).name, deletable=False, lines=self._lines(row), glance=small)
         if content is None:
+            stop.set()
             return
+        shown.append(content)
         from Interface.image_window import FrameBar
         decisions = hasattr(source, 'decide')
         bar = FrameBar(label, len(ids), decisions)
         bar.show_at(at)
         content.set_bar(bar)
         def show(i):
-            p, r = self._frame_path(source, ids[i])
+            nonlocal stop
+            stop.set()  # the line is for the frame looked at now
+            stop = threading.Event()
+            p, small, r = self._frame_path(source, ids[i])
             try:
-                content.show_file(p, r.get('name') or Path(p).name, self._lines(r))
+                content.show_file(p, r.get('name') or Path(p).name, self._lines(r), small)
             except Exception as error:
                 QMessageBox.warning(self, 'Кадър', f'Файлът не се отвори: {error}')
                 return
             source.mark(ids[i])
-            ahead(i)
-        def ahead(i):
-            """The next frames of another computer come while this one is looked at."""
-            background(lambda: self.app.catalog.bring(ids[i + 1:i + 4]))
+            come(i, small)
         def decide(decision):
             source.decide(decision, [ids[bar.at]])
             content.set_lines(self._lines(source.row(ids[bar.at]) or {}))
@@ -576,8 +633,8 @@ class MainWindow(QMainWindow):
         bar.step.connect(show)
         bar.decide.connect(decide)
         source.mark(ids[at])
-        ahead(at)
         def closed(*_):
+            stop.set()
             try:
                 source.mark(None)
             except RuntimeError:  # the tool was closed first
@@ -633,13 +690,8 @@ class MainWindow(QMainWindow):
 
     def open_files(self, ids):
         for ident in ids[:8]:  # a group may hold many files; the first few open
-            row = self.app.catalog.record(ident)
-            try:
-                path = frame_path(self.app.catalog, ident)
-            except (OSError, ValueError) as error:  # gone, or the other computer does not answer
-                QMessageBox.warning(self, Path(row['relative']).name, str(error))
+            if self.open_frame(ident, Path(self.app.catalog.record(ident)['relative']).name) is None:
                 return
-            self.open_image(str(path), Path(row['relative']).name)
         if len(ids) > 8:
             self.status.showMessage(f'Отворени са първите 8 от {len(ids)} файла.', 5000)
 

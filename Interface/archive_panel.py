@@ -8,6 +8,7 @@ of folder shows is in LEVELS, and what a file, an object or a night is, in Backe
 from __future__ import annotations
 import base64
 import datetime as dt
+import threading
 import uuid
 from pathlib import Path
 from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QMimeData, QPoint, QSize, Qt, QTimer, QUrl, Signal
@@ -27,7 +28,7 @@ from Backend.Archive.foreign import is_foreign
 
 CLIP = 'application/x-astro-archive-clip'  # marks what was copied here on the Windows clipboard
 KEYS = dict(huge=1, large=2, medium=3, list=5, details=6, rows=8)  # Ctrl+Shift+number, as in Explorer
-GROUPS = ('name', 'type', 'night', 'filter', 'exposure', 'judged', 'size', 'modified')
+GROUPS = ('name', 'type', 'night', 'where', 'filter', 'exposure', 'judged', 'size', 'modified')
 FOUND_LIMIT = 200  # rows shown from a search in the whole archive (the footer says how many there are)
 
 
@@ -70,7 +71,7 @@ def compact_tree(tree):
 
 
 class ArchivePanel(QWidget):
-    openImage = Signal(str, str)       # path, title
+    openFrame = Signal(str, str)       # id, title
     openAnalysis = Signal(str)         # a saved quality analysis (.json)
     openLink = Signal(str)             # a link to a frame inside a saved analysis
     selectionChanged = Signal(list)    # archive file ids of the chosen files
@@ -81,6 +82,8 @@ class ArchivePanel(QWidget):
         super().__init__(parent)
         self.app, self.history = app, history
         self.archive, self.relative = None, ''
+        self.joint, self.joined, self.computers = app.catalog.joint, False, {}  # archives shown as one (Backend/Archive/joint.py); whether the open one is; whose each is
+        self.parts = []  # those of them the list was read from
         self.entries, self.decisions = [], {}
         self.rows = []  # the entries shown, in their order; an item holds its number here (Qt copies a whole dict at every read)
         self.found, self.found_total, self._looking = [], 0, None  # what the search found in the whole archive
@@ -99,6 +102,7 @@ class ArchivePanel(QWidget):
         self._ticket, self.revision, self.filled = None, None, None  # the listing under way; what the list was read from; the folder it shows
         self.dragged = []  # the entries being dragged, only while the mouse holds them
         self.opened = set()  # the branches load() opens again in the tree
+        self.awaited, self.more = set(), False  # the archives of other computers whose records are being read; some have come and are not shown yet
         self._build()
         self.load()
 
@@ -287,6 +291,7 @@ class ArchivePanel(QWidget):
             view.viewport().installEventFilter(self)
         from Interface.plugin_ui import events
         self.changed = QTimer(self, singleShot=True, interval=400, timeout=self._catch_up)
+        self.near, self.passed = QTimer(self, singleShot=True, interval=120, timeout=self._look_ahead), threading.Event()  # not for every row the arrows pass
         events(self.app).archive_changed.connect(self.changed.start)
         QGuiApplication.clipboard().dataChanged.connect(self._clipboard)
         self._clipboard()
@@ -323,7 +328,7 @@ class ArchivePanel(QWidget):
         if middle:
             e = view.parent() is not self.tree and self._entry_at(view.parent(), event.position().toPoint())
             if e and e['kind'] == 'folder':
-                self.new_tab(self.archive, e['relativePath'])
+                self.new_tab(self.of(e), e['relativePath'])
             return True
         if held:
             return self._drag_over(view.parent(), event)
@@ -392,15 +397,28 @@ class ArchivePanel(QWidget):
                     a.setChecked(any(a.data() == value and type(a.data()) is type(value) for value in on))
         for a in self.b_sort.menu().actions():  # only what this kind of folder has
             if isinstance(a.data(), str):
-                a.setVisible(a.data() in LEVELS[self.level or 'files'] + EXTRA)
+                a.setVisible(a.data() in self.columns())
                 a.setText(tr(TITLES.get((self.level, a.data()), dict(COLUMNS)[a.data()])))
+        next(a for a in self.group_menu.actions() if a.data() == 'where').setVisible(self.joined)
         self.a_tree.setChecked(self.tree_on)
         self.a_preview.setChecked(not self.preview.isHidden())
         self.details.header().setSortIndicator(PLACE[self.sort], Qt.AscendingOrder if self.ascending else Qt.DescendingOrder)
 
     # Navigation -------------------------------------------------------------------------
     def archives(self):
-        return [a for a in self.app.settings.value.get('archives', []) if (a.get('path') or a.get('storage') == 'reference') and not a.get('hidden')]
+        return self.joint.archives()
+
+    def of(self, e):
+        """The archive an entry is in. Of archives shown together the open folder may hold entries of each."""
+        return e.get('archiveId') or self.archive
+
+    def where(self, e):
+        """The computers an entry is on; '' is this one."""
+        return list(dict.fromkeys(self.computers.get(archive, '') for archive in (self.of(e), *e.get('also', ()))))
+
+    def columns(self):
+        """The columns of the open folder; „Къде“ only when archives are shown together."""
+        return [key for key in LEVELS[self.level or 'files'] + EXTRA if key != 'where' or self.joined]
 
     def load(self):
         """The tree and the open folder anew. The records are counted off the interface thread: for a big archive it takes seconds."""
@@ -417,7 +435,7 @@ class ArchivePanel(QWidget):
         self.opened = {tuple(i.data(0, Qt.UserRole)) for i in items if i.isExpanded()}
         scroll = self.tree.verticalScrollBar().value()
         self.tree.clear()
-        for a in self.archives():
+        for a, *_ in self.joint.groups():
             item = QTreeWidgetItem([a['name']])
             item.setIcon(0, icons.archive_icon(icons.archive_role(a, '', 'archive')))
             item.setData(0, Qt.UserRole, (a['id'], ''))
@@ -430,8 +448,8 @@ class ArchivePanel(QWidget):
 
     def _follow(self):
         """The tree marks the open folder; when it is another one, the tree opens to it."""
-        place, path = (self.archive, self.relative), ''
-        item = next((i for i in map(self.tree.topLevelItem, range(self.tree.topLevelItemCount())) if i.data(0, Qt.UserRole)[0] == self.archive), None)
+        place, path, top = (self.archive, self.relative), '', self.joint.members(self.archive)[0]
+        item = next((i for i in map(self.tree.topLevelItem, range(self.tree.topLevelItemCount())) if i.data(0, Qt.UserRole)[0] == top), None)
         if not item or not self.tree_on:
             return
         for part in [p for p in self.relative.split('/') if p]:
@@ -464,7 +482,7 @@ class ArchivePanel(QWidget):
             root = None if catalog.is_reference(archive) else catalog.root(archive)
         except Exception:  # not connected: the listing says so in the footer
             root = None
-        while root and relative and not (root / relative).is_dir():
+        while root and relative and not (root / relative).is_dir() and self.joint.having(archive, relative) == [archive]:  # nor in an archive shown with it
             relative = relative.rpartition('/')[0]
         return relative
 
@@ -473,21 +491,48 @@ class ArchivePanel(QWidget):
             item.takeChildren()
             archive, relative = item.data(0, Qt.UserRole)
             try:
-                entries = self._list(archive, relative, folders=True)
+                entries = self._list(self._ready(self.joint.having(archive, relative), self.app.catalog.browse.ready), relative, folders=True)
             except Exception:
                 return
             for e in entries:
                 if e['kind'] == 'folder':
-                    child = QTreeWidgetItem([signs.shown_name(e)])
-                    child.setIcon(0, signs.icon(signs.branch(self._settings(archive), e), 14, signs.night_of(e)))
-                    child.setData(0, Qt.UserRole, (archive, e['relativePath']))
+                    child, place = QTreeWidgetItem([signs.shown_name(e)]), (self.of(e), e['relativePath'])
+                    child.setIcon(0, signs.icon(signs.branch(self._settings(place[0]), e), 14, signs.night_of(e)))
+                    child.setData(0, Qt.UserRole, place)
                     child.addChild(QTreeWidgetItem(['…']))
                     item.addChild(child)
-                    child.setExpanded((archive, e['relativePath']) in self.opened)
+                    child.setExpanded(place in self.opened)
 
-    def _list(self, archive, relative, folders=False):
-        """Everything in a folder; the engine answers in pages. With `folders` it stops at the first
-        file (folders come first), so opening a branch of the tree never reads thousands of frames."""
+    def _ready(self, archives, ready):
+        """Of the archives shown together, those to show now: the first, and the others whose records are `ready`.
+        To read a big one takes seconds; when it is read, the tree and the open folder are shown again with it."""
+        browse = self.app.catalog.browse
+        late = {a for a in archives[1:] if not ready(a)}
+        if fresh := late - self.awaited:
+            self.awaited |= fresh
+            def read(_):
+                self.awaited -= fresh
+                self.more = True
+                self.changed.start()
+            background(lambda: ([browse.get(a) for a in fresh], self.joint.beneath(archives)), read, lambda _: self.awaited.difference_update(fresh))
+        return [a for a in archives if a not in late]
+
+    def _list(self, archives, relative, folders=False):
+        """Everything in a folder of these archives, which are shown together."""
+        lists, problem = [], None
+        for member in archives:
+            try:
+                lists.append(self._pages(member, relative, folders))
+            except Exception as error:  # the disk of one is not connected: the others are shown
+                problem = problem or error
+        if problem and not lists:
+            raise problem
+        entries = self.joint.merge(lists)
+        return entries if len(lists) < 2 else sorted(entries, key=lambda e: (e['kind'] != 'folder', e['name'].casefold()))
+
+    def _pages(self, archive, relative, folders):
+        """The engine answers in pages. With `folders` it stops at the first file (folders come first),
+        so opening a branch of the tree never reads thousands of frames."""
         entries, total = [], 1
         while len(entries) < total:
             page = self.app.call('archive.list', dict(archiveId=archive, relativePath=relative, offset=len(entries), limit=100 if folders else 100_000))
@@ -498,7 +543,7 @@ class ArchivePanel(QWidget):
         return entries
 
     def _settings(self, archive):
-        return next((a for a in self.archives() if a['id'] == archive), {})
+        return next((a for a in self.app.settings.value.get('archives', []) if a['id'] == archive), {})
 
     def navigate(self, delta):
         destination = self.history.destination(delta)
@@ -509,39 +554,46 @@ class ArchivePanel(QWidget):
         """The archive changed (an indexing ended, an import, a plugin…): the list is read again, but
         only when it is older than the records, so the program's own refresh is not done twice."""
         shown = [self.tree.topLevelItem(i).data(0, Qt.UserRole)[0] for i in range(self.tree.topLevelItemCount())]
-        if shown != [a['id'] for a in self.archives()]:  # a plugin added or detached an archive
+        if shown != [group[0]['id'] for group in self.joint.groups()]:  # a plugin added or detached an archive
             return self.load()
         if not self.archive:
             return
-        catalog = self.app.catalog
-        if self._ticket or self.dragged or self.stack.currentWidget().state() == QAbstractItemView.EditingState or catalog.index_status(self.archive)['building']:
+        catalog, members = self.app.catalog, self.joint.members(self.archive)
+        if self._ticket or self.dragged or self.stack.currentWidget().state() == QAbstractItemView.EditingState or any(catalog.index_status(a)['building'] for a in members):
             self.changed.start()  # not now: a listing, a drag, the typing of a name or the indexing itself is still going on
             return
-        with catalog.store.db() as db:
-            row = db.execute('SELECT revision FROM archive_revision WHERE archive=?', (self.archive,)).fetchone()
-        if self.revision != (row[0] if row else 0):
+        if self.more:
+            self.more = False
+            self.load()
+        elif self.revision != {a: catalog.browse.shown(a) for a in members}:
             self.go(self.archive, self.relative, quiet=True)
 
     def go(self, archive, relative='', *, history_delta=0, quiet=False):
+        if is_foreign(archive or '') and all(a['id'] != archive for a in self.archives()):  # its plugin was turned off
+            archive, relative = next((a['id'] for a in self.archives()), None), ''
         if archive is None:
+            self.archive, self.relative = None, ''
             self.entries = []
             self.fill()
             return
+        having, members = self.joint.having(archive, relative), self.joint.members(archive)
+        archive, self.computers = having[0], self.joint.names()
         if (archive, relative) != (self.archive, self.relative):  # another folder: the search is over
             self.search.blockSignals(True)
             self.search.clear()
             self.search.blockSignals(False)
             self._stop_looking()
-        before, other = self.entries, archive != self.archive
+        before, other = self.entries, self.archive not in members
         self.archive, self.relative = archive, relative
         if (archive, relative) != self.needed:
             self.needs.fill([])
-        if other:  # at once: nothing of the old archive may be chosen while the new one is read
-            self.entries = []
+        joined, self.joined = self.joined, len(members) > 1
+        if other or joined != self.joined:  # at once: nothing of the old archive may be chosen while the new one is read
+            self.entries, self.level = [], None
             self.fill()
             self.slow.start() if self.isVisible() else self.loading.show()
-        name = next((a['name'] for a in self.archives() if a['id'] == archive), archive)
-        parts, path = [(name, archive, '')], ''
+        name = self._settings(members[0]).get('name') or archive
+        parts, path = [(name, members[0], '')], ''
         for part in [p for p in relative.split('/') if p]:
             path = f'{path}/{part}'.strip('/')
             level = icons.archive_role(self._settings(archive), path)
@@ -556,14 +608,16 @@ class ArchivePanel(QWidget):
             self.note = ''
             self.footer.setText('Зареждане…')
 
-        browse, album = self.app.catalog.browse, self.view in ALBUM
+        browse, album, missing = self.app.catalog.browse, self.view in ALBUM, len(having)
+        having = self._ready(having, lambda a: a in browse.cache)  # one that only changed is waited for, off the interface thread
+        missing -= len(having)
 
         def work():
-            revision = browse.get(archive)['revision']  # before the listing: at worst it is read once more
-            entries = self._list(archive, relative)
-            here = self._level_of(archive, entries)
-            inside = self._nights(archive, entries) if album and here == 'nights' else None
-            known = dict(here=here, sums=browse.group(archive, relative), facts=browse.beneath(archive, relative) if here != 'files' else {}, inside=inside,
+            revision = {a: browse.shown(a) for a in members}  # before the listing: at worst it is read once more
+            entries = self._list(having, relative)
+            here = self._level_of(entries)
+            inside = self._nights(entries) if album and here == 'nights' else None
+            known = dict(here=here, sums=self.joint.group(having, relative), facts=self.joint.beneath(having, relative) if here != 'files' else {}, inside=inside,
                          stacks=browse.last_stacks({self._object(e) for e in entries if e['kind'] == 'folder'}) if here == 'objects' else {})
             files = entries + [e for night in (inside or {}).values() for e in night]
             return revision, entries, self.app.catalog.decisions([e['id'] for e in files if e.get('id')]), known
@@ -574,6 +628,9 @@ class ArchivePanel(QWidget):
                 self._arrived()
                 self.revision, self.entries, self.decisions, known = result
                 vars(self).update(known)
+                if self.parts != having:  # the columns are fitted to the computers' names too
+                    self.parts, self.level = having, None
+                self.note = self.note or ('Кадрите от другия компютър се зареждат…' if missing else '')
                 self.look()
                 self.history.visited(archive,relative,self.address_text,history_delta)
                 self._ways()
@@ -600,12 +657,13 @@ class ArchivePanel(QWidget):
                 self.footer.setText(error)
         background(work, done, failed)
 
-    def _level_of(self, archive, entries):
+    def _level_of(self, entries):
         """What a folder holds, a key of LEVELS."""
         folders = [e for e in entries if e['kind'] == 'folder']
-        role = folders and icons.archive_role(self._settings(archive), folders[0]['relativePath'])
+        archive = folders and self._settings(self.of(folders[0]))
+        role = folders and icons.archive_role(archive, folders[0]['relativePath'])
         if role == 'conditions':
-            role = signs.role(self._settings(archive), folders[0]).replace('telescope', 'flat')
+            role = signs.role(archive, folders[0]).replace('telescope', 'flat')
         return {'object': 'objects', 'day': 'nights', 'dark': 'dark', 'flat': 'flat', 'bias': 'bias'}.get(role, 'folders') if 2 * len(folders) >= len(entries) and folders else 'files'
 
     def _calibrate(self):
@@ -641,16 +699,18 @@ class ArchivePanel(QWidget):
                 QMessageBox.warning(self, 'Калибрация', error)
         background(work, done, failed)
 
-    def _nights(self, archive, entries):
+    def _nights(self, entries):
         """The frames in each of these folders, by the records alone."""
-        catalog, found = self.app.catalog, {e['relativePath']: [] for e in entries if e['kind'] == 'folder'}
-        for relative in catalog.browse.get(archive)['files']:
-            folder = relative
-            while folder and folder not in found:
-                folder = folder.rpartition('/')[0]
-            if folder:
-                found[folder].append(catalog.entry(archive, relative))
-        return found
+        catalog, folders = self.app.catalog, [e for e in entries if e['kind'] == 'folder']
+        found = {e['relativePath']: {archive: [] for archive in self.joint.places(e)} for e in folders}
+        for archive in {archive for lists in found.values() for archive in lists}:
+            for relative in catalog.browse.get(archive)['files']:
+                folder = relative
+                while folder and archive not in found.get(folder, ()):
+                    folder = folder.rpartition('/')[0]
+                if folder:
+                    found[folder][archive].append(catalog.entry(archive, relative))
+        return {folder: self.joint.merge(lists.values()) for folder, lists in found.items()}
 
     @staticmethod
     def _object(e):
@@ -722,7 +782,7 @@ class ArchivePanel(QWidget):
     def role(self, e):
         """What it is, a key of signs.KINDS; found out once."""
         if 'role' not in e:
-            e['role'] = signs.role(self._settings(e.get('archiveId') or self.archive), e)
+            e['role'] = signs.role(self._settings(self.of(e)), e)
         return e['role']
 
     def type_of(self, e):
@@ -749,7 +809,7 @@ class ArchivePanel(QWidget):
         """What is known about a folder, in a line."""
         details, info, nights = e.get('details') or {}, e.get('info') or {}, self.facts.get(e['relativePath'], {}).get('nights')
         known = dict(nights=e.get('icon') == 'object' and nights and signs.count(nights, 'нощ', 'нощи'), frames=details.get('frames') and signs.count(details['frames'], 'кадър', 'кадъра'),
-                     time=details.get('totalExposure') and signs.span(details['totalExposure']), filter=info.get('filter'),
+                     time=details.get('totalExposure') and signs.span(details['totalExposure']), filter=info.get('filter'), where=self.joined and self.text(e, PLACE['where']),
                      last=self.role(e) != 'night' and details.get('lastObservation') and f"{tr('последно')} {signs.night_name(details['lastObservation'])}")
         return ' · '.join(known[key] for key in keys if known[key])
 
@@ -774,6 +834,8 @@ class ArchivePanel(QWidget):
             return (good + out + ask) / max(1, all_) if folder else (*WORDS, None).index(self.decisions.get(e.get('id')))
         if key == 'clock':
             return info.get('observed') or ''
+        if key == 'where':
+            return tuple(name.casefold() for name in self.where(e))
         if key == 'size':
             return e.get('bytes') or 0
         if key in ('gain', 'offset', 'held'):
@@ -803,6 +865,8 @@ class ArchivePanel(QWidget):
             return f'{self._value(e, key) * 100:.0f} %' if self.role(e) == 'night' else ''
         if key == 'judged':
             return '' if folder else tr(WORDS.get(self.decisions.get(e.get('id')), ''))
+        if key == 'where':
+            return ' + '.join(map(signs.computer, self.where(e)))
         if key == 'filter':
             return info.get('filter') or ('—' if folder and self.level == 'objects' else '')
         if key == 'size':
@@ -818,8 +882,8 @@ class ArchivePanel(QWidget):
         if self.group == 'judged':
             decision = self.decisions.get(e.get('id'))
             return (*WORDS, None).index(decision), WORDS.get(decision, 'неоценен')
-        title = {'name': lambda: signs.shown_name(e)[:1].upper(), 'modified': lambda: f'{value:%d.%m.%Y}', 'exposure': lambda: exposure_text(value or None), 'night': lambda: signs.night_name(value)}.get(self.group, lambda: value)()
-        return (f'{value:%Y-%m-%d}' if self.group == 'modified' else value if self.group in ('exposure', 'night') else title), title or 'Без стойност'
+        title = {'where': lambda: self.text(e, PLACE['where']), 'name': lambda: signs.shown_name(e)[:1].upper(), 'modified': lambda: f'{value:%d.%m.%Y}', 'exposure': lambda: exposure_text(value or None), 'night': lambda: signs.night_name(value)}.get(self.group, lambda: value)()
+        return (f'{value:%Y-%m-%d}' if self.group == 'modified' else value if self.group in ('exposure', 'night', 'where') else title), title or 'Без стойност'
 
     def _stop_looking(self):
         self.typing.stop()
@@ -835,7 +899,7 @@ class ArchivePanel(QWidget):
             self.typing.start()
 
     def look(self):
-        """Search the whole open archive: the frames through the search index, the folders by name."""
+        """Search the whole open archive, and those shown with it: the frames through the search index, the folders by name."""
         text, archive, catalog = self.search.text().strip(), self.archive, self.app.catalog
         if not text or not archive:
             self._stop_looking()
@@ -845,13 +909,18 @@ class ArchivePanel(QWidget):
         self.footer.setText('Търсене…')
 
         def work():
-            result = self.app.call('archive.search', dict(filters=dict(archive=archive, include='images', text=text, phrases=True),
-                                                          sort=[['name', 'asc']], limit=FOUND_LIMIT))
-            folders = sorted(r for r in catalog.browse.get(archive)['groups'] if text.casefold() in r.rpartition('/')[2].casefold())
-            files = [e for e in (catalog.entry(archive, r['relative']) for r in result['rows']) if e.get('id')]
-            ids = [e['id'] for e in files]
+            lists, total = [], 0
+            for member in self.joint.members(archive):
+                result = self.app.call('archive.search', dict(filters=dict(archive=member, include='images', text=text, phrases=True),
+                                                              sort=[['name', 'asc']], limit=FOUND_LIMIT))
+                folders = sorted(r for r in catalog.browse.get(member)['groups'] if text.casefold() in r.rpartition('/')[2].casefold())
+                files = [e for e in (catalog.entry(member, r['relative']) for r in result['rows']) if e.get('id')]
+                lists.append([catalog.entry(member, r) for r in folders[:FOUND_LIMIT]] + files)
+                total += len(folders) + result['total']
+            found = self.joint.merge(lists)
+            ids = [e['id'] for e in found if e.get('id')]
             decisions = {r['id']: r.get('decision') for r in catalog.query(dict(ids=ids), slim=True)} if ids else {}
-            return [catalog.entry(archive, r) for r in folders[:FOUND_LIMIT]] + files, len(folders) + result['total'], decisions
+            return found, total - sum(map(len, lists)) + len(found), decisions
 
         def done(result):
             if self._looking is ticket:
@@ -869,8 +938,8 @@ class ArchivePanel(QWidget):
     def visible(self):
         """The open folder's entries; with a search, what was found in the archive before them. Groups add a header each."""
         text = self.search.text().strip().casefold()
-        places = {e['relativePath'] for e in self.found}
-        rows = self.found + [e for e in self.entries if (text in e['displayName'].casefold() or text in signs.shown_name(e).casefold()) and e['relativePath'] not in places]
+        places = {(self.of(e), e['relativePath']) for e in self.found}
+        rows = self.found + [e for e in self.entries if (text in e['displayName'].casefold() or text in signs.shown_name(e).casefold()) and (self.of(e), e['relativePath']) not in places]
         nights = self.inside if self.view in ALBUM and self.here == 'nights' and not text else None
         order = lambda e: self._value(e, self.sort)
         if nights and self.group:  # all the frames, in the user's own groups
@@ -910,8 +979,10 @@ class ArchivePanel(QWidget):
         level = 'files' if self.found else self.here
         if level != self.level:
             self.level, moved = level, True
-            if self.sort not in LEVELS[level] + EXTRA:
+            if self.sort not in self.columns():
                 self.sort = 'name'
+            if self.group == 'where' and not self.joined:
+                self.group = None
             self.apply_columns()
         items, rows = [], self.visible()
         self.rows = rows
@@ -1032,7 +1103,7 @@ class ArchivePanel(QWidget):
         for at, (key, _) in enumerate(COLUMNS):
             self.details.headerItem().setTextAlignment(at, (Qt.AlignRight if key in NUMBERS else Qt.AlignLeft) | Qt.AlignVCenter)
             if at:
-                self.details.setColumnHidden(at, not (key in LEVELS[level] + EXTRA and shown(key, hidden)))
+                self.details.setColumnHidden(at, not (key in self.columns() and shown(key, hidden)))
         self.fitting = False
         self._tick()
 
@@ -1053,16 +1124,17 @@ class ArchivePanel(QWidget):
                 ids.append(e['id'])
             elif e['kind'] == 'folder':
                 try:
-                    ids.extend(self.app.catalog.ids_under(self.archive, e['relativePath']))
+                    ids.extend(self.joint.ids_under(dict(e, archiveId=self.of(e))))
                 except Exception:
                     pass
         return list(dict.fromkeys(ids))
 
     def _buttons(self):
         some = bool(self.stack.currentWidget().selectedItems())
-        own = not is_foreign(self.archive or '')  # nothing is changed on another computer
+        archives = {self.of(e) for e in self.chosen()} if some and self.joined else {self.archive or ''}
+        own = not any(map(is_foreign, archives))  # nothing is changed on another computer
         for b in (self.b_cut, self.b_copy, self.b_rename, self.b_group, self.b_trash):
-            b.setEnabled(some and (own or b is self.b_copy))
+            b.setEnabled(some and (own or b is self.b_copy and len(archives) == 1))
         self.b_paste.setEnabled(self.can_paste)
 
     def _choice_changed(self):
@@ -1076,6 +1148,18 @@ class ArchivePanel(QWidget):
         self.selectionChanged.emit(self.chosen_files())
         if not self.preview.isHidden():
             self._describe()
+        self.passed.set()
+        self.near.start()
+
+    def _look_ahead(self):
+        """The small copies of the chosen frame of another computer and of those beside it, before it is opened."""
+        chosen = self.chosen()
+        if len(chosen) != 1 or not chosen[0].get('id') or not is_foreign(chosen[0]['archiveId']):
+            return
+        at, self.passed = next((i for i, e in enumerate(self.rows) if e is chosen[0]), 0), threading.Event()
+        near = [self.rows[i] for i in (at, at + 1, at + 2, at - 1) if 0 <= i < len(self.rows)]
+        idents, passed = [e['id'] for e in near if e.get('id') and is_foreign(e.get('archiveId', ''))], self.passed
+        background(lambda: self.app.catalog.look_ahead(idents, passed))
 
     def activate(self, e, builtin=False):
         """Open an entry: a file with the program chosen for its type, and with this one when none is (or `builtin`)."""
@@ -1084,23 +1168,25 @@ class ArchivePanel(QWidget):
             self.closed ^= {e['displayName']}
             self.fill()
         elif e['kind'] == 'folder':
-            self.go(self.archive, e['relativePath'])
+            self.go(self.of(e), e['relativePath'])
         elif e['kind'] in ('analysis', 'link'):
-            path = str(self.app.catalog.root(self.archive) / e['relativePath'])
+            path = str(self.app.catalog.root(self.of(e)) / e['relativePath'])
             (self.openAnalysis if e['kind'] == 'analysis' else self.openLink).emit(path)
         else:
+            exe = None if builtin else self._default_program(e)
+            if e.get('id') and not exe:
+                self.openFrame.emit(e['id'], e['displayName'])
+                return
             try:
                 path = self.file_path(e)
             except (OSError, ValueError) as error:  # gone, or the other computer does not answer
                 QMessageBox.warning(self, e['displayName'], str(error))
                 return
-            if not builtin and (exe := self._default_program(e)):
+            if exe:
                 try:
                     open_with.launch(dict(exe=exe, command=f'"{exe}" "%1"'), [path])
                 except OSError as error:
                     QMessageBox.warning(self, 'Отвори с', f'Програмата не се пусна: {error}')
-            elif e.get('id'):
-                self.openImage.emit(str(path), e['displayName'])
             else:  # a table, a video, notes…: with the program Windows opens it with
                 open_with.start(path)
 
@@ -1189,7 +1275,7 @@ class ArchivePanel(QWidget):
             self._fit_columns()
         menu.addAction('Побери ширините', fit)
         menu.addSeparator()
-        for key in LEVELS[self.level] + EXTRA:
+        for key in self.columns():
             a = menu.addAction(TITLES.get((self.level, key), dict(COLUMNS)[key]), lambda k=key: toggle(k))
             a.setCheckable(True)
             a.setChecked(shown(key, hidden))
@@ -1209,7 +1295,8 @@ class ArchivePanel(QWidget):
             if not self.details.isColumnHidden(at):
                 key = COLUMNS[at][0] if at < len(COLUMNS) else ''
                 title = head.horizontalAdvance(self.details.headerItem().text(at)) + (14 if key == self.sort else 0)
-                text = max((cells.horizontalAdvance(self.text(e, at)) for e in self.rows[:200] if e['kind'] != 'group'), default=0)
+                wide = (lambda e: signs.computers_width(cells, self.where(e))) if key == 'where' else lambda e: cells.horizontalAdvance(self.text(e, at))
+                text = max((wide(e) for e in self.rows[:200] if e['kind'] != 'group'), default=0)
                 self.details.setColumnWidth(at, own.get(key) or max(title, text + (16 if key == 'judged' else 0), 58 if key == 'judged' else 0) + 14)  # the dot; the bar
         self.fitting = False
         self._fit_name()
@@ -1261,7 +1348,7 @@ class ArchivePanel(QWidget):
         folder, details = e['kind'] == 'folder', e.get('details') or {}
         lit = self.role(e) == 'night' and kinds.moon(signs.night_of(e))
         rows = [('Тип', self.type_of(e)), ('Обект', info.get('object')), ('Нощ', '' if folder and not lit else signs.night_name(self._value(e, 'night'))), ('Час', self.clock(e)), ('Луна', f'{lit[0] * 100:.0f} %' if lit else ''),
-                ('Кадри', details.get('frames') if folder else ''), ('Време', self.text(e, PLACE['time'])), ('Експ.', '' if folder else exposure_text(info.get('exposure'))), ('Филтър', info.get('filter')), ('Телескоп', info.get('telescope')),
+                ('Кадри', details.get('frames') if folder else ''), ('Време', self.text(e, PLACE['time'])), ('Експ.', '' if folder else exposure_text(info.get('exposure'))), ('Къде', self.text(e, PLACE['where']) if self.joined else ''), ('Филтър', info.get('filter')), ('Телескоп', info.get('telescope')),
                 ('Размер', size), ('Променен', f'{modified(e):%d.%m.%Y %H:%M}'), ('Подбор', WORDS.get(self.decisions.get(e.get('id'))))]
         title = signs.shown_name(e)
         self.preview.show_rows(title, [(name, tr(value) if name in ('Тип', 'Подбор') and value else value) for name, value in rows if value != title])
@@ -1321,7 +1408,7 @@ class ArchivePanel(QWidget):
 
     def may_rename(self, e):
         """A slow second click renames only the one chosen entry; F2 also several."""
-        return e['kind'] not in ('group', 'link', 'analysis') and (self.renaming or self.alone) and not is_foreign(self.archive or '')
+        return e['kind'] not in ('group', 'link', 'analysis') and (self.renaming or self.alone) and not is_foreign(self.of(e) or '')
 
     def rename_entries(self, chosen, name):
         """The typed name for these entries; several get "name (1)", "name (2)"… as in Explorer."""
@@ -1416,7 +1503,8 @@ class ArchivePanel(QWidget):
         catalog = self.app.catalog
         if e.get('id'):
             return frame_path(catalog, e['id'])
-        return catalog.resolve(self.archive, e['relativePath']) if catalog.is_reference(self.archive) else catalog.root(self.archive) / e['relativePath']
+        archive = self.of(e)
+        return catalog.resolve(archive, e['relativePath']) if catalog.is_reference(archive) else catalog.root(archive) / e['relativePath']
 
     def _open_with(self, files, parent):
         """"Отвори с ▸" as in Explorer: this program and those Windows knows for the file type, then the user's own
@@ -1541,7 +1629,7 @@ class ArchivePanel(QWidget):
     def remember(self, kind):
         if not self.chosen():
             return
-        self.clip = (kind, self.archive, [e['relativePath'] for e in self.chosen()])
+        self.clip = (kind, self.of(self.chosen()[0]), [e['relativePath'] for e in self.chosen()])
         # Windows gets the files too, always as a copy: nothing outside the archive may move an original.
         self.clip_mark = uuid.uuid4().hex.encode()
         data = self._files_data(self.chosen())
@@ -1551,14 +1639,15 @@ class ArchivePanel(QWidget):
 
     def _files_data(self, entries):
         """The entries as files for other programs. A shared archive's files are on another computer: none."""
-        data, catalog = QMimeData(), self.app.catalog
+        data, catalog, archives = QMimeData(), self.app.catalog, {self.of(e) for e in entries}
         try:
-            if is_foreign(self.archive) or self._settings(self.archive).get('sharedSource'):
+            archive, *more = archives
+            if more or is_foreign(archive) or self._settings(archive).get('sharedSource'):
                 paths = []
-            elif catalog.is_reference(self.archive):
+            elif catalog.is_reference(archive):
                 paths = [self.file_path(e) for e in entries if e['kind'] != 'folder']
             else:
-                root = catalog.root(self.archive)
+                root = catalog.root(archive)
                 paths = [root / e['relativePath'] for e in entries]
         except Exception as error:  # an original that is gone: inside the archive the clip still works
             paths = []
@@ -1626,9 +1715,12 @@ class ArchivePanel(QWidget):
         else:  # a folder, or beside the folders: the open one
             e = self._entry_at(view, pos)
             place = (e['archiveId'], e['relativePath']) if e and e['kind'] == 'folder' else (self.archive, self.relative)
-        if place and place[0] == self.dragged[0]['archiveId']:
+        origin = self.of(self.dragged[0])
+        if any(self.of(e) != origin for e in self.dragged):
+            return None  # from several computers: they only open beside the archive
+        if place and place[0] in self.joint.members(origin):
             folder, sources = place[1], [e['relativePath'] for e in self.dragged]
-            if not folder or any((folder + '/').startswith(s + '/') for s in sources) or all(s.rpartition('/')[0] == folder for s in sources):
+            if not folder and place[0] == origin or any((folder + '/').startswith(s + '/') for s in sources) or all(s.rpartition('/')[0] == folder for s in sources):
                 return None  # onto itself, or where they already are
         return place
 
@@ -1763,7 +1855,8 @@ class ArchivePanel(QWidget):
         chosen = self.chosen()
         if not chosen:
             return
-        if QMessageBox.question(self, 'В кошчето', f'Да се преместят ли {len(chosen)} избрани в кошчето? Може да се върнат от кошчето.') != QMessageBox.Yes:
+        shared = '\n\nФайловете на другия компютър остават.' if any(e.get('also') for e in chosen) else ''
+        if QMessageBox.question(self, 'В кошчето', f'Да се преместят ли {len(chosen)} избрани в кошчето? Може да се върнат от кошчето.' + shared) != QMessageBox.Yes:
             return
         archive, places, done = chosen[0]['archiveId'], [e['relativePath'] for e in chosen], {}
         self.stopped = False

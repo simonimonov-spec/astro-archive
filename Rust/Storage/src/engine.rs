@@ -85,8 +85,8 @@ impl Engine {
                 deliver(&json!({"target":target}),reply)
             },
             Some("browse")=>{
-                let db=self.reader()?;
-                let result=crate::browse::browse(&db,req,reply);
+                let mut db=self.reader()?;
+                let result=crate::browse::browse(&mut db,req,reply);
                 if db.is_autocommit() { self.give_back(db); }
                 result
             },

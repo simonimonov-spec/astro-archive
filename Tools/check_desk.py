@@ -351,9 +351,8 @@ def main():
         mouse.take('light_0.fit', 'light_1.fit')
         mouse.over(window, work)
         opened = []
-        open_image, window.open_image = window.open_image, None
-        panel.openImage.disconnect(open_image)
-        panel.openImage.connect(lambda path, title: opened.append(title))
+        panel.openFrame.disconnect(window.open_frame)
+        panel.openFrame.connect(lambda ident, title: opened.append(title))
         mouse.drop()
         check('пуснато там: кадрите се отварят, архивът е същият', opened == ['light_0.fit', 'light_1.fit'] and sign.isHidden() and desk.files() == start, opened)
         imported = []

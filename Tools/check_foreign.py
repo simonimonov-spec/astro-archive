@@ -25,8 +25,8 @@ from Core.app import App
 OWNER, COUNT, passed = 'sharing-test', 8, []
 
 
-def check(name, good):
-    assert good, name
+def check(name, good, said=''):
+    assert good, f'{name} {said}'
     passed.append(name)
     print('OK ', name, flush=True)
 
@@ -59,7 +59,7 @@ def program(folder):
 
 
 def main(work):
-    foreign.Foreign.KEEP_FREE = 10**8  # the test needs little and must not depend on how full this disk is
+    reserve, foreign.Foreign.KEEP_FREE = foreign.Foreign.KEEP_FREE, 10**8  # the test needs little and must not depend on how full this disk is
     host, guest = program(work / 'host'), program(work / 'guest')
     archive, incoming = work / 'archive', work / 'new'
     archive.mkdir(), incoming.mkdir()
@@ -70,7 +70,7 @@ def main(work):
     assert len(report['imported']) == COUNT, report
 
     # What the plugin would do: a catalogue file and the files behind the keys.
-    away, brought = threading.Event(), []
+    away, brought, likes = threading.Event(), [], {}
     storage = guest.plugins.settings_path(OWNER).parent
     def published():
         blob = storage / 'catalog.gz'
@@ -80,9 +80,10 @@ def main(work):
         if away.is_set():
             raise OSError('Компютърът не е достъпен.')
         _, places = published()
-        for key, target, size, mtime in files:
+        for key, target, size, mtime, *like in files:
             shutil.copy2(places[key], target)
             brought.append(key)
+            likes[key] = like and like[0]
         told(sum(f[2] for f in files), 1.)
     def refresh(archive, cancel):
         if away.is_set():
@@ -122,17 +123,51 @@ def main(work):
     from Backend.Archive.usage import Usage
     check('nor in the used space', not Usage(guest).read().frames)
 
+    small, asked = True, []
+    def glance(archive, file):
+        asked.append(file)
+        Path(file[1]).write_bytes(b'small')
+        return small
+    check('without a small copy the program waits for the file', catalog.glance(ids[0]) is None)
+    services.share(OWNER, 'share-connect', dict(fetch=fetch, refresh=refresh, send=send, glance=glance))
+    look = catalog.glance(ids[0])
+    check('a small copy comes before the file', look.read_bytes() == b'small' and [p.name for p in look.parent.iterdir()] == [look.name]
+          and asked[0][2:] == [rows[0]['size'], rows[0]['mtime']] and not brought and not catalog.here(ids[0]))
+    look.write_bytes(b'kept')
+    check('it is kept for the next time', catalog.glance(ids[0]).read_bytes() == b'kept' and len(asked) == 1)
+    threads = [threading.Thread(target=catalog.glance, args=(ids[1],)) for _ in range(6)]
+    [t.start() for t in threads], [t.join(20) for t in threads]
+    check('six who ask bring one small copy', len(asked) == 2)
+    stop = threading.Event()
+    catalog.look_ahead(ids[1:4], stop)
+    check('the small copies of the next frames come ahead', len(asked) == 4 and not brought)
+    stop.set()
+    catalog.look_ahead(ids[4:], stop)
+    check('until they are not needed', len(asked) == 4)
+    most, foreign.SMALL = foreign.SMALL, 2
+    catalog.glance(ids[4])
+    foreign.SMALL = most
+    check('only the last ones are kept', len(list(look.parent.iterdir())) == 2 and any(p.name.startswith(ids[4]) for p in look.parent.iterdir()))
+    catalog.foreign.clear(ids)
+    check('they go with the archive', not list(look.parent.iterdir()))
+    small = False
+    check('the other computer may have none', catalog.glance(ids[0]) is None and not list(look.parent.iterdir()))
     path = catalog.path(ids[0])
+    asked.clear()
+    check('of a file that is here none is asked for', catalog.glance(ids[0]) is None and not asked)
     check('one frame is opened', path.is_file() and len(brought) == 1 and path.name == Path(rows[0]['relative']).name)
     catalog.path(ids[0])
     check('a second time it is already here', len(brought) == 1)
     guest.open_viewer(dict(id=ids[0]))
     result = guest.wait_task(guest.start_analysis(dict(ids=ids)))
     check('quality measures them', len(result['frames']) == COUNT and all(f['stars'] > 10 and not f.get('error') for f in result['frames']) and len(brought) == COUNT)
-    catalog.foreign.limit = 0
-    catalog.foreign.make_room(0)
+    check('with each goes one like it that is here', likes.pop(brought[0]) == [] and len(likes) == COUNT - 1
+          and all(like and like[0] == brought[0] and Path(like[1]) == path and like[2] == rows[0]['mtime'] for like in likes.values()), likes)
+    def limit(size):
+        catalog.foreign.keep_on([('', size)])
+    limit(0)
     check('the temporary folder can be emptied', catalog.foreign.used() == (0, 0))
-    catalog.foreign.limit = 10**9
+    limit(10**9)
     guest.wait_task(guest.start_analysis(dict(ids=ids)))
     check('measured frames are not brought again', len(brought) == COUNT)
 
@@ -156,7 +191,22 @@ def main(work):
     host.catalog.trash([host.catalog.query()[0]['id']], confirmed=True)
     frame(work / 'late.fit', 30)
     host.catalog.import_files([work / 'late.fit'], threading.Event(), lambda *a: None, forced_archive='frames')
-    out = services.share(OWNER, 'share-sync', dict(id=ident, file=str(published()[0])))
+    browse, go_on = catalog.browse, threading.Event()
+    seen, read = browse.get(ident), browse._read
+    browse._read = lambda archive: (go_on.wait(20), read(archive))[1]
+    out = {}
+    syncing = threading.Thread(target=lambda: out.update(services.share(OWNER, 'share-sync', dict(id=ident, file=str(published()[0])))))
+    syncing.start()
+    while browse.revision(ident) == seen['revision'] and syncing.is_alive():
+        time.sleep(.01)
+    begun = time.monotonic()
+    check('while a new catalogue is read the old one answers at once', browse.get(ident) is seen and browse.ready(ident) and browse.shown(ident) == seen['revision'] and time.monotonic() - begun < .5)
+    go_on.set(), syncing.join(20)
+    browse._read = read
+    check('and then the new one', browse.get(ident) is not seen and browse.shown(ident) == browse.revision(ident) and len(browse.get(ident)['files']) == COUNT)
+    again = browse.get(ident)
+    services.share(OWNER, 'share-sync', dict(id=ident, file=str(published()[0])))
+    check('a catalogue without news is not read again', browse.get(ident) is again)
     check('only the difference is written', (out['files'], out['changed'], out['removed']) == (COUNT, 1, 1) and catalog.record(ids[3]) == kept)
     check('search follows', catalog.search.search(dict(archive=ident, text='M 45'))['total'] == COUNT)
 
@@ -164,9 +214,7 @@ def main(work):
     ids = [r['id'] for r in catalog.query(dict(archive=ident))]
     size = catalog.record(ids[0])['size']
     def empty():
-        catalog.foreign.limit = 0
-        catalog.foreign.make_room(0)
-        catalog.foreign.limit = 10**9
+        limit(0), limit(10**9)
         brought.clear()
     counts = []
     for _ in range(20):
@@ -175,6 +223,9 @@ def main(work):
         [t.start() for t in threads], [t.join(20) for t in threads]
         counts.append(len(brought))
     check('six readers bring one copy', counts == [1] * 20)
+    empty()
+    catalog.bring(ids[:4])
+    check('when none is here, one comes before the others', [likes[key] and likes[key][0] for key in brought] == [[], *[brought[0]] * 3], likes)
     empty()
     real, asked = catalog.foreign.here, []
     def here(row):
@@ -191,16 +242,90 @@ def main(work):
     slow.start(), slow.join(30)
     del catalog.foreign.here
     check('a reader that was late does not bring it again', asked[:2] == [False, False] and len(brought) == 1)
-    catalog.foreign.limit = int(size * 3.5)
+    limit(int(size * 3.5))
     for i in ids:
         assert catalog.path(i).is_file()
     check('the limit holds and the newest stay', catalog.foreign.used()[1] == 3 and catalog.foreign.here(catalog.record(ids[-1])))
     refused('more than fits, all together', lambda: catalog.bring(ids, whole=True))
+
+    # A nearly full disk, with the reserve the user has.
+    def nearly_full(free, call):
+        usage = shutil.disk_usage
+        empty()
+        catalog.foreign.KEEP_FREE = reserve
+        limit(50 * 10**9)
+        shutil.disk_usage = lambda path: usage(path)._replace(free=free)
+        try:
+            return call()
+        except OSError as error:
+            return str(error)
+        finally:
+            shutil.disk_usage = usage
+            del catalog.foreign.KEEP_FREE
+    check('a frame opens with 4.7 GB free', isinstance(said := nearly_full(4_700_000_000, lambda: catalog.path(ids[0])), Path), said)
+    said = nearly_full(reserve + 1000, lambda: catalog.path(ids[0]))
+    check(f'a full disk is named: {said}', 'Диск' in said and 'плъгина' not in said and 'трябват 0.0' not in said)
+    empty()
+    limit(int(size * 3.5))
+    for i in ids:
+        catalog.path(i)
     with open(catalog.path(ids[-1]), 'rb'):
         for i in ids[:4]:
             catalog.path(i)
         check('a file in use is not removed', catalog.foreign.here(catalog.record(ids[-1])))
-    catalog.foreign.limit = 10**9
+    limit(10**9)
+
+    real_scan, scanned = foreign.os.scandir, []
+    foreign.os.scandir = lambda place: (scanned.append(place), real_scan(place))[1]
+    catalog.foreign.state_of_disks(), scanned.clear()
+    now = catalog.foreign.state_of_disks()[0]
+    foreign.os.scandir = real_scan
+    check('the disk is not read again for every frame', not scanned and now['files'] == sum(catalog.here(i) for i in ids) and now['used'] == now['files'] * size, (now, scanned))
+    gone = next(i for i in ids if catalog.here(i))
+    shutil.rmtree(catalog.foreign.home / gone)
+    check('a copy removed by hand comes again', catalog.path(gone).stat().st_size == size)
+
+    # Several disks: the first is filled first, then the next; the oldest leave only when there is no room on any.
+    here, letters = catalog.foreign, {'X:': work / 'X', 'Y:': work / 'Y'}
+    for folder in letters.values():
+        folder.mkdir()
+    real_drives, real_folder = foreign.drives, foreign.Foreign.folder_of
+    foreign.drives = lambda: {drive: shutil.disk_usage(folder).free for drive, folder in letters.items() if folder.is_dir()}
+    foreign.Foreign.folder_of = lambda self, drive: letters[drive] / foreign.TEMP if drive else real_folder(self, drive)
+    def on(drive):
+        return [i for i in ids if (here.folder_of(drive) / i).is_dir()]
+    empty()
+    here.keep_on([('X:', int(size * 2.5)), ('', int(size * 3.5)), ('Y:', int(size * 1.5))])
+    mine = letters['X:'] / 'моите снимки'  # the user's own things on that disk
+    mine.mkdir(), (mine / 'a.fit').write_bytes(b'mine')
+    (letters['X:'] / foreign.TEMP / 'notes').mkdir(parents=True), (letters['X:'] / foreign.TEMP / 'notes' / 'b.txt').write_bytes(b'mine too')
+    for i in ids[:6]:
+        catalog.path(i)
+    check('the disks are filled in their order', (on('X:'), on(''), on('Y:')) == (ids[:2], ids[2:5], ids[5:6]))
+    catalog.path(ids[0])  # used again: now the second is the oldest
+    catalog.path(ids[6])
+    check('with all full the oldest leaves and its place is taken', (on('X:'), on(''), on('Y:')) == ([ids[0], ids[6]], ids[2:5], ids[5:6]))
+    check('a file is found on whichever disk it is', catalog.path(ids[3]).is_relative_to(here.folder_of('')) and catalog.place(ids[5]).is_relative_to(letters['Y:']) and len(brought) == 7)
+    now = here.state_of_disks()[0]
+    check('each disk says what it holds', (now['drive'], now['files'], now['used']) == ('X:', 2, 2 * size) and not here.others())
+    check('a whole selection is spread over the disks', catalog.bring(ids[:6], whole=True) is None and all(catalog.here(i) for i in ids[:6]))
+    refused('more than all disks hold', lambda: catalog.bring(ids, whole=True))
+    letters['X:'].rename(work / 'away')
+    brought.clear()
+    check('a disk that is taken out is passed over', catalog.path(ids[0]).is_file() and not catalog.path(ids[0]).is_relative_to(letters['X:']) and brought and here.state_of_disks()[0]['free'] is None)
+    refused('a place that is not a disk', lambda: here.keep_on([('', 10**9), ('..', 10**9)]))
+    refused('the disk of the program by its letter', lambda: here.keep_on([('', 10**9), (here.home.drive.upper(), 10**9)]))
+    refused('no disk at all', lambda: here.keep_on([]))
+    refused('the same disk twice', lambda: here.keep_on([('Y:', 10**9), ('Y:', 10**9)]))
+    here.keep_on([('X:', 10**9), ('', 10**9)])  # Y: is no longer used, X: is remembered while it is away
+    check('a disk that is no longer used is left clean', not (letters['Y:'] / foreign.TEMP).exists() and letters['Y:'].is_dir())
+    (work / 'away').rename(letters['X:'])
+    here.keep_on([('', 10**9)])
+    check('only the copies are removed from it, nothing of the user', (mine / 'a.fit').read_bytes() == b'mine' and [p.name for p in (letters['X:'] / foreign.TEMP).iterdir()] == ['notes'])
+    foreign.drives, foreign.Foreign.folder_of = real_drives, real_folder
+    drives = foreign.drives()
+    check('the disks of this computer are known', all(len(d) == 2 and free >= 0 for d, free in drives.items()) and not {o['drive'] for o in here.others()} & {here.home.drive}, drives)
+    empty()
 
     # Files for the other archive.
     frame(work / 'mine.fit', 40)

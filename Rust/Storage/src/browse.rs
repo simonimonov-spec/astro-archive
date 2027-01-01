@@ -1,10 +1,14 @@
 //! The browse index of one archive (BrowseIndex.get of Backend/Archive/browse.py): its active
 //! records and, for every folder, the totals of the files under it and its direct children.
 //! Rows and totals come from one read snapshot. `accumulate` follows browse.py rule for rule;
-//! Tools/check_browse.py compares the two.
-use rusqlite::Connection;
+//! Tools/check_browse.py compares the two. In a big archive reading the rows, adding them up and giving
+//! them to Python go on at the same time.
+use rusqlite::{Connection,types::ValueRef};
 use serde_json::{Map,Value,json};
-use std::collections::{BTreeMap,BTreeSet,HashMap};
+use std::collections::{BTreeSet,HashMap};
+use std::ops::Range;
+use std::sync::mpsc;
+use std::time::Duration;
 use crate::{Reply,deliver,isodate,pyfmt};
 use pyfmt::{finite,str_of,truthy};
 
@@ -13,9 +17,10 @@ struct Group {
     files:i64, frames:i64, exposure:f64, exposure_float:bool, bytes:i64, exposure_unknown:i64, frames_unknown:i64,
     metadata_incomplete:i64, stacks:i64, known_exposure_frames:i64,
     first:Option<String>, last:Option<String>, created:Option<String>,
-    info:BTreeMap<&'static str,BTreeSet<String>>, tag_keys:Vec<String>, tag:Value,  // tag keys in the order first seen, as Python's dict
+    info:[BTreeSet<String>;INFO.len()], tag_keys:Vec<String>, tag:Value,  // tag keys in the order first seen, as Python's dict
 }
 
+const MANY:i64=5000;  // rows; up to here the work is done sooner than its threads would start (the first ones take up to half a second)
 const INFO:[&str;6]=["object","telescope","filter","sensor","resolution","telescopes"];
 
 /// json.dumps(value, sort_keys=True) of Python: ", " and ": " between items, ASCII only.
@@ -71,7 +76,7 @@ fn keep_max(slot:&mut Option<String>,value:&str) { if slot.as_deref().is_none_or
 
 /// What one row adds to a group: the values `accumulate` computes from it.
 struct Contribution { frames:i64, exposure:Option<f64>, size:i64, stack:bool, frames_unknown:bool, incomplete:bool,
-                      dates:Vec<String>, created:String, tag_key:String, tag:Value, info:Vec<(&'static str,String)> }
+                      dates:Vec<String>, created:String, tag_key:String, tag:Value, info:Vec<(usize,String)> }  // info: (place in INFO, value)
 
 fn contribution(meta:&Map<String,Value>,size:i64,mtime:i64)->Contribution {
     let frames=(finite(meta.get("frames")).unwrap_or(1.0).trunc() as i64).max(1);
@@ -92,9 +97,9 @@ fn contribution(meta:&Map<String,Value>,size:i64,mtime:i64)->Contribution {
     let tag=meta.get("tag").cloned().unwrap_or(Value::Null);
     let tag_key=if truthy(Some(&tag)) { dumps(&tag) } else { String::new() };
     let mut info=Vec::new();
-    for key in INFO {
+    for (at,key) in INFO.into_iter().enumerate() {
         let values:Vec<&Value>=match meta.get(key) { None=>vec![], Some(Value::Array(items))=>items.iter().collect(), Some(v)=>vec![v] };
-        for v in values { if truthy(Some(v)) { info.push((key,str_of(v))); } }
+        for v in values { if truthy(Some(v)) { info.push((at,str_of(v))); } }
     }
     Contribution{ frames,exposure,size,stack:meta.get("kind").and_then(Value::as_str)==Some("stack"),
         frames_unknown:meta.get("framesKnown")==Some(&Value::Bool(false)),
@@ -116,9 +121,7 @@ fn accumulate(group:&mut Group,c:&Contribution) {
     keep_max(&mut group.created,&c.created);
     if !group.tag_keys.contains(&c.tag_key) { group.tag_keys.push(c.tag_key.clone()); }
     group.tag=c.tag.clone();
-    // setdefault in browse.py: every key is there after the first row, also with no value.
-    for key in INFO { group.info.entry(key).or_default(); }
-    for (key,value) in &c.info { group.info.entry(key).or_default().insert(value.clone()); }
+    for (at,value) in &c.info { if !group.info[*at].contains(value) { group.info[*at].insert(value.clone()); } }
 }
 
 fn group_value(g:&Group)->Value {
@@ -128,76 +131,167 @@ fn group_value(g:&Group)->Value {
         "files":g.files,"frames":g.frames,"exposure":exposure,"bytes":g.bytes,"exposureUnknown":g.exposure_unknown,
         "framesUnknown":g.frames_unknown,"metadataIncomplete":g.metadata_incomplete,"stacks":g.stacks,
         "knownExposureFrames":g.known_exposure_frames,"firstObservation":g.first,"lastObservation":g.last,"created":g.created,
-        // The keys in Python's order (INFO), the values sorted and joined.
-        "info":INFO.iter().filter_map(|k|g.info.get(k).map(|v|(k.to_string(),json!(v.iter().cloned().collect::<Vec<_>>().join(", "))))).collect::<Map<String,Value>>(),
+        // The keys in Python's order (INFO), the values sorted and joined. setdefault in browse.py: every key is there after the first row, also with no value.
+        "info":INFO.iter().zip(&g.info).filter(|_|g.files>0).map(|(k,v)|(k.to_string(),json!(v.iter().cloned().collect::<Vec<_>>().join(", ")))).collect::<Map<String,Value>>(),
         "tagKeys":g.tag_keys.iter().map(|k|(k.clone(),json!(1))).collect::<Map<String,Value>>(),
         "tag":g.tag,
     })
 }
 
-/// {"op":"browse","archive","exclude":[shared archive ids]} -> {"rows":[...]} packets (the slim
-/// rows of Catalog.query, meta as an object), then {"groups":{folder: totals},"children":{folder:[...]}}.
-pub(crate) fn browse(db:&Connection,req:&Value,reply:Reply)->Result<(),String> {
-    let archive=req["archive"].as_str().ok_or("Missing archive")?;
-    let tx=db.unchecked_transaction().map_err(|e|e.to_string())?;  // one snapshot for rows and totals
+/// Some rows as Python gets them, and what the totals need of each: relative, size, mtime, where its meta is in `text`.
+struct Packet { text:String, rows:Vec<(String,i64,i64,Range<usize>)> }
+
+/// The slim rows of Catalog.query, from one snapshot, `size` at a time.
+fn read(db:&Connection,archive:&str,size:usize,mut send:impl FnMut(Packet)->Result<(),String>)->Result<(),String> {
+    let tx=db.unchecked_transaction().map_err(|e|e.to_string())?;
     let mut statement=tx.prepare("SELECT f.id,f.archive,f.relative,f.size,f.mtime,f.added,f.fingerprint,json_remove(f.meta,'$.headers','$.sourceFiles'),f.deleted,d.decision
         FROM files f LEFT JOIN decisions d ON d.file=f.id WHERE f.deleted=0 AND f.archive=? ORDER BY f.relative").map_err(|e|e.to_string())?;
-    let mut rows=statement.query([archive]).map_err(|e|e.to_string())?;
-    let mut groups:HashMap<String,Group>=HashMap::new();
-    groups.insert(String::new(),Group::default());
-    let mut children:HashMap<String,BTreeSet<String>>=HashMap::new();
-    let column=|v:rusqlite::types::ValueRef|->Value { match v {
-        rusqlite::types::ValueRef::Null=>Value::Null,
-        rusqlite::types::ValueRef::Integer(i)=>json!(i),
-        rusqlite::types::ValueRef::Real(f)=>json!(f),
-        rusqlite::types::ValueRef::Text(t)=>json!(String::from_utf8_lossy(t)),
-        rusqlite::types::ValueRef::Blob(_)=>Value::Null,
-    }};
+    let mut found=statement.query([archive]).map_err(|e|e.to_string())?;
+    let column=|v:ValueRef|match v {
+        ValueRef::Null | ValueRef::Blob(_)=>Value::Null,
+        ValueRef::Integer(i)=>json!(i),
+        ValueRef::Real(f)=>json!(f),
+        ValueRef::Text(t)=>json!(String::from_utf8_lossy(t)),
+    };
     // A packet is written as text: meta goes in as SQLite gives it (valid JSON, which Python reads
     // the same way Catalog.query does), so it is not built and serialized again.
-    let mut packet=String::with_capacity(1<<20);
-    let mut count=0usize;
-    let send=|packet:&mut String|->Result<(),String> {
-        packet.push_str("]}");
-        let bytes=std::mem::take(packet).into_bytes();
-        if reply(bytes.as_ptr(),bytes.len())==0 { return Err("cancelled".into()); }
-        Ok(())
-    };
-    while let Some(row)=rows.next().map_err(|e|e.to_string())? {
-        let relative:String=row.get(2).map_err(|e|e.to_string())?;
-        let size:i64=row.get::<_,Option<i64>>(3).map_err(|e|e.to_string())?.unwrap_or(0);
-        let mtime:i64=row.get::<_,Option<i64>>(4).map_err(|e|e.to_string())?.unwrap_or(0);
-        let text:String=row.get(7).map_err(|e|e.to_string())?;
-        let meta:Map<String,Value>=serde_json::from_str(&text).map_err(|e|format!("{relative}: {e}"))?;
-        let c=contribution(&meta,size,mtime);
-        drop(meta);
-        let parts:Vec<&str>=relative.split('/').collect();
-        let mut parents=vec![String::new()];
-        for i in 1..parts.len() { parents.push(parts[..i].join("/")); }
-        for parent in &parents {
-            accumulate(groups.entry(parent.clone()).or_default(),&c);
-            let tail=if parent.is_empty() { relative.as_str() } else { &relative[parent.len()+1..] };
-            let child=if parent.is_empty() { tail.split('/').next().unwrap_or("").to_string() } else { format!("{parent}/{}",tail.split('/').next().unwrap_or("")) };
-            children.entry(parent.clone()).or_default().insert(child);
+    let mut packet=Packet{text:String::new(),rows:Vec::new()};
+    loop {
+        let row=found.next().map_err(|e|e.to_string())?;
+        if packet.rows.len()==size || row.is_none() && !packet.rows.is_empty() {
+            packet.text.push_str("]}");
+            send(std::mem::replace(&mut packet,Packet{text:String::with_capacity(size*1200),rows:Vec::with_capacity(size)}))?;
         }
-        packet.push_str(if count==0 { "{\"rows\":[{" } else { ",{" });
+        let Some(row)=row else { return Ok(()) };
+        let text=&mut packet.text;
+        text.push_str(if packet.rows.is_empty() { "{\"rows\":[{" } else { ",{" });
+        let mut meta=0..0;
         for (i,name) in ["id","archive","relative","size","mtime","added","fingerprint","meta","deleted","decision"].into_iter().enumerate() {
-            if i>0 { packet.push(','); }
-            packet.push('"'); packet.push_str(name); packet.push_str("\":");
-            if i==7 { packet.push_str(&text); continue; }
-            let value=column(row.get_ref(i).map_err(|e|e.to_string())?);
-            packet.push_str(&serde_json::to_string(&value).map_err(|e|e.to_string())?);
+            if i>0 { text.push(','); }
+            text.push('"'); text.push_str(name); text.push_str("\":");
+            let value=row.get_ref(i).map_err(|e|e.to_string())?;
+            let start=text.len();
+            if i==7 { text.push_str(value.as_str().map_err(|e|e.to_string())?); meta=start..text.len(); }
+            else { text.push_str(&column(value).to_string()); }
         }
-        packet.push('}');
-        count+=1;
-        if count==2000 { send(&mut packet)?; count=0; }
+        text.push('}');
+        let number=|i|row.get::<_,Option<i64>>(i).map(Option::unwrap_or_default).map_err(|e|e.to_string());
+        packet.rows.push((row.get(2).map_err(|e|e.to_string())?,number(3)?,number(4)?,meta));
     }
-    if count>0 { send(&mut packet)?; }
-    drop(rows);
-    drop(statement);
-    tx.finish().map_err(|e|e.to_string())?;
-    deliver(&json!({
-        "groups":groups.iter().map(|(k,g)|(k.clone(),group_value(g))).collect::<Map<String,Value>>(),
-        "children":children.into_iter().map(|(k,v)|(k,json!(v.into_iter().collect::<Vec<_>>()))).collect::<Map<String,Value>>(),
-    }),reply)
+}
+
+/// The totals of every folder and its direct children.
+#[derive(Default)]
+struct Folders(HashMap<String,(Group,BTreeSet<String>)>);
+impl Folders {
+    fn new()->Self { Self(HashMap::from([(String::new(),Default::default())])) }  // the archive itself is there also when it is empty
+
+    fn add(&mut self,packet:&Packet)->Result<(),String> {
+        for (relative,size,mtime,meta) in &packet.rows {
+            let meta=serde_json::from_str(&packet.text[meta.clone()]).map_err(|e|format!("{relative}: {e}"))?;
+            self.add_row(relative,&contribution(&meta,*size,*mtime));
+        }
+        Ok(())
+    }
+
+    fn add_row(&mut self,relative:&str,row:&Contribution) {
+        let mut parent="";
+        for end in relative.match_indices('/').map(|(at,_)|at).chain([relative.len()]) {
+            let child=&relative[..end];
+            if !self.0.contains_key(parent) { self.0.insert(parent.to_string(),Default::default()); }
+            let (group,children)=self.0.get_mut(parent).unwrap();
+            accumulate(group,row);
+            if !children.contains(child) { children.insert(child.to_string()); }
+            parent=child;
+        }
+    }
+}
+
+/// {"op":"browse","archive"} -> {"rows":[...]} packets (meta as an object), then {"groups":{folder: totals},"children":{folder:[...]}}.
+pub(crate) fn browse(db:&mut Connection,req:&Value,reply:Reply)->Result<(),String> {
+    let archive=req["archive"].as_str().ok_or("Missing archive")?;
+    let many=db.query_row("SELECT count(*)>? FROM files WHERE deleted=0 AND archive=?",(MANY,archive),|row|row.get(0)).map_err(|e|e.to_string())?;
+    let folders=if many { together(db,archive,reply) } else { alone(db,archive,reply) }?;
+    let (mut groups,mut children)=(Map::new(),Map::new());
+    for (folder,(group,names)) in folders.0 {
+        if group.files>0 { children.insert(folder.clone(),json!(names)); }
+        groups.insert(folder,group_value(&group));
+    }
+    deliver(&json!({"groups":groups,"children":children}),reply)
+}
+
+fn give(text:&str,reply:Reply)->Result<(),String> {
+    if reply(text.as_ptr(),text.len())==0 { Err("cancelled".into()) } else { Ok(()) }
+}
+
+fn alone(db:&Connection,archive:&str,reply:Reply)->Result<Folders,String> {
+    let mut folders=Folders::new();
+    read(db,archive,2000,|packet|{ folders.add(&packet)?; give(&packet.text,reply) })?;
+    Ok(folders)
+}
+
+fn together(db:&mut Connection,archive:&str,reply:Reply)->Result<Folders,String> {
+    std::thread::scope(|scope|{
+        let (send,rows)=mpsc::sync_channel::<Packet>(4);
+        let (pass,added)=mpsc::sync_channel(4);
+        let reading=scope.spawn(move||read(db,archive,100,|packet|send.send(packet).map_err(|_|"cancelled".into())));
+        let adding=scope.spawn(move||{
+            let mut folders=Folders::new();
+            for packet in rows {
+                folders.add(&packet)?;
+                pass.send(packet.text).map_err(|_|"cancelled")?;
+            }
+            Ok::<_,String>(folders)
+        });
+        for text in added {  // when one of the three stops, its channel closes and the others stop too
+            give(&text,reply)?;
+            std::thread::sleep(Duration::from_millis(1));  // Python does one thing at a time: without a pause its window would not get a turn
+        }
+        let folders=adding.join().unwrap()?;
+        reading.join().unwrap()?;
+        Ok(folders)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! { static ROWS:RefCell<Vec<Value>>=const { RefCell::new(Vec::new()) }; }
+    extern "C" fn collect(ptr:*const u8,len:usize)->u8 {
+        let packet:Value=serde_json::from_slice(unsafe { std::slice::from_raw_parts(ptr,len) }).unwrap();
+        ROWS.with(|r|r.borrow_mut().extend(packet["rows"].as_array().unwrap().clone()));
+        1
+    }
+    extern "C" fn nobody(_:*const u8,_:usize)->u8 { 0 }
+
+    fn archive(broken:bool)->Connection {
+        let db=Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE files(id,archive,relative,size,mtime,added,fingerprint,meta,deleted);CREATE TABLE decisions(file,decision);").unwrap();
+        for i in 0..2345 {
+            let meta=if broken && i==1700 { "[]".into() } else { json!({"object":format!("M{}",i%7),"night":format!("2026-10-{:02}",1+i%28),"totalExposure":i%3*10,"headers":{"A":1}}).to_string() };
+            db.execute("INSERT INTO files VALUES(?1,'a',?2,?1,5,1.5,NULL,?3,0)",(i,format!("S50/M{}/{i:05}.fit",i%7),meta)).unwrap();
+        }
+        db
+    }
+
+    #[test]
+    fn a_big_archive_is_read_like_a_small_one() {
+        let mut db=archive(false);
+        let take=|folders:Folders|(ROWS.with(|r|r.borrow_mut().split_off(0)),folders.0.into_iter().map(|(k,(g,names))|(k,(group_value(&g),names))).collect::<HashMap<_,_>>());
+        let small=take(alone(&db,"a",collect).unwrap());
+        assert_eq!((small.0.len(),small.1.len()),(2345,9));
+        assert!(small==take(together(&mut db,"a",collect).unwrap()));
+    }
+
+    #[test]
+    fn both_ways_end_when_a_row_is_broken_or_nobody_listens() {
+        let mut db=archive(true);
+        let why=alone(&db,"a",collect).err().unwrap();
+        assert!(why.starts_with("S50/"),"{why}");
+        assert_eq!(together(&mut db,"a",collect).err(),Some(why));
+        assert_eq!(alone(&db,"a",nobody).err().as_deref(),Some("cancelled"));
+        assert_eq!(together(&mut db,"a",nobody).err().as_deref(),Some("cancelled"));
+    }
 }

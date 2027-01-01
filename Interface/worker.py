@@ -31,12 +31,12 @@ def busy():
     return bool(_alive)
 
 
-def background(work, done=None, failed=None):
+def background(work, done=None, failed=None, pool=None):
     relay = _Relay()
     _alive.add(relay)
     relay.done.connect(lambda r: (_alive.discard(relay), done and done(r)))
     relay.failed.connect(lambda e: (_alive.discard(relay), failed and failed(e)))
-    QThreadPool.globalInstance().start(_Job(work, relay))
+    (pool or QThreadPool.globalInstance()).start(_Job(work, relay))
 
 
 def settle(work):
@@ -52,11 +52,20 @@ def settle(work):
 
 def frame_path(catalog, ident):
     """The file of a frame. One from another computer is waited for with the window alive."""
-    app = QGuiApplication.instance()
-    if QThread.currentThread() is not app.thread() or catalog.here(ident):
+    if QThread.currentThread() is not QGuiApplication.instance().thread() or catalog.here(ident):
         return catalog.path(ident)
+    return _waited(lambda: catalog.path(ident))
+
+
+def glance(catalog, ident):
+    """A small copy of a frame that is on another computer, to show while the file is on its way; None when there is none."""
+    return None if catalog.here(ident) else _waited(lambda: catalog.glance(ident))
+
+
+def _waited(work):
+    app = QGuiApplication.instance()
     app.setOverrideCursor(Qt.BusyCursor)
     try:
-        return settle(lambda: catalog.path(ident))
+        return settle(work)
     finally:
         app.restoreOverrideCursor()
