@@ -161,8 +161,10 @@ def main(work):
     guest.open_viewer(dict(id=ids[0]))
     result = guest.wait_task(guest.start_analysis(dict(ids=ids)))
     check('quality measures them', len(result['frames']) == COUNT and all(f['stars'] > 10 and not f.get('error') for f in result['frames']) and len(brought) == COUNT)
+    of = {r['meta']['remoteKey']: r for r in map(catalog.record, ids)}  # which one depends on how many had come when each was asked for
     check('with each goes one like it that is here', likes.pop(brought[0]) == [] and len(likes) == COUNT - 1
-          and all(like and like[0] == brought[0] and Path(like[1]) == path and like[2] == rows[0]['mtime'] for like in likes.values()), likes)
+          and all(like and like[0] in brought[:brought.index(key)] and Path(like[1]) == catalog.path(of[like[0]]['id']) and like[2] == of[like[0]]['mtime']
+                  for key, like in likes.items()), likes)
     def limit(size):
         catalog.foreign.keep_on([('', size)])
     limit(0)
