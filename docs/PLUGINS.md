@@ -42,7 +42,7 @@
 | AI оценител | V-3.2 / V-3.0 / Beta-2 | [frame-inspector-ai](https://github.com/simonimonov-spec/astro-archive/tree/plugin-frame-inspector-ai) |
 | Автоматично стакване чрез Siril | V-3.1 / V-3.0.1 / V-2.3 | [siril-auto](https://github.com/simonimonov-spec/astro-archive/tree/plugin-siril-auto) |
 | Remote Operation | V-1 | [remote-operation](https://github.com/simonimonov-spec/astro-archive/tree/plugin-remote-operation) |
-| Споделяне на архиви (Shared Archives · LAN) | V-3.0 / V-2.3 / V-2.2 / V-2 | [shared-archives](https://github.com/simonimonov-spec/astro-archive/tree/plugin-shared-archives) |
+| Споделяне на архиви (Shared Archives · LAN) | V-3.1 / V-3.0 / V-2.3 / V-2.2 / V-2 | [shared-archives](https://github.com/simonimonov-spec/astro-archive/tree/plugin-shared-archives) |
 | IASC кампании | V-2.1.1 / V-2.0.1 | [iasc-campaigns](https://github.com/simonimonov-spec/astro-archive/tree/plugin-iasc-campaigns) |
 
 Първата версия в реда иска кода на програмата след Beta 2.0.1 (бутони в лента вляво, архиви от друг компютър).
@@ -62,7 +62,7 @@ AI оценителят V-3 идва с обучен модел, работи б
 на оценителя в Python средата на приложението. Това не става автоматично.
 Siril изисква собствена инсталация на Siril CLI. IASC изисква разрешен достъп
 и зависимостите в README на плъгина. Дистанционният достъп изисква HTTPS и
-доверен сертификат. При „Споделяне на архиви“ V-3.0 двата компютъра са в една домашна мрежа
+доверен сертификат. При „Споделяне на архиви“ V-3.0 и V-3.1 двата компютъра са в една домашна мрежа
 или в една мрежа на Tailscale и се свързват с код. При Shared Archives V-2.3 хостът и получателят се свързват
 през LAN или VPN с еднократен код. За старите SMB връзки са нужни споделена
 Windows папка и съответните права.

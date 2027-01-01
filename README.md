@@ -1,4 +1,4 @@
-# Astro Archive Beta 2.1.1
+# Astro Archive Beta 2.1.2
 
 Astro Archive подрежда и пази астрономическите снимки: кадри, стакове и материали от телескопа или от програмите за обработка. Работи като файлов мениджър за астрономи — с архиви, групи, проверка на качеството на кадрите и автоматизации.
 
@@ -17,6 +17,15 @@ Astro Archive подрежда и пази астрономическите сн
 За теглене е само инсталаторът. „Source code“ се добавя от GitHub и не е готова програма. Инсталаторът маха и файловете от по-старите версии, които вече не трябват.
 
 Python и библиотеките идват с програмата (`.runtime`). Изисква Windows 10 (1809) или 11, 64 бита. Плъгините се добавят отделно от „Настройки › Плъгини“.
+
+## Новото в Beta 2.1.2
+
+- **Твоите и чуждите архиви в един списък** (плъгин „Споделяне на архиви“ V-3.1). Колоната „Къде“ казва дали кадърът е тук или на другия компютър.
+- **Чужд кадър се вижда по-рано.** При бавна връзка първо идва малко копие, а целият кадър го сменя, когато дойде. Кадрите от Seestar S50 минават по линията с до една трета по-малко данни, без загуба.
+- **Изтеглените чужди кадри се пазят на няколко диска**, по ред и с граница за всеки.
+- **По-бързи големи архиви.** При десетки хиляди кадри папките се отварят по-бързо, а прозорецът остава свободен, докато архивът се чете.
+
+За малките копия и програмата, и плъгинът трябва да са обновени и на двата компютъра.
 
 ## Новото в Beta 2.1.1
 
@@ -48,6 +57,8 @@ Python и библиотеките идват с програмата (`.runtime
 ## English
 
 Astro Archive is a file manager for astronomical images with its own Qt window and a Rust engine. Download `AstroArchiveSetup.exe` from Releases and start it: it installs, updates, repairs and removes the program, downloads only the files that differ and leaves the catalogue, the archives, the settings and the plugins alone. Beta 2 and 2.0.1 no longer download a new version by themselves: start the installer, it finds them and updates them in place. The file has no paid signature, so Windows or an antivirus may warn about it; compare its SHA-256 with the one in the description of the release. The installer is the only download; “Source code” is added by GitHub and is not a ready program.
+
+Beta 2.1.2: with the plugin Archive sharing V-3.1 your archives and those of another computer are shown as one list with a column “Where”; a remote frame is seen first as a small copy while the whole one is on its way; downloaded frames can be kept on several disks; big archives open faster. The small copies need the new version of the program and the plugin on both computers.
 
 Beta 2.1.1 fixes plugin downloads that stopped with “certificate has expired” on some computers: Windows itself now checks the certificates.
 
