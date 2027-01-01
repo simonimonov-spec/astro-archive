@@ -11,6 +11,7 @@ Constellations, named stars and objects come from Backend/Tools/data/sky.json
 from __future__ import annotations
 import csv, functools, io, json, math, re, threading, time, urllib.parse
 from pathlib import Path
+from Backend.Foundation.connection import trusted_context
 
 # Gaia DR3 at ESA and, when it is busy (it often is), its copy at GAVO in Heidelberg: address and table
 GAIA = (('https://gea.esac.esa.int/tap-server/tap/sync', 'gaiadr3.gaia_source'), ('https://dc.g-vo.org/tap/sync', 'gaia.dr3lite'))
@@ -30,7 +31,7 @@ def fetch(url, data=None):
     # One try: every service has a mirror, and the next one is asked instead. What is posted is a search over a whole
     # field, which takes them up to half a minute.
     try:
-        with urllib.request.urlopen(request, timeout=45 if data else 25) as response:  # noqa: S310 - fixed https services
+        with urllib.request.urlopen(request, timeout=45 if data else 25, context=trusted_context()) as response:  # noqa: S310 - fixed https services
             return response.read().decode('utf-8', 'replace')
     except OSError as error:
         raise ValueError('Няма връзка с каталога на звездите. Провери интернета. (' + str(error)[:120] + ')') from None

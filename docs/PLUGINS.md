@@ -43,7 +43,7 @@
 | Автоматично стакване чрез Siril | V-3.1 / V-3.0.1 / V-2.3 | [siril-auto](https://github.com/simonimonov-spec/astro-archive/tree/plugin-siril-auto) |
 | Remote Operation | V-1 | [remote-operation](https://github.com/simonimonov-spec/astro-archive/tree/plugin-remote-operation) |
 | Споделяне на архиви (Shared Archives · LAN) | V-3.0 / V-2.3 / V-2.2 / V-2 | [shared-archives](https://github.com/simonimonov-spec/astro-archive/tree/plugin-shared-archives) |
-| IASC кампании | V-2.1 / V-2.0.1 | [iasc-campaigns](https://github.com/simonimonov-spec/astro-archive/tree/plugin-iasc-campaigns) |
+| IASC кампании | V-2.1.1 / V-2.0.1 | [iasc-campaigns](https://github.com/simonimonov-spec/astro-archive/tree/plugin-iasc-campaigns) |
 
 Първата версия в реда иска кода на програмата след Beta 2.0.1 (бутони в лента вляво, архиви от друг компютър).
 По-старите програми получават от същия каталог следващата, която работи с тях.

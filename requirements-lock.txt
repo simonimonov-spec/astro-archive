@@ -12,6 +12,7 @@ pyerfa==2.0.1.5
 PyYAML==6.0.3
 scipy==1.18.1
 sgp4==2.27
+truststore==0.10.5
 PySide6==6.12.1
 PySide6_Addons==6.12.1
 PySide6_Essentials==6.12.1

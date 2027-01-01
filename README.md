@@ -1,4 +1,4 @@
-# Astro Archive Beta 2.1
+# Astro Archive Beta 2.1.1
 
 Astro Archive подрежда и пази астрономическите снимки: кадри, стакове и материали от телескопа или от програмите за обработка. Работи като файлов мениджър за астрономи — с архиви, групи, проверка на качеството на кадрите и автоматизации.
 
@@ -14,9 +14,13 @@ Astro Archive подрежда и пази астрономическите сн
 
 **Предупреждение от Windows или антивирусна.** Файлът няма платен подпис, затова Windows може да покаже „Неизвестен издател“, а антивирусната програма да го спре. Изтегляй го само от тази страница и сравни сумата му с `SHA256SUMS.txt`.
 
-**Без инсталатор:** изтегли `AstroArchive2_Beta2.1_Windows_x64.zip`, разархивирай го в папка, в която можеш да пишеш, и стартирай `Astro Archive Beta 2.cmd`.
+**Без инсталатор:** изтегли `AstroArchive2_Beta2.1.1_Windows_x64.zip`, разархивирай го в папка, в която можеш да пишеш, и стартирай `Astro Archive Beta 2.cmd`.
 
 Python и библиотеките са вътре в пакета (`.runtime`). Изисква Windows 10 (1809) или 11, 64 бита. Плъгините се добавят отделно от „Настройки › Плъгини“.
+
+## Новото в Beta 2.1.1
+
+- **Поправено изтегляне на плъгини.** На някои компютри спираше с „certificate has expired“. Сега сертификатите ги проверява самият Windows; същото важи за звездните каталози в Plate Solver. Ако съобщението се появи пак, провери датата на компютъра.
 
 ## Новото в Beta 2.1
 
@@ -44,6 +48,8 @@ Python и библиотеките са вътре в пакета (`.runtime`).
 ## English
 
 Astro Archive is a file manager for astronomical images with its own Qt window and a Rust engine. Download `AstroArchiveSetup.exe` from Releases and start it: it installs, updates, repairs and removes the program, downloads only the files that differ and leaves the catalogue, the archives, the settings and the plugins alone. Beta 2 and 2.0.1 are found and updated in place. The file has no paid signature, so Windows or an antivirus may warn about it; compare it with `SHA256SUMS.txt`. Without the installer: unpack the Windows ZIP and start `Astro Archive Beta 2.cmd`.
+
+Beta 2.1.1 fixes plugin downloads that stopped with “certificate has expired” on some computers: Windows itself now checks the certificates.
 
 New in Beta 2.1: **Storage** (a map of the used space), lossless compression to `.fit.fz`, **Blink**, an **Object report** with text for AstroBin, a calibration archive, click on an object in the plate solver, window snapping, and an archive that knows what it holds: a sign for every kind of file and object, the Moon of every night, and three views (columns, rows with a picture, an album).
 
