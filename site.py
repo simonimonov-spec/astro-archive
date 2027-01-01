@@ -23,7 +23,13 @@ class LayoutChanged(ValueError):
 
 
 def trusted_context():
-    """Only the roots of Windows: its store also keeps old intermediate certificates."""
+    """Windows judges the certificates. Older programs have no truststore: there only the roots of Windows are taken,
+    because its store also keeps old intermediate certificates."""
+    try:
+        import truststore
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except ImportError:
+        pass
     if os.name != 'nt':
         return ssl.create_default_context()
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

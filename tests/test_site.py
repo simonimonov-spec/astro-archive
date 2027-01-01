@@ -1,4 +1,4 @@
-import unittest
+import ssl, unittest, unittest.mock
 from datetime import date
 from .support import Site, package, site
 
@@ -29,6 +29,14 @@ class SiteTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 site.checked_url(url)
         self.assertEqual(site.team_page('77', '5'), 'https://iasc.cosmosearch.org/Home/ViewTeam?ID=5%2077')
+
+    def test_windows_judges_the_certificates_and_older_programs_still_check_them(self):
+        import truststore
+        self.assertIs(type(site.trusted_context()), truststore.SSLContext)
+        with unittest.mock.patch.dict('sys.modules', truststore=None):
+            context = site.trusted_context()
+        self.assertIs(type(context), ssl.SSLContext)
+        self.assertTrue(context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED and context.get_ca_certs())
 
     def test_only_the_cookie_of_a_user_means_signed_in(self):
         client = site.Client([dict(name='__RequestVerificationToken', value='x'), dict(name='ASP.NET_SessionId', value='x')])
