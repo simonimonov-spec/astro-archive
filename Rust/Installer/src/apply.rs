@@ -149,7 +149,25 @@ fn prepare(program: &Path, work: &Path, release: &Release, description: &[u8], n
             journal.push(format!("-{path}"));
         }
     }
+    for (_, files) in compiled(program, &mut Folders::default(), release.gone.iter().map(String::as_str))? {
+        journal.extend(files.iter().map(|file| format!("-{file}")));
+    }
     Ok(journal)
+}
+
+/// What Python had made beside these files: every `__pycache__` with the files in it that are theirs.
+fn compiled<'a>(program: &Path, there: &mut Folders, files: impl Iterator<Item = &'a str>) -> Result<Vec<(PathBuf, Vec<String>)>, Fault> {
+    let mut caches = BTreeMap::<String, HashSet<&str>>::new();
+    for (folder, stem) in files.filter_map(|f| f.strip_suffix(".py")).map(|f| f.rsplit_once('/').unwrap_or(("", f))) {
+        caches.entry(format!("{folder}/__pycache__").trim_start_matches('/').to_owned()).or_default().insert(stem);
+    }
+    caches.iter().map(|(relative, stems)| {
+        let cache = there.inside(program, relative)?;
+        let names = fs::read_dir(&cache).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+        let files = names.filter(|name| name.split_once(".cpython-").is_some_and(|(stem, rest)| stems.contains(stem) && rest.contains(".pyc")))
+            .map(|name| format!("{relative}/{name}")).collect();
+        Ok((cache, files))
+    }).collect()
 }
 
 /// Unpacks the staged files, each checked once more, on a few threads: virus scanners hold every new file for a while.
@@ -196,6 +214,25 @@ fn unpack_all(program: &Path, new: &Path, release: &Release, needed: &[usize], s
     failed.into_inner().unwrap().map_or(Ok(()), Err)
 }
 
+/// What the updating of Beta 2 and 2.0.1 had left in the program's data: whole packages and copies of Python.
+/// Only what is named as they did it; what is held or is not for us to delete stays.
+pub fn drop_downloads(data: &Path) {
+    let Ok(updates) = inside(data, "Updates") else { return };
+    let hex = |text: &str, length: usize| text.len() == length && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    for entry in fs::read_dir(&updates).into_iter().flatten().flatten() {
+        let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+        let Ok(kind) = entry.file_type() else { continue }; // a link is neither a file nor a folder
+        let package = name.starts_with("AstroArchive") && name.contains("_Windows_x64") && name.ends_with(".zip");
+        let part = name.strip_prefix(".update-").and_then(|n| n.strip_suffix(".part")).is_some_and(|n| hex(n, 32));
+        if kind.is_file() && (package || part) {
+            let _ = fs::remove_file(path);
+        } else if kind.is_dir() && name.strip_prefix("stage-").is_some_and(|n| hex(n, 12)) && path.join("apply_update.py").is_file() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+    let _ = fs::remove_dir(updates); // only when it is empty
+}
+
 /// Can be repeated: what is already in place is passed by.
 fn exchange(program: &Path, work: &Path, journal: &[String], tick: &mut dyn FnMut(u64)) -> Result<(), Fault> {
     let mut folders = Folders::default();
@@ -217,7 +254,15 @@ fn exchange(program: &Path, work: &Path, journal: &[String], tick: &mut dyn FnMu
         #[cfg(test)]
         tests::cut()?;
     }
-    fs::remove_file(work.join(JOURNAL)).at(work)
+    fs::remove_file(work.join(JOURNAL)).at(work)?;
+    for dropped in journal.iter().filter_map(|line| line.strip_prefix('-')) {
+        for folder in Path::new(dropped).ancestors().skip(1).filter(|f| !f.as_os_str().is_empty()) {
+            if fs::remove_dir(program.join(folder)).is_err() {
+                break; // something is still in it
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Every old file to its place; the new ones that had no old one go away.
@@ -280,25 +325,17 @@ pub fn remove(program: &Path, release: &Release, tick: &mut dyn FnMut(u64, u64))
     if work.join(JOURNAL).exists() {
         resume(program)?;
     }
-    let (mut journal, mut folders, mut there, mut caches) = (vec![], BTreeSet::new(), Folders::default(), BTreeMap::<String, HashSet<&str>>::new());
-    for relative in release.files.iter().map(|f| f.path.as_str()).chain(release.gone.iter().map(String::as_str)).chain([LIST]) {
+    let (mut journal, mut folders, mut there) = (vec![], BTreeSet::new(), Folders::default());
+    let ours = || release.files.iter().map(|f| f.path.as_str()).chain(release.gone.iter().map(String::as_str)).chain([LIST]);
+    for relative in ours() {
         let path = there.inside(program, relative)?;
         if path.is_file() {
             journal.push(format!("-{relative}"));
         }
         folders.extend(path.ancestors().skip(1).take_while(|f| *f != program).map(Path::to_path_buf));
-        if let Some((folder, stem)) = relative.strip_suffix(".py").map(|r| r.rsplit_once('/').unwrap_or(("", r))) {
-            caches.entry(format!("{folder}/__pycache__")).or_default().insert(stem); // made by Python beside our file
-        }
     }
-    for (relative, stems) in &caches {
-        let relative = relative.trim_start_matches('/');
-        let cache = there.inside(program, relative)?;
-        for name in fs::read_dir(&cache).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()) {
-            if name.split_once(".cpython-").is_some_and(|(stem, rest)| stems.contains(stem) && rest.contains(".pyc")) {
-                journal.push(format!("-{relative}/{name}"));
-            }
-        }
+    for (cache, files) in compiled(program, &mut there, ours())? {
+        journal.extend(files.iter().map(|file| format!("-{file}")));
         folders.insert(cache);
     }
     let all = journal.len() as u64;
@@ -378,6 +415,71 @@ mod tests {
         assert_eq!(now[LIST], DESCRIPTION);
         assert!(steps.is_sorted() && steps.last() == Some(&(list.len() as u64)), "{steps:?}"); // looked at from time to time
         clean(&program);
+    }
+
+    /// What Python had made of a dropped module, and a folder with nothing else in it, go with it; also after a power cut.
+    #[test]
+    fn nothing_of_a_dropped_file_stays() {
+        std::panic::set_hook(Box::new(|_| {}));
+        for moment in [-1, 2, 9] {
+            let (program, stage, mut release, list) = before(&format!("dropped{moment}"));
+            release.gone.extend(["Old/deep/only.py".to_owned(), "Old/beside/a.txt".to_owned(), "Core/long_gone.py".to_owned()]);
+            for (path, text) in [("Old/deep/only.py", "old"), ("Old/deep/__pycache__/only.cpython-314.pyc", "x"), ("Old/beside/a.txt", "old"), ("Old/beside/b.txt", "mine"),
+                                 ("Core/__pycache__/old.cpython-313.pyc", "x"), ("Core/__pycache__/old.cpython-314.opt-1.pyc", "x"), ("Core/__pycache__/long_gone.cpython-313.pyc", "x"),
+                                 ("Core/__pycache__/old_but_mine.cpython-313.pyc", "x")] {
+                fs::create_dir_all(program.join(path).parent().unwrap()).unwrap();
+                fs::write(program.join(path), text).unwrap();
+            }
+            fs::create_dir(program.join("Core/empty of the user")).unwrap();
+            LEFT.set(moment);
+            let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply(&program, &release, DESCRIPTION, &list, &stage, &mut |_| Ok(()))));
+            LEFT.set(-1);
+            assert_eq!(cut.is_err(), moment > 0);
+            resume(&program).unwrap();
+            let now = tree(&program);
+            let caches: Vec<_> = now.keys().filter(|k| k.contains("__pycache__")).collect();
+            assert_eq!(caches, ["Core/__pycache__/app.cpython-313.pyc", "Core/__pycache__/old_but_mine.cpython-313.pyc"], "{moment}");
+            assert!(!program.join("Old/deep").exists() && program.join("Old/beside/b.txt").exists() && !program.join("Old/beside/a.txt").exists(), "{moment}");
+            assert!(program.join("Core/empty of the user").exists() && mine(&now) == 5 && !program.join(WORK).exists(), "{moment}");
+            clean(&program);
+        }
+        let _ = std::panic::take_hook();
+    }
+
+    /// The packages that Beta 2 and 2.0.1 had downloaded for themselves are of no use to anybody now.
+    #[test]
+    fn old_downloads_go_and_nothing_else() {
+        let data = folder("downloads").join("Data");
+        let updates = data.join("Updates");
+        let ours = ["AstroArchive2_Beta2.0.1_Windows_x64.zip", "AstroArchive2_Beta2.0.1_Windows_x64-0a1b2c3d.zip", ".update-0123456789abcdef0123456789abcdef.part",
+                    "stage-0123456789ab/apply_update.py", "stage-0123456789ab/python/python314.dll", "stage-0123456789ab/backup/start.pyw"];
+        let theirs = ["My frames.zip", "AstroArchive2_notes.txt", "stage-mine/a.fit", "stage-ba9876543210/a.fit"];
+        for name in ours.iter().chain(&theirs) {
+            fs::create_dir_all(updates.join(name).parent().unwrap()).unwrap();
+            fs::write(updates.join(name), "x").unwrap();
+        }
+        fs::write(data.join("catalog.sqlite3"), "mine").unwrap();
+        drop_downloads(&data);
+        assert_eq!(tree(&updates).into_keys().collect::<BTreeSet<_>>(), theirs.iter().map(|n| n.to_string()).collect());
+        for name in theirs {
+            fs::remove_file(updates.join(name)).unwrap();
+        }
+        for name in ["stage-mine", "stage-ba9876543210"] {
+            fs::remove_dir(updates.join(name)).unwrap();
+        }
+        fs::write(updates.join(ours[0]), "x").unwrap();
+        drop_downloads(&data);
+        assert!(!updates.exists() && data.join("catalog.sqlite3").exists()); // the empty folder too
+        drop_downloads(&data); // and nothing to do
+        // through a link nothing is deleted
+        let elsewhere = data.parent().unwrap().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join(ours[0]), "x").unwrap();
+        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&updates).arg(&elsewhere).output().unwrap().status.success());
+        drop_downloads(&data);
+        assert!(elsewhere.join(ours[0]).exists());
+        fs::remove_dir(&updates).unwrap(); // the link itself
+        fs::remove_dir_all(data.parent().unwrap()).unwrap();
     }
 
     #[test]

@@ -264,7 +264,7 @@ def packages(setup, key, earlier):
     changes['start.pyw'] = apart + changes['start.pyw']
     changes['Tools/AstroArchiveSetup.exe'] = setup.read_bytes()
     changes['Tools/apply_update.py'] = (ROOT / 'Tools/apply_update.py').read_bytes()
-    first, second = (Server.folder / f'AstroArchive2_Beta{n}_Windows_x64.zip' for n in ('2.1', '2.2'))
+    first, second = (Server.folder / f'AstroArchive2_Beta{n}.package' for n in ('2.1', '2.2'))
     pack(earlier, first, 'beta2.1', '2027-01-05T10:00:00+00:00', changes)
     pack(first, second, 'beta2.2', '2027-02-05T10:00:00+00:00', {'README.md': b'2.2', 'Core/history.py': changes['Core/history.py'] + b'\n# 2.2\n', 'docs/NEW.md': b'new'})
     news = Server.folder / 'news.json'
@@ -274,9 +274,12 @@ def packages(setup, key, earlier):
 
 
 def publish(*numbers):
-    Server.releases = [dict(tag_name=f'beta{n}', draft=False, published_at=p, assets=[
-        dict(name=f'AstroArchive2_Beta{n}_Windows_x64{end}', browser_download_url=f'{address}/AstroArchive2_Beta{n}_Windows_x64{end}') for end in ('.zip', '.files')])
-        for n, p in (('2.1', '2027-01-05T10:00:00Z'), ('2.2', '2027-02-05T10:00:00Z')) if n in numbers]
+    """As on GitHub: people see a release with the installer alone; the files of the program are in another one."""
+    def release(tag, when, *names):
+        return dict(tag_name=tag, draft=False, published_at=when, assets=[dict(name=n, browser_download_url=f'{address}/{n}') for n in names])
+    Server.releases = [r for n, month in (('2.2', '02'), ('2.1', '01')) if n in numbers for r in (
+        release(f'beta{n}', f'2027-{month}-05T10:05:00Z', 'AstroArchiveSetup.exe'),
+        release(f'files-{n}', f'2027-{month}-05T10:00:00Z', f'AstroArchive2_Beta{n}.package', f'AstroArchive2_Beta{n}.files'))]
 
 
 # --- what is on the disk and in the registry ------------------------------------------------------
@@ -287,14 +290,15 @@ def sums(folder, names):
 
 
 def wrong(place, number):
-    """The files that are not as in the package; pythons' own .pyc do not count."""
-    with zipfile.ZipFile(Server.folder / f'AstroArchive2_Beta{number}_Windows_x64.zip') as package:
+    """The files that are not as in the package; what Python made of a module counts only when the module is gone."""
+    with zipfile.ZipFile(Server.folder / f'AstroArchive2_Beta{number}.package') as package:
         names = {i.filename.partition('/')[2]: i.CRC for i in package.infolist()}
     def differs(name):
         return not (place / name).is_file() or zlib.crc32((place / name).read_bytes()) != names[name]
     with ThreadPoolExecutor(4) as pool:
         bad = [name for name, other in zip(names, pool.map(differs, names)) if other]
-    here = {p.relative_to(place).as_posix() for p in place.rglob('*') if p.is_file() and p.suffix != '.pyc'}
+    made = lambda p: p.parent.name == '__pycache__' and (p.parent.parent / (p.name.partition('.cpython-')[0] + '.py')).is_file()
+    here = {p.relative_to(place).as_posix() for p in place.rglob('*') if p.is_file() and not made(p)}
     kept = ('Data/', 'Archives/', 'Plugins/', 'Changed files/')
     more = [x for x in here if x not in names and not x.startswith(kept) and x not in ('home.json', '.runtime/release.files', 'data-location.json')]
     return bad + more
@@ -382,6 +386,12 @@ def update():
         (place / name).parent.mkdir(parents=True, exist_ok=True)
         (place / name).write_bytes(data)
     mine = sums(place, ['Data', 'Archives', 'Plugins'])
+    # as after some use: Python's own files, and what its own updating had left
+    subprocess.run([place / '.runtime/python/python.exe', '-m', 'compileall', '-q', 'Backend', 'Core', 'Interface'], cwd=place, check=True, creationflags=0x08000000)
+    stale = [p for name in ('Backend/Foundation', 'Interface') for p in (place / name / '__pycache__').glob('*.pyc') if p.name.partition('.')[0] in ('updates', 'update_download', 'tool_window')]
+    for name in ('AstroArchive2_Beta2.0.1_Windows_x64.zip', 'stage-0123456789ab/apply_update.py', 'stage-0123456789ab/python/python.exe'):
+        (place / 'Data/Updates' / name).parent.mkdir(parents=True, exist_ok=True)
+        (place / 'Data/Updates' / name).write_bytes(b'x')
 
     publish('2.1')
     setup = start()
@@ -395,6 +405,8 @@ def update():
     setup.press(UPDATE)
     setup.ready(OPEN, 300)
     exact('обновяване: файловете са точно новите, излишните ги няма', place, '2.1')
+    check('обновяване: няма компилирани копия на махнатите модули', len(stale) == 3 and not any(p.exists() for p in stale), stale)
+    check('обновяване: старите изтеглени пакети ги няма', not (place / 'Data/Updates').exists())
     check(f'обновяване: изтеглени са {Server.taken / 1e6:.1f} MB, не целият пакет', 0 < Server.taken < 40e6, Server.taken)
     check('обновяване: данните, архивите и плъгините са непокътнати', sums(place, ['Data', 'Archives', 'Plugins']) == mine)
     check('обновяване: Windows знае за програмата', value('User', UNINSTALL, 'DisplayVersion') == 'Beta 2.1' and value('User', UNINSTALL, 'InstallLocation') == str(place), value('User', UNINSTALL, 'DisplayVersion'))
@@ -467,7 +479,7 @@ def install():
     serve(server.server_address[1])
     setup.press(RETRY)
     until(lambda: (place / '.update/new').is_dir() and len(list((place / '.update/new').iterdir())) > 2, 90)
-    whole = (Server.folder / 'AstroArchive2_Beta2.1_Windows_x64.zip').stat().st_size
+    whole = (Server.folder / 'AstroArchive2_Beta2.1.package').stat().st_size
     check(f'нова: изтеглянето продължава, не започва отначало ({first / 1e6:.0f} + {Server.taken / 1e6:.0f} от {whole / 1e6:.0f} MB)', Server.taken < whole - first / 2)
     setup.ready(OPEN, 300)
     exact('нова: файловете са точно тези от пакета', place, '2.1')
@@ -584,7 +596,7 @@ if __name__ == '__main__':
             Server.folder = Path(sys.argv[4]).resolve()
             Server.folder.mkdir(exist_ok=True)
             (folder / 'web/where').write_text(str(Server.folder), encoding='utf-8')
-        if not (Server.folder / 'AstroArchive2_Beta2.2_Windows_x64.files').is_file():
+        if not (Server.folder / 'AstroArchive2_Beta2.2.files').is_file():
             packages(exe, key, earlier)
         print(f'{time.monotonic() - began:4.0f} s  пакетите са готови')
         parts = {name: hidden(name, folder) for name in sys.argv[5:] or ('update', 'install')}

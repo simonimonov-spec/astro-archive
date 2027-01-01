@@ -296,6 +296,7 @@ fn place(kind: Kind, program: &Path, stage: &Path, places: &Places, admin: bool,
 fn after(job: &Job, link: &Link) {
     if job.kind != Kind::Remove {
         system::remember(&job.place);
+        apply::drop_downloads(&system::home(&job.place).join("Data"));
         if job.kind == Kind::Install {
             system::make_links(&job.place, job.shortcut);
         }

@@ -12,11 +12,11 @@ Astro Archive подрежда и пази астрономическите сн
 
 **От Beta 2 или Beta 2.0.1:** затвори програмата, запази резервно копие на важните си данни и пусни инсталатора. Той намира разопакованата папка и я обновява на място. `Repair-AstroArchive.cmd` вече не е нужен за това.
 
-**Предупреждение от Windows или антивирусна.** Файлът няма платен подпис, затова Windows може да покаже „Неизвестен издател“, а антивирусната програма да го спре. Изтегляй го само от тази страница и сравни сумата му с `SHA256SUMS.txt`.
+**Предупреждение от Windows или антивирусна.** Файлът няма платен подпис, затова Windows може да покаже „Неизвестен издател“, а антивирусната програма да го спре. Изтегляй го само от тази страница и сравни сумата му (SHA-256) с тази в описанието на изданието.
 
-**Без инсталатор:** изтегли `AstroArchive2_Beta2.1.1_Windows_x64.zip`, разархивирай го в папка, в която можеш да пишеш, и стартирай `Astro Archive Beta 2.cmd`.
+За теглене е само инсталаторът. „Source code“ се добавя от GitHub и не е готова програма. Инсталаторът маха и файловете от по-старите версии, които вече не трябват.
 
-Python и библиотеките са вътре в пакета (`.runtime`). Изисква Windows 10 (1809) или 11, 64 бита. Плъгините се добавят отделно от „Настройки › Плъгини“.
+Python и библиотеките идват с програмата (`.runtime`). Изисква Windows 10 (1809) или 11, 64 бита. Плъгините се добавят отделно от „Настройки › Плъгини“.
 
 ## Новото в Beta 2.1.1
 
@@ -47,7 +47,7 @@ Python и библиотеките са вътре в пакета (`.runtime`).
 
 ## English
 
-Astro Archive is a file manager for astronomical images with its own Qt window and a Rust engine. Download `AstroArchiveSetup.exe` from Releases and start it: it installs, updates, repairs and removes the program, downloads only the files that differ and leaves the catalogue, the archives, the settings and the plugins alone. Beta 2 and 2.0.1 are found and updated in place. The file has no paid signature, so Windows or an antivirus may warn about it; compare it with `SHA256SUMS.txt`. Without the installer: unpack the Windows ZIP and start `Astro Archive Beta 2.cmd`.
+Astro Archive is a file manager for astronomical images with its own Qt window and a Rust engine. Download `AstroArchiveSetup.exe` from Releases and start it: it installs, updates, repairs and removes the program, downloads only the files that differ and leaves the catalogue, the archives, the settings and the plugins alone. Beta 2 and 2.0.1 are found and updated in place. The file has no paid signature, so Windows or an antivirus may warn about it; compare its SHA-256 with the one in the description of the release. The installer is the only download; “Source code” is added by GitHub and is not a ready program.
 
 Beta 2.1.1 fixes plugin downloads that stopped with “certificate has expired” on some computers: Windows itself now checks the certificates.
 

@@ -1,10 +1,11 @@
-"""Describe a release ZIP for the installer (Rust/Installer): its files, what it needs, what is new; signed.
+"""Describe the package of a release for the installer (Rust/Installer): its files, what it needs, what is new; signed.
 
     python Tools/describe_release.py key <private.pem>            once: the project's key; keep a copy of the file
-    python Tools/describe_release.py describe <release.zip> <private.pem> <news.json> [earlier .zip or .files ...]
+    python Tools/describe_release.py describe <release.package> <private.pem> <news.json> [earlier .zip or .files ...]
 
 news.json: {"bg": ["…"], "en": ["…"]}. The earlier releases tell which files are no longer used.
-The result, <release>.files, is uploaded beside the ZIP. The private key never goes to GitHub.
+The package is a ZIP. It and the result, <release>.files, go on GitHub together, in a release of their own (tag files-…),
+published before the one with AstroArchiveSetup.exe: that one alone is for people. The private key never goes to GitHub.
 """
 import hashlib
 import json
