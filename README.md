@@ -10,7 +10,7 @@ Astro Archive подрежда и пази астрономическите сн
 
 При обновяване се изтеглят само различните файлове. Каталогът, архивите, настройките и плъгините остават, нищо не се внася наново. Програмата се маха от инсталатора или от Windows „Настройки → Приложения“.
 
-**От Beta 2 или Beta 2.0.1:** затвори програмата, запази резервно копие на важните си данни и пусни инсталатора. Той намира разопакованата папка и я обновява на място. `Repair-AstroArchive.cmd` вече не е нужен за това.
+**От Beta 2 или Beta 2.0.1:** собственото им обновяване вече не изтегля новата версия. Изтегли инсталатора, затвори програмата, запази резервно копие на важните си данни и го пусни. Той намира разопакованата папка и я обновява на място. `Repair-AstroArchive.cmd` вече не е нужен за това.
 
 **Предупреждение от Windows или антивирусна.** Файлът няма платен подпис, затова Windows може да покаже „Неизвестен издател“, а антивирусната програма да го спре. Изтегляй го само от тази страница и сравни сумата му (SHA-256) с тази в описанието на изданието.
 
@@ -47,7 +47,7 @@ Python и библиотеките идват с програмата (`.runtime
 
 ## English
 
-Astro Archive is a file manager for astronomical images with its own Qt window and a Rust engine. Download `AstroArchiveSetup.exe` from Releases and start it: it installs, updates, repairs and removes the program, downloads only the files that differ and leaves the catalogue, the archives, the settings and the plugins alone. Beta 2 and 2.0.1 are found and updated in place. The file has no paid signature, so Windows or an antivirus may warn about it; compare its SHA-256 with the one in the description of the release. The installer is the only download; “Source code” is added by GitHub and is not a ready program.
+Astro Archive is a file manager for astronomical images with its own Qt window and a Rust engine. Download `AstroArchiveSetup.exe` from Releases and start it: it installs, updates, repairs and removes the program, downloads only the files that differ and leaves the catalogue, the archives, the settings and the plugins alone. Beta 2 and 2.0.1 no longer download a new version by themselves: start the installer, it finds them and updates them in place. The file has no paid signature, so Windows or an antivirus may warn about it; compare its SHA-256 with the one in the description of the release. The installer is the only download; “Source code” is added by GitHub and is not a ready program.
 
 Beta 2.1.1 fixes plugin downloads that stopped with “certificate has expired” on some computers: Windows itself now checks the certificates.
 
