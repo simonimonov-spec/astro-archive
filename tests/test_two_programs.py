@@ -11,6 +11,8 @@ class NoWindow:
 
 
 sys.meta_path.insert(0, NoWindow())
+import numpy as np
+from astropy.io import fits
 from tests.support import NAME, Program, frame, join, until
 
 
@@ -42,6 +44,39 @@ class Two(unittest.TestCase):
         row = self.rows()[0]
         there = self.host.catalog.query(dict(archive='frames'))[0]
         self.assertEqual(self.guest.catalog.path(row['id']).read_bytes(), self.host.catalog.path(there['id']).read_bytes())
+
+    def test_2a_a_small_copy_comes_first(self):
+        foreign, plugin = self.guest.catalog.foreign, self.guest.plugin
+        row = next(r for r in self.rows() if not foreign.here(r))
+        plugin.pace.clear()  # on this computer the file itself is as quick
+        small = self.guest.catalog.glance(row['id'])
+        whole = next(r for r in self.host.catalog.query() if r['relative'] == row['relative'])
+        with fits.open(small) as a, fits.open(self.host.catalog.path(whole['id'])) as b:
+            self.assertEqual((a[0].data.shape, a[0].header['OBJECT']), ((300, 450), 'M 45'))
+            mean = b[0].data.astype(float).reshape(300, 2, 450, 2).mean((1, 3))
+            noise = 8 / 2  # of frame(), in the mean of 4 pixels
+            self.assertLessEqual(abs(a[0].data - mean).max(), noise / 4 + .5)  # whole numbers, and then steps of at most half the noise
+            for found in (np.min, np.median, np.max):  # the brightness is of its own pixels
+                self.assertAlmostEqual(found(a[1].data), found(b[0].data), delta=.5)
+        small.unlink()
+        self.assertFalse(foreign.here(row))
+        real, asked = plugin.request, []
+        def older(do, *a, **k):
+            asked.append(do)
+            raise type(plugin).glance.__globals__['Trouble']('Непозната заявка.', 'protocol')
+        plugin.request = older
+        try:
+            self.assertIsNone(self.guest.catalog.glance(row['id']))
+            self.assertIsNone(self.guest.catalog.glance(row['id']))
+            self.assertEqual(asked, ['glance'])  # a plugin that does not know it is not asked every time
+            plugin.plain.clear()
+            plugin.pace[next(iter(plugin.sources))] = 1e9
+            self.assertIsNone(self.guest.catalog.glance(row['id']))
+            self.assertEqual(asked, ['glance'])  # nor on a quick line
+        finally:
+            plugin.request = real
+            plugin.pace.clear()
+        self.assertEqual(list((foreign.home / 'Glance').iterdir()), [])
 
     def test_3_quality_of_all(self):
         app = self.guest.app
@@ -193,12 +228,47 @@ class Two(unittest.TestCase):
             net.networks = real
         self.guest.plugin.look_now({})
 
+    def test_8_the_disks_of_the_copies(self):
+        from Backend.Archive import foreign
+        here, disk = self.guest.catalog.foreign, Path(self.folder.name) / 'X'
+        disk.mkdir()
+        drives, place = foreign.drives, foreign.Foreign.folder_of
+        foreign.drives = lambda: {'X:': 10**12}
+        foreign.Foreign.folder_of = lambda self, drive: disk / foreign.TEMP if drive else place(self, drive)
+        try:
+            self.guest.press('disk-0', '50')
+            self.assertEqual((here.disks, [o['value'] for o in self.guest.panel()['add']['options']]), ([('', 50 * 10**9)], ['', 'X:']))
+            self.guest.press('add', 'X:')
+            self.assertEqual(here.disks, [('', 50 * 10**9), ('X:', 100 * 10**9)])
+            self.assertNotIn('add', self.guest.panel())
+            self.guest.press('down-0')
+            self.assertEqual(here.disks, [('X:', 100 * 10**9), ('', 50 * 10**9)])
+            self.assertTrue(self.guest.panel()['up-0']['disabled'] and self.guest.panel()['down-1']['disabled'])
+            self.guest.catalog.foreign.clear([r['id'] for r in self.rows()])
+            self.assertTrue(self.guest.catalog.path(self.rows()[0]['id']).is_relative_to(disk))
+            self.assertEqual(self.guest.plugin.ctx.settings()['disks'], [['X:', 100], ['', 50]])
+            self.guest.press('off-0')
+            self.assertEqual((here.disks, [*disk.iterdir()]), ([('', 50 * 10**9)], []))
+            self.guest.press('together', True)
+            self.assertEqual(self.guest.catalog.joint.names()[self.archive], self.host.plugin.options['name'])
+            self.assertTrue(self.guest.catalog.joint.on)
+            self.guest.press('together', False)
+            self.assertFalse(self.guest.catalog.joint.on)
+        finally:
+            foreign.drives, foreign.Foreign.folder_of = drives, place
+
+    def test_8_saved_settings(self):
+        clean = sys.modules[type(self.guest.plugin).__module__].clean
+        self.assertEqual(clean(dict(room=50))['disks'], [['', 50]])  # from V-3.0
+        self.assertEqual(clean({})['disks'], [['', 20]])
+        self.assertEqual(clean(dict(disks=[['D:', 200], ['', 7], ['../x', 20], 5]))['disks'], [['D:', 200], ['', 20]])
+        self.assertFalse(clean({})['together'])
+
     def test_9_removed_by_the_owner(self):
         ident = self.host.panel()['allowed']['items'][0]['id']
         self.host.press('allowed', item=ident)
-        self.guest.catalog.foreign.limit = 0
-        self.guest.catalog.foreign.make_room(0)
-        self.guest.catalog.foreign.limit = 10**9
+        self.guest.catalog.foreign.keep_on([('', 0)])
+        self.guest.catalog.foreign.keep_on([('', 10**9)])
         with self.assertRaises(OSError):
             self.guest.catalog.path(self.rows()[0]['id'])
         source = self.guest.panel()['sources']['items'][0]['id']

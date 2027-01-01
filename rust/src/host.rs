@@ -3,7 +3,7 @@
 use crate::files::{self, Key, Part};
 use crate::identity::{Id, Identity, fingerprint};
 use crate::wire::{BLOCK, DATA, FAULT, JSON, PUT, Timed, read_frame, write_frame};
-use crate::{Fault, Res, clean, code, disk, fault, hex, key, rice, text, unhex};
+use crate::{Fault, Res, clean, code, disk, fault, glance, hex, key, rice, text, unhex};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -202,15 +202,15 @@ impl Shared {
     fn serve(&self, line: &mut Line, id: Id) -> Res<()> {
         line.sock.settle(IDLE)?;
         let sent = match self.state.lock().unwrap().peers.get(&id) { Some(peer) => peer.sent.clone(), None => return Ok(()) };
-        let (mut body, mut block, mut packer) = (Vec::new(), Vec::new(), Packer::default());
+        let (mut body, mut block, mut other, mut packer) = (Vec::new(), Vec::new(), Vec::new(), Packer::default());
         loop {
             let limit = if self.writable.load(Relaxed) { BLOCK + 256 } else { 64 << 10 };
             read_frame(line, limit, &mut body)?;
             let answer = match body[0] {
-                DATA => match self.block(&body[1..], &mut block) {
-                    Ok(()) => {
+                DATA => match self.block(&body[1..], &mut block, packer.wanted().then_some(&mut other)) {
+                    Ok(steps) => {
                         let hash = blake3::hash(&block);
-                        let (codec, data) = packer.encode(&block);
+                        let (codec, data) = packer.encode(&block, steps, Some(&other));
                         let mut head = [0; 34];
                         head[0] = DATA; head[1] = codec; head[2..].copy_from_slice(hash.as_bytes());
                         let begun = Instant::now();
@@ -225,6 +225,7 @@ impl Shared {
                 JSON => {
                     let request: Value = serde_json::from_slice(&body[1..]).map_err(|_| fault("protocol", ""))?;
                     if request["do"] == "catalog" { self.catalog(line, &request)?; continue; }
+                    if request["do"] == "glance" { self.glance(line, &request, &sent)?; continue; }
                     self.request(&request, id)
                 }
                 _ => return Err(fault("protocol", "")),
@@ -238,7 +239,7 @@ impl Shared {
                 let state = self.state.lock().unwrap();
                 let mut archives: Vec<_> = state.archives.iter().map(|(id, a)| json!({"id": id, "name": a.name, "kind": a.kind, "revision": a.revision, "files": a.files.len(), "bytes": a.bytes, "packed": a.blob.len()})).collect();
                 archives.sort_by_key(|a| a["id"].as_str().unwrap_or("").to_string());
-                Ok(json!({"name": self.name, "writable": self.writable.load(Relaxed), "archives": archives}))
+                Ok(json!({"name": self.name, "writable": self.writable.load(Relaxed), "archives": archives, "steps": true}))
             }
             "pair" => self.admit(request, id),
             "put" => self.put(request, id),
@@ -253,22 +254,46 @@ impl Shared {
         let from = request["from"].as_u64().unwrap_or(0).min(archive.blob.len() as u64) as usize;
         Ok(write_frame(line, &[DATA], &archive.blob[from..(from + BLOCK).min(archive.blob.len())])?)
     }
+    /// A small copy of a file, always packed: it is asked for when the line is slow.
+    fn glance(&self, line: &mut Line, request: &Value, sent: &AtomicU64) -> Res<()> {
+        let key = unhex(request["key"].as_str().unwrap_or("")).unwrap_or_default();
+        let (size, mtime) = (request["size"].as_u64().unwrap_or(0), request["mtime"].as_i64().unwrap_or(0));
+        let made = self.known(&key, size, mtime).and_then(|file| match glance::of(&file, size) {
+            Ok(Some(small)) if same(&file, size, mtime) => Ok(small),
+            _ => Err(fault("kind", "Този файл няма малко копие.")),
+        });
+        let small = match made { Ok(small) => small, Err(e) => return Ok(refuse(line, &e)?) };
+        let (codec, data) = rice::pack(&small, true, None).map_or((0, Cow::from(&small)), |(codec, packed)| (codec, packed.into()));
+        sent.fetch_add(data.len() as u64, Relaxed);
+        Ok(write_frame(line, &[&[DATA, codec][..], blake3::hash(&small).as_bytes(), &(small.len() as u32).to_le_bytes()].concat(), &data)?)
+    }
     /// Request: key, block, and the size and time the other side knows. It is read only while the file is still that one.
-    fn block(&self, request: &[u8], buffer: &mut Vec<u8>) -> Res<()> {
-        let request: &[u8; 36] = request.try_into().map_err(|_| fault("protocol", ""))?;
+    /// Since V-3.1 a byte more when that side knows all codecs (the answer here), and then the key and time of a frame of
+    /// the same size that it has: the same block of it goes into `other`, and nothing when that is not possible.
+    fn block(&self, request: &[u8], buffer: &mut Vec<u8>, other: Option<&mut Vec<u8>>) -> Res<bool> {
+        let (request, more) = request.split_first_chunk::<36>().filter(|(_, more)| [0, 1, 25].contains(&more.len())).ok_or_else(|| fault("protocol", ""))?;
         let key: Key = request[..16].try_into().unwrap();
         let block = u32::from_le_bytes(request[16..20].try_into().unwrap());
         let (size, mtime) = (u64::from_le_bytes(request[20..28].try_into().unwrap()), i64::from_le_bytes(request[28..].try_into().unwrap()));
-        let found = self.state.lock().unwrap().archives.values().find_map(|a| a.files.get(&key).map(|e| (e.clone(), a.root.clone())));
-        let (entry, root) = found.ok_or_else(|| fault("gone", "Файлът вече не е в споделения архив."))?;
-        let changed = || fault("changed", "Файлът е променен на другия компютър.");
-        if (entry.size, entry.mtime) != (size, mtime) { return Err(changed()); }
-        let same = |file: &File| file.metadata().is_ok_and(|now| now.is_file() && (now.len(), files::modified(&now)) == (size, mtime));
-        let file = self.file(&entry.path, root.as_deref())?;
-        if !same(&file) { return Err(changed()); }
+        let file = self.known(&key, size, mtime)?;
         files::read_block(&file, size, block, buffer).map_err(|_| fault("read", "Файлът не се чете на другия компютър."))?;
-        if !same(&file) { return Err(changed()); }
-        Ok(())
+        if !same(&file, size, mtime) { return Err(changed()); }
+        if let Some(other) = other {
+            let read = more.get(1..).and_then(|frame| frame.split_first_chunk::<16>()).and_then(|(key, time)| {
+                let file = self.known(key, size, i64::from_le_bytes(time.try_into().ok()?)).ok()?;
+                files::read_block(&file, size, block, other).ok()
+            });
+            if read.is_none() { other.clear(); }
+        }
+        Ok(!more.is_empty())
+    }
+    /// A file of a shared archive, while it is the one the other side knows.
+    fn known(&self, key: &Key, size: u64, mtime: i64) -> Res<Arc<File>> {
+        let found = self.state.lock().unwrap().archives.values().find_map(|a| a.files.get(key).map(|e| (e.clone(), a.root.clone())));
+        let (entry, root) = found.ok_or_else(|| fault("gone", "Файлът вече не е в споделения архив."))?;
+        if (entry.size, entry.mtime) != (size, mtime) { return Err(changed()); }
+        let file = self.file(&entry.path, root.as_deref())?;
+        if same(&file, size, mtime) { Ok(file) } else { Err(changed()) }
     }
     fn file(&self, path: &Path, root: Option<&Path>) -> Res<Arc<File>> {
         if let Some((file, used)) = self.open.lock().unwrap().get_mut(path) { *used = Instant::now(); return Ok(file.clone()); }
@@ -308,7 +333,7 @@ impl Shared {
         let (head, data) = body.split_at_checked(16 + 4 + 1 + 32).ok_or_else(|| fault("protocol", ""))?;
         let upload = self.upload(&head[..16], id)?;
         let (block, hash) = (u32::from_le_bytes(head[16..20].try_into().unwrap()), head[21..].try_into().unwrap());
-        let data = decode(head[20], data, files::length(upload.part.size, block), &hash)?;
+        let data = decode(head[20], data, files::length(upload.part.size, block), &hash, None)?;
         upload.part.write(block, &data, &hash).map_err(disk)?;
         Ok(())
     }
@@ -330,6 +355,9 @@ impl Shared {
     }
 }
 
+fn changed() -> Fault { fault("changed", "Файлът е променен на другия компютър.") }
+fn same(file: &File, size: u64, mtime: i64) -> bool { file.metadata().is_ok_and(|now| now.is_file() && (now.len(), files::modified(&now)) == (size, mtime)) }
+
 /// A name that stays inside its folder on Windows too.
 fn plain(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
@@ -340,30 +368,33 @@ fn plain(name: &str) -> bool {
 
 /// Compresses only while that brings a block to the other side sooner: on a slow line, for data that gets smaller.
 #[derive(Default)]
-pub struct Packer { count: u32, line: f64, speed: f64, ratio: f64 }
+pub struct Packer { count: u32, line: f64, speed: f64, ratio: f64 }  // line: seconds for a byte, so that one slow block counts more than one that only went into a buffer
 impl Packer {
-    pub fn encode<'a>(&mut self, block: &'a [u8]) -> (u8, Cow<'a, [u8]>) {
-        let look = self.count % 64 == 1;  // the line is known after the first block; look again now and then
+    /// Whether the next block will be packed. The first few too: nothing is known of the line yet, and a single frame is only a few blocks.
+    pub fn wanted(&self) -> bool { self.count < 4 || self.count % 64 == 0 || self.worth() }
+    /// `steps` and `other` as in rice::pack.
+    pub fn encode<'a>(&mut self, block: &'a [u8], steps: bool, other: Option<&[u8]>) -> (u8, Cow<'a, [u8]>) {
+        let wanted = self.wanted();
         self.count += 1;
-        if !look && !self.worth() { return (0, block.into()); }
+        if !wanted { return (0, block.into()); }
         let begun = Instant::now();
-        let packed = rice::pack(block);
+        let packed = rice::pack(block, steps, other);
         let speed = block.len() as f64 / begun.elapsed().as_secs_f64().max(1e-9);
         self.speed = if self.speed == 0.0 { speed } else { self.speed * 0.8 + speed * 0.2 };
-        self.ratio = packed.as_ref().map_or(1.0, |p| p.len() as f64 / block.len() as f64);
-        match packed { Some(packed) => (1, packed.into()), None => (0, block.into()) }
+        self.ratio = packed.as_ref().map_or(1.0, |(_, p)| p.len() as f64 / block.len() as f64);
+        match packed { Some((codec, packed)) => (codec, packed.into()), None => (0, block.into()) }
     }
     pub fn sent(&mut self, bytes: usize, time: Duration) {
-        let line = bytes as f64 / time.as_secs_f64().max(1e-9);
+        let line = time.as_secs_f64() / bytes.max(1) as f64;
         self.line = if self.line == 0.0 { line } else { self.line * 0.8 + line * 0.2 };
     }
     /// At least 10 % sooner: packing and sending the packed block against sending it as it is.
-    fn worth(&self) -> bool { self.speed > 0.0 && self.line > 0.0 && 1.0 / self.speed + self.ratio / self.line < 0.9 / self.line }
+    fn worth(&self) -> bool { self.speed > 0.0 && 1.0 / self.speed + self.ratio * self.line < 0.9 * self.line }
 }
 
 /// The block as it was at the other side, or a fault: never a damaged block.
-pub fn decode<'a>(codec: u8, data: &'a [u8], length: usize, hash: &[u8; 32]) -> Res<Cow<'a, [u8]>> {
-    let block = match codec { 0 => Some(Cow::from(data)), 1 => rice::unpack(data, length).map(Cow::from), _ => None };
+pub fn decode<'a>(codec: u8, data: &'a [u8], length: usize, hash: &[u8; 32], other: Option<&[u8]>) -> Res<Cow<'a, [u8]>> {
+    let block = if codec == 0 { Some(Cow::from(data)) } else { rice::unpack(codec, data, length, other).map(Cow::from) };
     block.filter(|b| b.len() == length && length > 0 && blake3::hash(b).as_bytes() == hash).ok_or_else(|| fault("damaged", "Получен е повреден блок."))
 }
 
@@ -377,8 +408,9 @@ mod tests {
         for (rate, wanted) in [(2e9, false), (2e6, true)] {
             let mut packer = Packer::default();
             let mut packed = 0;
+            for _ in 0..3 { packer.encode(&block, false, None); packer.sent(1 << 19, Duration::from_micros(50)); }  // only into the buffer of the connection
             for _ in 0..40 {
-                let (codec, data) = packer.encode(&block);
+                let (codec, data) = packer.encode(&block, false, None);
                 packed += codec as u32;
                 packer.sent(data.len(), Duration::from_secs_f64(data.len() as f64 / rate));
             }

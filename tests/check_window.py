@@ -125,6 +125,16 @@ def main(work, qt):
     guest.plugin.look_now({})
     until(lambda: 'ms' in guest.panel()['sources']['items'][0]['status'])
 
+    from Interface.archive_list import PLACE
+    guest.press('together', True)
+    panel.go('frames', deep)
+    wait(), panel.load(), wait()
+    places = [panel.text(e, PLACE['where']) for e in panel.rows if e.get('id')]
+    check('the switch shows both archives as one', panel.tree.topLevelItemCount() == 1 and sorted(set(places)) == ['Локален + Обсерватория', 'Обсерватория'] and len(places) == 12, places)
+    picture('together')
+    guest.press('together', False)
+    panel.load(), wait()
+    check('and apart again', panel.tree.topLevelItemCount() == 2 and not panel.joined)
     window.places.open_settings(NAME)
     wait()
     picture('guest-panel', window.settings_window)

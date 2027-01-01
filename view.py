@@ -24,6 +24,10 @@ def group(i, label, *children):
     return dict(type='group', id=i, label=label, children=list(children))
 
 
+def row(i, *children):
+    return dict(type='group', id=i, presentation='row', children=list(children))
+
+
 def size(count):
     return f'{count / 1e9:.1f} GB' if count >= 1e9 else f'{count / 1e6:.0f} MB'
 
@@ -83,8 +87,25 @@ def takes(c, o):
         items.append(dict(id=ident, label=source['name'], description=(' · '.join(about) or 'Не споделя архиви.')[:900], status=status, tone='warning' if state.get('problem') else 'success' if 'ms' in state else 'normal'))
     rows = [dict(type='input', id='code', label='Код от другия компютър', value='', placeholder='AA3-…', maxLength=200), button('connect', 'Свържи', 'connect', 'primary')]
     if items:
-        room = c.ctx.archives('share-room')
         rows += [dict(type='list', id='sources', label='Архивите им са в списъка с архиви', items=items, command='source', actionLabel='Премахни'),
-                 select('room', 'Място за временните кадри', str(o['room']), [(str(n), f'{n} GB') for n in c.ROOMS]),
-                 text('used', f'Сега тук: {room["files"]} кадъра, {size(room["used"])}. Най-старите се махат сами.')]
-    return group('take', 'Този компютър ползва', *rows)
+                 check('together', 'Показвай архивите им заедно с моите', o['together'], help='Всеки ред казва къде е: локален или на другия компютър. Файловете не се местят.')]
+    return group('take', 'Този компютър ползва', *rows, *(disks(c, o) if items else ()))
+
+
+def disks(c, o):
+    """Where the copies of their frames are kept: the first disk is filled first, up to its limit."""
+    now = c.ctx.archives('share-disks')
+    rows, last = [row('disks', text('h-disk', 'Диск'), text('h-free', 'Свободни'), text('h-used', 'Кадри тук'), text('h-room', 'Ползвай до'))], len(now['disks']) - 1
+    for n, (disk, (_, room)) in enumerate(zip(now['disks'], o['disks'])):
+        free, left = disk['free'], disk['limit'] - disk['used']
+        rows.append(row(f'row-{n}', text(f'name-{n}', f'{n + 1}. {disk["name"]}' + ('' if disk['drive'] else ' · с програмата')),
+                        text(f'free-{n}', 'не е свързан' if free is None else size(free), 'warning' if free is None or free < left else 'normal'),
+                        text(f'used-{n}', f'{disk["files"]} · {size(disk["used"])}'),
+                        select(f'disk-{n}', '', str(room), [(str(r), f'{r} GB' if r < 1000 else f'{r // 1000} TB') for r in c.ROOMS]),
+                        *([button(f'up-{n}', '↑', 'disk', disabled=not n, help='По-напред: пълни се по-рано'), button(f'down-{n}', '↓', 'disk', disabled=n == last, help='По-назад: пълни се по-късно'),
+                           button(f'off-{n}', '✕', 'disk', help='Не ползвай този диск')] if last else [])))
+    out = [text('disks-title', 'Къде се пазят кадрите от другите компютри'), *rows]
+    if now['others']:
+        out.append(select('add', '', '', [('', 'Добави диск…'), *((d['drive'], f'{d["drive"]} · свободни {size(d["free"])}') for d in now['others'])]))
+    return [*out, text('used', 'Пълни се първият, после следващият. Когато всички са пълни, най-старите се махат сами.' if last else 'Най-старите се махат сами.' if now['others'] else
+                       'Най-старите се махат сами. Друг диск на този компютър няма.')]

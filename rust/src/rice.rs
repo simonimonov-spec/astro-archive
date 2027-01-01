@@ -1,13 +1,64 @@
 //! Rice coding of 16-bit pixels, the method of FITS tile compression (Pence, Seaman, White 2009):
 //! the difference from the neighbour, in groups of 32 with the best parameter for each group.
 //! The neighbour is the pixel before, or the one before it on a Bayer sensor (same colour).
-//! A block needs nothing but itself, and what does not get smaller is sent as it is.
+//!
+//! Many cameras do not use all 65536 values: a 12-bit one gives only every 16th. Then the difference is counted in
+//! possible values, not in units (histogram packing, Pinho 2002). A Seestar S50 gives every 16th too, but takes the mean
+//! of its dark frames away, so each pixel has a remainder of its own, the same in all frames made with these darks.
+//! Another such frame tells the remainders: of the 16 bits 4 are known, and are not sent.
+//! What does not get smaller is sent as it is, and a group with any other value is coded in the ordinary way.
 const GROUP: usize = 32;
 const RAW: u32 = 15;  // group of plain 16-bit values
+pub const PLAIN: u8 = 1;  // the codec of a block: ordinary differences
+pub const OWN: u8 = 2;    // counted in the values this block has
+pub const SHARED: u8 = 3; // counted in the values that the other frame allows for each pixel
 
-#[inline] fn sample(data: &[u8], i: usize) -> u16 { u16::from_be_bytes([data[2 * i], data[2 * i + 1]]) }
-#[inline] fn fold(difference: u16) -> u16 { let d = difference as i16; ((d << 1) ^ (d >> 15)) as u16 }
-#[inline] fn unfold(value: u16) -> u16 { (value >> 1) ^ (value & 1).wrapping_neg() }
+/// A pixel as FITS means it, so that neighbouring values are neighbouring numbers.
+#[inline] fn sample(data: &[u8], i: usize) -> u16 { u16::from_be_bytes([data[2 * i], data[2 * i + 1]]) ^ 0x8000 }
+#[inline] fn fold(difference: i32) -> u32 { ((difference << 1) ^ (difference >> 31)) as u32 }
+#[inline] fn unfold(value: u32) -> i32 { (value >> 1) as i32 ^ -((value & 1) as i32) }
+
+/// The values that pixel `i` can have, in their order.
+trait Steps {
+    const SOME: bool = true;  // false: all
+    fn has(&self, i: usize, value: u16) -> bool;
+    /// The number of a value it has, and the number of the nearest one to any value.
+    fn number(&self, i: usize, value: u16) -> i32;
+    fn near(&self, i: usize, value: u16) -> i32;
+    fn value(&self, i: usize, number: i32) -> Option<u16>;
+}
+struct All;
+impl Steps for All {
+    const SOME: bool = false;
+    fn has(&self, _: usize, _: u16) -> bool { false }
+    fn number(&self, _: usize, value: u16) -> i32 { value as i32 }
+    fn near(&self, _: usize, value: u16) -> i32 { value as i32 }
+    fn value(&self, _: usize, number: i32) -> Option<u16> { number.try_into().ok() }
+}
+/// Every value whose remainder by 16 is in `mask`.
+struct Own { mask: u16, numbers: Vec<u16>, values: Vec<u16> }
+impl Own {
+    fn new(mask: u16) -> Self {
+        let (mut numbers, mut values) = (Vec::with_capacity(1 << 16), Vec::with_capacity(1 << 16));
+        for value in 0..=u16::MAX { numbers.push(values.len() as u16); if mask >> (value & 15) & 1 == 1 { values.push(value); } }
+        Self { mask, numbers, values }
+    }
+}
+impl Steps for Own {
+    #[inline] fn has(&self, _: usize, value: u16) -> bool { self.mask >> (value & 15) & 1 == 1 }
+    #[inline] fn number(&self, _: usize, value: u16) -> i32 { self.numbers[value as usize] as i32 }
+    #[inline] fn near(&self, _: usize, value: u16) -> i32 { self.numbers[value as usize] as i32 }
+    #[inline] fn value(&self, _: usize, number: i32) -> Option<u16> { self.values.get(usize::try_from(number).ok()?).copied() }
+}
+/// Every 16th value, counted from that of the same pixel in another frame.
+struct Shared<'a>(&'a [u8]);
+impl Shared<'_> { #[inline] fn rest(&self, i: usize) -> i32 { (self.0[2 * i + 1] & 15) as i32 } }
+impl Steps for Shared<'_> {
+    #[inline] fn has(&self, i: usize, value: u16) -> bool { (value & 15) as i32 == self.rest(i) }
+    #[inline] fn number(&self, _: usize, value: u16) -> i32 { value as i32 >> 4 }
+    #[inline] fn near(&self, i: usize, value: u16) -> i32 { (value as i32 + 8 - self.rest(i)) >> 4 }
+    #[inline] fn value(&self, i: usize, number: i32) -> Option<u16> { number.checked_mul(16)?.checked_add(self.rest(i))?.try_into().ok() }
+}
 
 struct Bits<'a> { out: &'a mut Vec<u8>, held: u64, count: u32 }
 impl Bits<'_> {
@@ -28,43 +79,67 @@ fn distance(data: &[u8], n: usize) -> usize {
         let from = 2 + part * (n - 2) / 16;
         for i in from..(from + 256).min(n) {
             let now = sample(data, i);
-            one += fold(now.wrapping_sub(sample(data, i - 1))) as u64;
-            two += fold(now.wrapping_sub(sample(data, i - 2))) as u64;
+            one += now.abs_diff(sample(data, i - 1)) as u64;
+            two += now.abs_diff(sample(data, i - 2)) as u64;
         }
     }
     if two < one { 2 } else { 1 }
 }
 
-/// The packed block, or None when it would keep over 95 % of its size.
-pub fn pack(data: &[u8]) -> Option<Vec<u8>> {
+/// Which codec saves most, seen in the same places, and for OWN the remainders by 16 that the block has.
+fn codec(data: &[u8], n: usize, other: Option<&[u8]>) -> (u8, u16) {
+    let places = || (0..16).flat_map(|part| { let from = part * (n - 256) / 16; (from..from + 256).step_by(GROUP).map(|at| at..at + GROUP) });
+    let mut counts = [0u32; 16];
+    for i in places().flatten() { counts[(sample(data, i) & 15) as usize] += 1; }
+    let mask = (0..16).filter(|r| counts[*r] >= 64).fold(0u16, |mask, r| mask | 1 << r);  // at least one of 64 pixels
+    let share = |has: &dyn Fn(usize) -> bool| places().filter(|group| group.clone().all(has)).count() as f64 / 128.0;
+    let own = (16.0 / mask.count_ones().max(1) as f64).log2() * share(&|i| mask >> (sample(data, i) & 15) & 1 == 1);
+    let shared = other.map_or(0.0, |other| 4.0 * share(&|i| Shared(other).has(i, sample(data, i))));
+    if shared > own.max(0.1) { (SHARED, 0) } else if own > 0.1 { (OWN, mask) } else { (PLAIN, 0) }
+}
+
+/// The codec and the packed block, or None when it would keep over 95 % of its size. `steps`: the other side knows
+/// all codecs. `other`: the same block of another frame, which the other side has.
+pub fn pack(data: &[u8], steps: bool, other: Option<&[u8]>) -> Option<(u8, Vec<u8>)> {
     let n = data.len() / 2;
     if n < 4096 { return None; }
-    let limit = data.len() / 100 * 95;
-    let step = distance(data, n);
-    let mut out = Vec::with_capacity(limit + 4 * GROUP);
-    out.push(step as u8);
+    let other = other.filter(|other| other.len() == data.len());
+    let (codec, mask) = if steps { codec(data, n, other) } else { (PLAIN, 0) };
+    let mut out = Vec::with_capacity(data.len() + 4 * GROUP);
+    out.push(distance(data, n) as u8);
+    let packed = match codec {
+        OWN => { out.extend(mask.to_le_bytes()); write(data, &Own::new(mask), out) }
+        SHARED => write(data, &Shared(other?), out),
+        _ => write(data, &All, out),
+    };
+    packed.map(|packed| (codec, packed))
+}
+fn write<S: Steps>(data: &[u8], steps: &S, mut out: Vec<u8>) -> Option<Vec<u8>> {
+    let (n, step, limit) = (data.len() / 2, out[0] as usize, data.len() / 100 * 95);
     let mut bits = Bits { out: &mut out, held: 0, count: 0 };
-    let mut values = [0u16; GROUP];
+    let mut values = [0u32; GROUP];
     let mut start = 0;
     while start < n {
         let size = GROUP.min(n - start);
+        let some = S::SOME && (start..start + size).all(|i| steps.has(i, sample(data, i)));
+        if S::SOME { bits.put(some as u32, 1); }
         let mut sum = 0u32;
         for (j, value) in values[..size].iter_mut().enumerate() {
             let i = start + j;
-            let before = if i >= step { sample(data, i - step) } else { 0 };
-            *value = fold(sample(data, i).wrapping_sub(before));
-            sum += *value as u32;
+            let (now, before) = (sample(data, i), if i >= step { sample(data, i - step) } else { 0x8000 });
+            *value = fold(if some { steps.number(i, now) - steps.near(i, before) } else { now.wrapping_sub(before) as i16 as i32 });
+            sum += *value;
         }
         let mean = sum / size as u32;
         let k = (32 - mean.leading_zeros()).saturating_sub(1).min(14);
-        let cost = values[..size].iter().map(|v| (*v as u32) >> k).sum::<u32>() + size as u32 * (k + 1);
+        let cost = values[..size].iter().map(|v| v >> k).sum::<u32>() + size as u32 * (k + 1);
         if cost >= size as u32 * 16 {
             bits.put(RAW, 4);
-            for i in start..start + size { bits.put(sample(data, i) as u32, 16); }
+            for i in start..start + size { bits.put((sample(data, i) ^ 0x8000) as u32, 16); }
         } else {
             bits.put(k, 4);
             for value in &values[..size] {
-                let (mut high, low) = (*value as u32 >> k, *value as u32 & ((1 << k) - 1));
+                let (mut high, low) = (value >> k, value & ((1 << k) - 1));
                 while high >= 16 { bits.put(0, 16); high -= 16; }
                 bits.put(1 << k | low, high + 1 + k);  // zeros, a one, the low bits: at most 30
             }
@@ -109,27 +184,38 @@ impl Source<'_> {
     }
 }
 
-/// The block of `length` bytes, or None for damaged data.
-pub fn unpack(packed: &[u8], length: usize) -> Option<Vec<u8>> {
-    let n = length / 2;
+/// The block of `length` bytes, or None for damaged data. `other`: the block that SHARED was made with.
+pub fn unpack(codec: u8, packed: &[u8], length: usize, other: Option<&[u8]>) -> Option<Vec<u8>> {
     let (step, body) = packed.split_first()?;
     let step = *step as usize;
     if !(1..=2).contains(&step) { return None; }
+    match codec {
+        PLAIN => read(body, length, step, &All),
+        OWN => { let (mask, body) = body.split_first_chunk()?; read(body, length, step, &Own::new(u16::from_le_bytes(*mask))) }
+        SHARED => read(body, length, step, &Shared(other.filter(|other| other.len() == length)?)),
+        _ => None,
+    }
+}
+fn read<S: Steps>(body: &[u8], length: usize, step: usize, steps: &S) -> Option<Vec<u8>> {
+    let n = length / 2;
     let (body, odd) = if length % 2 == 1 { let (last, body) = body.split_last()?; (body, Some(*last)) } else { (body, None) };
     let mut source = Source { data: body, at: 0, held: 0, count: 0 };
     let mut out = vec![0u8; length];
-    let (mut last, mut start) = ([0u16; 2], 0);  // last[i % step]: the neighbour of pixel i
+    let (mut last, mut start) = ([0x8000u16; 2], 0);  // last[i % step]: the neighbour of pixel i
     while start < n {
         let size = GROUP.min(n - start);
+        let some = S::SOME && source.take(1)? == 1;
         let k = source.take(4)?;
         for i in start..start + size {
-            let value = if k == RAW { source.take(16)? as u16 } else {
+            let before = last[i % step];
+            let value = if k == RAW { source.take(16)? as u16 ^ 0x8000 } else {
                 let high = source.zeros()?;
                 let folded = high.checked_shl(k).filter(|v| v >> k == high)? | source.take(k)?;
-                last[i % step].wrapping_add(unfold(u16::try_from(folded).ok()?))
+                if some { steps.value(i, steps.near(i, before).checked_add(unfold(folded))?)? }
+                else { before.wrapping_add(unfold(u16::try_from(folded).ok()? as u32) as u16) }
             };
             last[i % step] = value;
-            out[2 * i..2 * i + 2].copy_from_slice(&value.to_be_bytes());
+            out[2 * i..2 * i + 2].copy_from_slice(&(value ^ 0x8000).to_be_bytes());
         }
         start += size;
     }
@@ -164,26 +250,57 @@ pub mod tests {
         let noise: Vec<u8> = (0..1 << 16).map(|_| random.next() as u8).collect();
         for (name, data, smaller) in [("sky", sky(1 << 20, 3), true), ("odd", sky(99_999, 4), true), ("constant", constant, true),
                                       ("jumps", jumps, true), ("ramp", ramp, true), ("ends", ends, false), ("noise", noise, false)] {
-            let packed = pack(&data);
-            assert_eq!(packed.is_some(), smaller, "{name}");
-            if let Some(packed) = packed {
-                assert!(packed.len() * 100 <= data.len() * 95, "{name}");
-                assert!(unpack(&packed, data.len()).unwrap() == data, "{name}");
+            for (steps, other) in [(false, None), (true, None), (true, Some(&data[..])), (true, Some(&data[1..]))] {
+                let packed = pack(&data, steps, other);
+                let itself = other.is_some_and(|other| other == data);  // as the other frame: 12 of the 16 bits are left of anything
+                assert_eq!(packed.is_some(), smaller || itself || steps && name == "ends", "{name}");
+                if let Some((codec, packed)) = packed {
+                    assert!(packed.len() * 100 <= data.len() * 95 && (steps || codec == PLAIN), "{name}");
+                    assert!(unpack(codec, &packed, data.len(), other).unwrap() == data, "{name}");
+                }
             }
         }
-        assert!(pack(&[]).is_none() && pack(&[1, 2, 3]).is_none());
+        assert!(pack(&[], true, None).is_none() && pack(&[1, 2, 3], true, Some(&[1, 2, 3])).is_none());
+    }
+    /// A frame of a 12-bit camera; `darks`: what is taken away from each pixel, in fifths of a step, as a Seestar S50 does.
+    pub fn stepped(pixels: usize, seed: u64, darks: Option<u64>) -> Vec<u8> {
+        let (mut random, mut dark) = (Random(seed | 1), Random(darks.unwrap_or(1) | 1));
+        (0..pixels).flat_map(|i| {
+            let light = 100 + (i % 2) as u64 * 40 + (0..4).map(|_| random.next() % 8).sum::<u64>();
+            let star = if random.next() % 900 == 0 { 9000 } else { 0 };  // the brightest have no step: all become 65535
+            let value = ((light + star) * 16 + 400 - if darks.is_some() { dark.next() % 125 * 16 / 5 } else { 0 }).min(65535) as u16;
+            (value ^ 0x8000).to_be_bytes()
+        }).collect()
+    }
+    #[test]
+    fn the_steps_of_a_camera_are_not_sent() {
+        let size = |data: &[u8], steps, other| { let (codec, packed) = pack(data, steps, other).unwrap(); assert!(unpack(codec, &packed, data.len(), other).unwrap() == data); (codec, packed.len() as f64 * 8.0 / (data.len() / 2) as f64) };
+        let plain = stepped(300_000, 3, None);
+        let ((a, before), (b, after)) = (size(&plain, false, None), size(&plain, true, None));
+        assert!((a, b) == (PLAIN, OWN) && after < before - 3.0, "{before} {after}");
+        let (one, two) = (stepped(300_000, 3, Some(9)), stepped(300_000, 4, Some(9)));
+        let (before, (a, own), (b, shared)) = (size(&one, false, None).1, size(&one, true, None), size(&one, true, Some(&two)));
+        assert!((a, b) == (OWN, SHARED) && own < before - 1.0 && shared < before - 3.0, "{before} {own} {shared}");
+        let strange = stepped(300_000, 5, Some(77));  // made with other darks: of no use, and no harm
+        assert_eq!(size(&one, true, Some(&strange)).0, OWN);
+        let (codec, packed) = pack(&one, true, Some(&two)).unwrap();
+        assert!(unpack(codec, &packed, one.len(), None).is_none() && unpack(codec, &packed, one.len(), Some(&two[2..])).is_none());
+        assert!(unpack(codec, &packed, one.len(), Some(&strange)).is_none_or(|other| other != one));
     }
     #[test]
     fn damaged_data_is_an_answer_not_a_crash() {
         let data = sky(1 << 16, 8);
-        let packed = pack(&data).unwrap();
+        let (one, two) = (stepped(1 << 15, 3, Some(9)), stepped(1 << 15, 4, Some(9)));
+        for (data, frame) in [(&data, None), (&one, None), (&one, Some(&two[..]))] {
+        let (codec, packed) = pack(data, true, frame).unwrap();
         let mut random = Random(77);
         for round in 0..3000 {
             let mut other = packed.clone();
             for _ in 0..1 + round % 4 { let at = random.next() as usize % other.len(); other[at] = random.next() as u8; }
             if round % 3 == 0 { other.truncate(random.next() as usize % other.len()); }
-            if let Some(back) = unpack(&other, data.len()) { assert_eq!(back.len(), data.len()); }
+            if let Some(back) = unpack(codec, &other, data.len(), frame) { assert_eq!(back.len(), data.len()); }
         }
-        assert!(unpack(&[], 10).is_none() && unpack(&[1], 10).is_none() && unpack(&[9, 0, 0], 2).is_none());
+        }
+        for codec in 0..9 { assert!(unpack(codec, &[], 10, None).is_none() && unpack(codec, &[1], 10, None).is_none() && unpack(codec, &[9, 0, 0], 2, None).is_none()); }
     }
 }

@@ -4,6 +4,7 @@
 mod client;
 mod code;
 mod files;
+mod glance;
 mod host;
 mod identity;
 mod rice;
@@ -11,7 +12,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-use client::{Client, Item, Peer, Way};
+use client::{Client, Item, Like, Peer, Way};
 use host::{Archive, Entry, Host};
 use identity::Identity;
 use serde_json::{Value, json};
@@ -52,6 +53,12 @@ pub fn text(value: &Value, name: &str) -> Res<String> { value[name].as_str().map
 pub fn clean(name: &str) -> String {
     let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
     if name.trim().is_empty() { "Компютър".into() } else { name.trim().into() }
+}
+
+/// [key, path here, size, time of the last change], and for some [key, path here, time] of a frame like it that is here
+fn item(row: &Value) -> Option<Item> {
+    let like = || { let row = &row[4]; Some(Like { key: unhex(row[0].as_str()?)?, path: row[1].as_str()?.into(), mtime: row[2].as_i64()? }) };
+    Some(Item { key: unhex(row[0].as_str()?)?, path: row[1].as_str()?.into(), size: row[2].as_u64()?, mtime: row[3].as_i64()?, like: like() })
 }
 
 struct Program { identity: Arc<Identity>, client: Client, host: Mutex<Option<Arc<Host>>> }
@@ -105,10 +112,13 @@ impl Program {
                 std::fs::write(text(p, "target")?, blob).map_err(disk)?;
                 Ok(json!({}))
             }
+            "glance" => {  // a small copy of one file, for the first look
+                let item = item(&p["file"]).ok_or_else(|| fault("protocol", "Невалиден файл."))?;
+                std::fs::write(&item.path, self.client.glance(&peer()?, &item)?).map_err(disk)?;
+                Ok(json!({}))
+            }
             way @ ("fetch" | "send") => {
-                let items = p["files"].as_array().into_iter().flatten().map(|row| {
-                    Some(Item { key: unhex(row[0].as_str()?)?, path: row[1].as_str()?.into(), size: row[2].as_u64()?, mtime: row[3].as_i64()? })
-                }).collect::<Option<Vec<_>>>().ok_or_else(|| fault("protocol", "Невалиден списък с файлове."))?;
+                let items = p["files"].as_array().into_iter().flatten().map(item).collect::<Option<Vec<_>>>().ok_or_else(|| fault("protocol", "Невалиден списък с файлове."))?;
                 let way = if way == "fetch" { Way::Fetch } else { Way::Send { archive: text(p, "archive")?, context: p["context"].clone() } };
                 Ok(self.client.transfer(&peer()?, &items, &way, number("workers")? as usize, report))
             }

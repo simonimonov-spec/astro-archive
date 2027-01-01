@@ -4,7 +4,7 @@ The controller joins the program with the parts: engine (Share.dll: encrypted co
 program is), net (on which network it listens) and view (the panel). The records of a foreign archive and the copies of its
 files are kept by the program itself (Backend/Archive/foreign.py). No window is needed: sharing works without the panel."""
 from __future__ import annotations
-import hashlib, platform, shutil, threading, time
+import hashlib, platform, re, shutil, threading, time
 from pathlib import Path
 from . import keys, net, view
 from .engine import AWAY, Engine, Trouble
@@ -13,17 +13,23 @@ PORT, PORTS = 47811, 20
 LOOK, CHECK, QUIET = 30, 5, 30  # seconds: between two looks at the others; at the own archives; the longest wait for an import to end
 LINES = 6                       # connections with files to one computer, for everything that reads at once
 REST = 10                       # seconds without a new try after a computer did not answer
+SOON = .7                       # seconds: a file that comes sooner needs no small copy before it
 INVITE = 600
-ROOMS = (5, 10, 20, 50, 100, 200)
+ROOMS = (5, 10, 20, 50, 100, 200, 300, 500, 1000, 2000)  # GB for the copies on one disk
 FIELDS = ('object', 'telescope', 'night', 'filter')  # what a file from outside may say about itself
+
+
+OLD = 'Нужна е по-нова версия на Astro Archive.'
 
 
 def clean(saved):
     saved = saved if isinstance(saved, dict) else {}
-    o = dict(on=saved.get('on') is True, writable=saved.get('writable') is True)
+    o = dict(on=saved.get('on') is True, writable=saved.get('writable') is True, together=saved.get('together') is True)
     o['via'] = saved['via'] if isinstance(saved.get('via'), str) and saved['via'].split(' ')[0] in net.NAMES else ''
     o['port'] = saved['port'] if type(saved.get('port')) is int and 1024 <= saved['port'] < 65500 else PORT
-    o['room'] = saved['room'] if saved.get('room') in ROOMS else 20
+    disks = saved['disks'] if isinstance(saved.get('disks'), list) else [['', saved.get('room')]]  # up to V-3.0: one number
+    o['disks'] = [[d[0], d[1] if d[1] in ROOMS else 20] for d in disks
+                  if isinstance(d, list) and len(d) == 2 and isinstance(d[0], str) and re.fullmatch('([A-Z]:)?', d[0])] or [['', 20]]
     o['archives'] = [a for a in saved['archives'] if isinstance(a, str)] if isinstance(saved.get('archives'), list) else []
     o['name'] = str(saved.get('name') or platform.node() or 'Astro Archive').strip()[:60]
     return o
@@ -31,7 +37,11 @@ def clean(saved):
 
 def setup(context):
     if not hasattr(context, 'archives'):
-        raise RuntimeError('Нужна е по-нова версия на Astro Archive.')
+        raise RuntimeError(OLD)
+    try:
+        context.archives('share-disks')
+    except ValueError as error:
+        raise RuntimeError(OLD) from error
     c = Controller(context)
     c.start()
     return c.close
@@ -81,15 +91,20 @@ class Controller:
         self.host_wake, self.guest_wake = threading.Event(), threading.Event()
         self.engine, self.hosting, self.shared, self.settling = None, '', {}, {}
         self.states, self.lines, self.looking = {}, {}, {}
+        self.pace, self.plain = {}, {}  # by computer: bytes a second of its last files; until when not to ask it for small copies
         self.invited, self.problem, self.note = None, '', ''
         self.status = dict(peers=[])
 
     def start(self):
         for name, action in dict(show=self.show, change=self.change, invite=self.invite, connect=self.connect, look=self.look_now,
-                                 allowed=self.remove_peer, source=self.remove_source, renew=self.renew).items():
+                                 allowed=self.remove_peer, source=self.remove_source, renew=self.renew, disk=self.move_disk).items():
             self.ctx.command(name, action)
-        self.ctx.archives('share-connect', dict(fetch=self.fetch, refresh=self.refresh, send=self.send))
-        self.ctx.archives('share-room', dict(limit=self.options['room'] * 10**9))
+        self.ctx.archives('share-connect', dict(fetch=self.fetch, refresh=self.refresh, send=self.send, glance=self.glance))
+        self.ctx.archives('share-together', dict(on=self.options['together']))
+        try:
+            self.keep_on(self.options['disks'])
+        except ValueError:  # the program was moved to one of them
+            self.keep_on([['', 20]])
         self.threads = [threading.Thread(target=self.loop, args=(work, wake), daemon=True, name='sharing')
                         for work, wake in ((self.serve, self.host_wake), (self.visit, self.guest_wake))]
         for thread in self.threads:
@@ -321,11 +336,13 @@ class Controller:
         """Files over a few connections at once; the answer for each file."""
         with self.lock:
             lines = self.lines.setdefault(ident, Lines(LINES))
-        taken = lines.take(1 + sum(size for *_, size, _ in files) // (2 << 20), cancel)
+        taken = lines.take(1 + sum(file[2] for file in files) // (1 << 20), cancel)
         try:
             answer = self.request(do, cancel, lambda s: told(s['done'], s['seconds']), files=files, workers=taken, **p)
         finally:
             lines.give(taken)
+        if answer['done'] > 1e6:
+            self.pace[ident] = answer['done'] / answer['seconds']
         if cancel is not None and cancel.is_set():
             raise InterruptedError('Прехвърлянето е спряно.')
         lost = next((r for r in answer['results'] if r.get('code') in AWAY), None)
@@ -343,6 +360,19 @@ class Controller:
             if bad['code'] in ('gone', 'changed'):
                 self.guest_wake.set()  # its catalogue here is old
             raise Trouble(bad['error'] or 'Файлът не пристигна.', bad['code'])
+
+    def glance(self, archive, file):
+        """A small copy of a frame, for the first look. False when the file will be here as soon, or the other side makes none."""
+        ident, _, peer = self.owner(archive)
+        if self.pace.get(ident, 0) * SOON > file[2] or self.plain.get(ident, 0) > time.monotonic():
+            return False
+        try:
+            self.request('glance', peer=peer, file=file)
+        except Trouble as error:
+            if error.code == 'protocol':  # the plugin there is older
+                self.plain[ident] = time.monotonic() + 600
+            return False
+        return True
 
     def refresh(self, archive, cancel):
         ident = self.owner(archive)[0]
@@ -373,12 +403,14 @@ class Controller:
         name, values = p.get('element', ''), p.get('values') or {}
         value, before = values.get(name), dict(self.options)
         o = dict(self.options)
-        if name in ('on', 'writable'):
+        if name in ('on', 'writable', 'together'):
             o[name] = value is True
         elif name == 'via':
             o['via'] = value
-        elif name == 'room':
-            o['room'] = int(value)
+        elif name.startswith('disk-'):
+            o['disks'] = [[drive, int(value) if n == int(name[5:]) else room] for n, (drive, room) in enumerate(o['disks'])]
+        elif name == 'add' and value:
+            o['disks'] = [*o['disks'], [value, 100]]
         elif name == 'name':
             o['name'] = str(value or '')
         elif name.startswith('archive-'):
@@ -390,14 +422,32 @@ class Controller:
             o['via'] = f'{kind} {ip}'
         self.options = clean(o)
         self.save()
-        if self.options['room'] != before['room']:
-            self.ctx.archives('share-room', dict(limit=self.options['room'] * 10**9))
+        if self.options['disks'] != before['disks']:
+            self.keep_on(self.options['disks'])
+        if self.options['together'] != before['together']:
+            self.ctx.archives('share-together', dict(on=self.options['together']))
         if self.hosting and self.options['writable'] != before['writable']:
             self.request('host.allow', writable=self.options['writable'])
         if self.hosting and self.options['name'] != before['name']:
             self.shut()
         self.note = ''
         self.host_wake.set()
+        self.draw()
+        return dict(saved=True)
+
+    def keep_on(self, disks):
+        self.ctx.archives('share-disks', dict(disks=[[drive, room * 10**9] for drive, room in disks]))
+        self.options['disks'] = disks
+
+    def move_disk(self, p):
+        """The buttons of a disk: before the one above it, after the one below it, or no longer used."""
+        what, _, at = p.get('element', '').partition('-')
+        disks, at = list(self.options['disks']), int(at)
+        disk = disks.pop(at)
+        if what != 'off':
+            disks.insert(max(0, at + (-1 if what == 'up' else 1)), disk)
+        self.keep_on(disks)
+        self.save()
         self.draw()
         return dict(saved=True)
 

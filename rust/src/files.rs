@@ -13,11 +13,11 @@ const HEAD: usize = 4 + 8 + 8 + 16;
 const ROW: usize = 4 + 32;
 
 #[cfg(windows)]
-pub fn read_at(file: &File, buffer: &mut [u8], at: u64) -> io::Result<usize> { std::os::windows::fs::FileExt::seek_read(file, buffer, at) }
+fn read_at(file: &File, buffer: &mut [u8], at: u64) -> io::Result<usize> { std::os::windows::fs::FileExt::seek_read(file, buffer, at) }
 #[cfg(windows)]
 fn write_at(file: &File, data: &[u8], at: u64) -> io::Result<usize> { std::os::windows::fs::FileExt::seek_write(file, data, at) }
 #[cfg(unix)]
-pub fn read_at(file: &File, buffer: &mut [u8], at: u64) -> io::Result<usize> { std::os::unix::fs::FileExt::read_at(file, buffer, at) }
+fn read_at(file: &File, buffer: &mut [u8], at: u64) -> io::Result<usize> { std::os::unix::fs::FileExt::read_at(file, buffer, at) }
 #[cfg(unix)]
 fn write_at(file: &File, data: &[u8], at: u64) -> io::Result<usize> { std::os::unix::fs::FileExt::write_at(file, data, at) }
 
@@ -25,15 +25,18 @@ pub fn blocks(size: u64) -> u32 { size.div_ceil(BLOCK as u64) as u32 }
 /// Bytes of a block; the last one may be shorter.
 pub fn length(size: u64, block: u32) -> usize { size.saturating_sub(block as u64 * BLOCK as u64).min(BLOCK as u64) as usize }
 
+pub fn read_exact(file: &File, buffer: &mut [u8], at: u64) -> io::Result<()> {
+    let mut done = 0;
+    while done < buffer.len() {
+        match read_at(file, &mut buffer[done..], at + done as u64)? { 0 => return Err(io::ErrorKind::UnexpectedEof.into()), n => done += n }
+    }
+    Ok(())
+}
 pub fn read_block(file: &File, size: u64, block: u32, buffer: &mut Vec<u8>) -> io::Result<()> {
     let length = length(size, block);
     if length == 0 { return Err(io::ErrorKind::InvalidInput.into()); }
     buffer.resize(length, 0);
-    let (start, mut done) = (block as u64 * BLOCK as u64, 0);
-    while done < length {
-        match read_at(file, &mut buffer[done..], start + done as u64)? { 0 => return Err(io::ErrorKind::UnexpectedEof.into()), n => done += n }
-    }
-    Ok(())
+    read_exact(file, buffer, block as u64 * BLOCK as u64)
 }
 
 /// Time of the last change in nanoseconds, as Python's st_mtime_ns.

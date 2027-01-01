@@ -3,12 +3,13 @@
 use crate::files::{self, Key, Part};
 use crate::host::{PER_PEER, Packer, decode};
 use crate::identity::{Id, Identity};
+use crate::rice::SHARED;
 use crate::wire::{BLOCK, DATA, FAULT, JSON, LIMIT, PUT, Timed, read_frame, write_frame};
 use crate::{Fault, Res, code, disk, fault, hex, unhex};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConnection, StreamOwned};
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::net::{Shutdown, SocketAddrV4, TcpStream};
@@ -21,7 +22,7 @@ use std::time::{Duration, Instant};
 const DEPTH: usize = 4;
 const CONNECT: Duration = Duration::from_secs(5);
 const SILENCE: Duration = Duration::from_secs(20);
-const POOLED: Duration = Duration::from_secs(60);
+const POOLED: Duration = Duration::from_secs(100);  // less than IDLE of the other side
 const IMPORT: Duration = Duration::from_secs(610);
 /// How long to look for a computer that never answered, and for one that was there a moment ago.
 const FIRST: Duration = Duration::from_secs(6);
@@ -60,15 +61,19 @@ impl Link {
     }
 }
 
-pub struct Item { pub key: Key, pub size: u64, pub mtime: i64, pub path: PathBuf }
+pub struct Item { pub key: Key, pub size: u64, pub mtime: i64, pub path: PathBuf, pub like: Option<Like> }
+/// A frame of the same size that is already here and may share the remainders of its pixels (rice.rs).
+#[derive(Clone)]
+pub struct Like { pub key: Key, pub mtime: i64, pub path: PathBuf }
 pub enum Way { Fetch, Send { archive: String, context: Value } }
 
 /// A file on its way. For Fetch the blocks go into `part`; for Send they come from `source`.
-struct Active { index: usize, part: Option<Part>, source: Option<File>, upload: Key, left: AtomicU32, tries: AtomicU32, over: AtomicBool }
+/// `like`: the frame of Item::like, until it turns out to be of no use.
+struct Active { index: usize, part: Option<Part>, source: Option<File>, like: Option<File>, useless: AtomicBool, upload: Key, left: AtomicU32, tries: AtomicU32, over: AtomicBool }
 enum Work { Open(usize), Block(Arc<Active>, u32), End(Arc<Active>) }
 struct Queue { next: usize, busy: usize, ready: VecDeque<Work>, results: Vec<Option<Result<Value, Fault>>> }
 struct Job<'a> {
-    items: &'a [Item], way: &'a Way, queue: Mutex<Queue>, wake: Condvar, stop: AtomicBool, problem: Mutex<Option<Fault>>,
+    items: &'a [Item], way: &'a Way, steps: bool, queue: Mutex<Queue>, wake: Condvar, stop: AtomicBool, problem: Mutex<Option<Fault>>,
     live: Mutex<Vec<TcpStream>>, done: AtomicU64, line: AtomicU64, finished: AtomicU64, last: Mutex<(Instant, bool)>,
 }
 
@@ -117,9 +122,10 @@ impl Job<'_> {
 /// Faults of one file: the others go on.
 fn of_file(fault: &Fault) -> bool { matches!(fault.code.as_str(), "gone" | "changed" | "read" | "name" | "import" | "disk" | "timeout") }
 
-pub struct Client { identity: Arc<Identity>, pool: Mutex<HashMap<(Id, SocketAddrV4), Vec<(Instant, Link)>>> }
+/// `steps`: the computers that know all codecs of rice.rs; they say so when they are greeted.
+pub struct Client { identity: Arc<Identity>, pool: Mutex<HashMap<(Id, SocketAddrV4), Vec<(Instant, Link)>>>, steps: Mutex<HashSet<Id>> }
 impl Client {
-    pub fn new(identity: Arc<Identity>) -> Self { Self { identity, pool: Default::default() } }
+    pub fn new(identity: Arc<Identity>) -> Self { Self { identity, pool: Default::default(), steps: Default::default() } }
     fn link(&self, peer: &Peer) -> Res<(Link, bool)> {
         if let Some(links) = self.pool.lock().unwrap().get_mut(&(peer.id, peer.address)) {
             links.retain(|(since, _)| since.elapsed() < POOLED);
@@ -153,6 +159,8 @@ impl Client {
         self.with(peer, |link| {
             let begun = Instant::now();
             let mut answer = link.ask(&json!({"do": "hello"}))?;
+            let mut steps = self.steps.lock().unwrap();
+            if answer["steps"] == true { steps.insert(peer.id); } else { steps.remove(&peer.id); }
             answer["ms"] = json!((begun.elapsed().as_secs_f64() * 1e4).round() / 10.0);
             Ok(answer)
         })
@@ -172,16 +180,27 @@ impl Client {
         Ok(blob)
     }
 
+    /// A small copy of a file, for the first look. What the other side answers, a refusal too, leaves the connection good.
+    pub fn glance(&self, peer: &Peer, item: &Item) -> Res<Vec<u8>> {
+        self.with(peer, |link| {
+            link.say(&json!({"do": "glance", "key": hex(&item.key), "size": item.size, "mtime": item.mtime}))?;
+            match link.hear() { Err(e) if e.code != "offline" => return Ok(Err(e)), heard => heard? };
+            let (head, data) = link.body.split_at_checked(38).ok_or_else(|| fault("damaged", ""))?;
+            let length = u32::from_le_bytes(head[34..].try_into().unwrap()) as usize;
+            Ok(if length > LIMIT { Err(fault("damaged", "")) } else { decode(head[1], data, length, head[2..34].try_into().unwrap(), None).map(|d| d.into_owned()) })
+        })?
+    }
+
     /// Moves the files. `report` is told about ten times a second and answers whether to go on.
     /// The answer has a result for every file; one problem of the connection is the result of all that were left.
     pub fn transfer(&self, peer: &Peer, items: &[Item], way: &Way, workers: usize, mut report: impl FnMut(Value) -> bool) -> Value {
         let begun = Instant::now();
         let queue = Queue { next: 0, busy: 0, ready: VecDeque::new(), results: items.iter().map(|_| None).collect() };
-        let job = Job { items, way, queue: Mutex::new(queue), wake: Condvar::new(), stop: false.into(), problem: Mutex::new(None), live: Default::default(),
+        let job = Job { items, way, steps: self.steps.lock().unwrap().contains(&peer.id), queue: Mutex::new(queue), wake: Condvar::new(), stop: false.into(), problem: Mutex::new(None), live: Default::default(),
                         done: 0.into(), line: 0.into(), finished: 0.into(), last: Mutex::new((Instant::now(), false)) };
         let total: u64 = items.iter().map(|i| i.size).sum();
         let blocks: u64 = items.iter().map(|i| files::blocks(i.size).max(1) as u64).sum();
-        let workers = workers.clamp(1, PER_PEER).min(blocks.div_ceil(2) as usize).max(1);
+        let workers = workers.clamp(1, PER_PEER).min(blocks as usize).max(1);
         let state = |job: &Job| json!({"done": job.done.load(Relaxed), "total": total, "line": job.line.load(Relaxed), "files": job.finished.load(Relaxed), "count": items.len(), "seconds": begun.elapsed().as_secs_f64()});
         if !items.is_empty() {
             thread::scope(|scope| {
@@ -250,13 +269,15 @@ impl Client {
                     let item = &job.items[active.index];
                     match &active.source {
                         None => {
-                            let ask = [&[DATA][..], &item.key, &block.to_le_bytes(), &item.size.to_le_bytes(), &item.mtime.to_le_bytes()].concat();
+                            let mut ask = [&[DATA][..], &item.key, &block.to_le_bytes(), &item.size.to_le_bytes(), &item.mtime.to_le_bytes()].concat();
+                            if job.steps { ask.push(1); }
+                            if let Some(like) = &item.like && job.steps && active.like.is_some() && !active.useless.load(Relaxed) { ask.extend(like.key); ask.extend(like.mtime.to_le_bytes()); }
                             write_frame(&mut link.line, &ask, &[])?;
                         }
                         Some(file) => {
                             let mut data = Vec::new();
                             if let Err(e) = files::read_block(file, item.size, block, &mut data) { job.end(&active, Err(disk(e))); out.pop_back(); continue; }
-                            let (codec, packed) = link.packer.encode(&data);
+                            let (codec, packed) = link.packer.encode(&data, job.steps, None);
                             let head = [&[PUT][..], &active.upload, &block.to_le_bytes(), &[codec], blake3::hash(&data).as_bytes()].concat();
                             let begun = Instant::now();
                             write_frame(&mut link.line, &head, &packed)?;
@@ -277,7 +298,13 @@ impl Client {
             Some(part) => {
                 let (head, data) = link.body.split_at_checked(34).ok_or_else(|| fault("damaged", ""))?;
                 let hash = head[2..].try_into().unwrap();
-                let whole = decode(head[1], data, size, &hash)?;
+                let mut other = Vec::new();
+                match &active.like {
+                    Some(like) if head[1] == SHARED => { let _ = files::read_block(like, job.items[active.index].size, block, &mut other); }
+                    _ if head[1] != 0 => active.useless.store(true, Relaxed),  // the other side packed it without that frame
+                    _ => {}
+                }
+                let whole = decode(head[1], data, size, &hash, Some(&other)).inspect_err(|_| active.useless.store(true, Relaxed))?;
                 if active.over.load(Relaxed) { return Ok(false); }
                 let last = part.write(block, &whole, &hash).map_err(disk)?;
                 job.moved(size, data.len());
@@ -296,12 +323,13 @@ impl Client {
     }
     fn open(&self, job: &Job, index: usize, link: &mut Link) -> Res<(Arc<Active>, Vec<u32>)> {
         let item = &job.items[index];
-        let mut active = Active { index, part: None, source: None, upload: item.key, left: 0.into(), tries: 0.into(), over: false.into() };
+        let mut active = Active { index, part: None, source: None, like: None, useless: false.into(), upload: item.key, left: 0.into(), tries: 0.into(), over: false.into() };
         let missing = match job.way {
             Way::Fetch => {
                 let part = Part::open(&item.path, item.size, item.mtime, &item.key).map_err(disk)?;
                 let missing = part.missing();
                 active.part = Some(part);
+                active.like = item.like.as_ref().and_then(|like| File::open(&like.path).ok()).filter(|like| like.metadata().is_ok_and(|now| now.len() == item.size));
                 missing
             }
             Way::Send { archive, .. } => {

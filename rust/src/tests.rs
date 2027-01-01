@@ -1,9 +1,9 @@
 //! Two programs in one process, over real sockets. `Between` is a network that is slow, breaks or damages.
-use crate::client::{Client, Item, Peer, Way};
+use crate::client::{Client, Item, Like, Peer, Way};
 use crate::files::{self, Key};
 use crate::host::{Archive, Entry, Host};
 use crate::identity::{Id, Identity, fingerprint};
-use crate::rice::tests::{Random, sky};
+use crate::rice::tests::{Random, sky, stepped};
 use crate::wire::{BLOCK, JSON, Timed, read_frame, write_frame};
 use crate::{code, hex, key};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName};
@@ -63,7 +63,7 @@ fn pair(contents: &[(&str, Vec<u8>)]) -> Pair {
     let (archive, rows) = published(&root, &names);
     host.publish("frames", archive);
     let (client, peer) = joined(&host, "Лаптоп");
-    let files = rows.iter().zip(&names).map(|(r, name)| Item { key: r.0, size: r.1, mtime: r.2, path: here.join(name) }).collect();
+    let files = rows.iter().zip(&names).map(|(r, name)| Item { key: r.0, size: r.1, mtime: r.2, path: here.join(name), like: None }).collect();
     Pair { folder, id: identity.id(), host, client, peer, files }
 }
 fn code_of(answer: &Value, file: usize) -> &str { answer["results"][file]["code"].as_str().unwrap_or("ok") }
@@ -126,6 +126,22 @@ fn files_arrive_the_same_from_several_connections() {
     assert_eq!(fs::read_dir(p.folder.0.join("here")).unwrap().count(), 5);
     let status = p.host.status();
     assert_eq!((status["peers"][0]["name"].as_str(), status["peers"][0]["connected"].as_bool()), (Some("Лаптоп"), Some(true)));
+}
+
+#[test]
+fn a_small_copy_comes_before_the_file() {
+    let frame = crate::glance::tests::fits(1920, 1080, 1, true, |x, y, _| (x * 7 % 64 + y * 5 % 32) as i16);
+    let p = pair(&[("a.fit", frame.clone()), ("b.txt", vec![7; 5000])]);
+    let small = p.client.glance(&p.peer, &p.files[0]).unwrap();
+    assert!(small.starts_with(b"SIMPLE  =") && small.len() * 6 < frame.len());
+    assert_eq!(p.client.glance(&p.peer, &p.files[1]).unwrap_err().code, "kind");
+    let other = |key: Key, mtime: i64| Item { key, mtime, size: p.files[0].size, path: p.files[0].path.clone(), like: None };
+    assert_eq!(p.client.glance(&p.peer, &other([9; 16], p.files[0].mtime)).unwrap_err().code, "gone");
+    assert_eq!(p.client.glance(&p.peer, &other(p.files[0].key, 5)).unwrap_err().code, "changed");
+    assert!(p.client.glance(&p.peer, &p.files[0]).unwrap() == small);  // a refusal did not end the connection
+    assert_eq!(p.host.status()["peers"][0]["connected"].as_bool(), Some(true));
+    let stranger = Client::new(Arc::new(Identity::create().unwrap()));
+    assert_eq!(stranger.glance(&p.peer, &p.files[0]).unwrap_err().code, "denied");
 }
 
 #[test]
@@ -271,7 +287,7 @@ fn a_link_out_of_the_archive_is_not_followed() {
     assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(there.join("in")).arg(&outside).output().unwrap().status.success());
     let (archive, rows) = published(&there, &["in/a.fit"]);
     p.host.publish("frames", archive);
-    let item = Item { key: rows[0].0, size: rows[0].1, mtime: rows[0].2, path: p.folder.0.join("here/a.fit") };
+    let item = Item { key: rows[0].0, size: rows[0].1, mtime: rows[0].2, path: p.folder.0.join("here/a.fit"), like: None };
     let answer = p.client.transfer(&p.peer, &[item], &Way::Fetch, 1, |_| true);
     fs::remove_dir(there.join("in")).unwrap();  // the link alone
     assert_eq!(code_of(&answer, 0), "gone");
@@ -282,7 +298,7 @@ fn a_link_out_of_the_archive_is_not_followed() {
 fn a_broken_line_continues_and_does_not_start_again() {
     let data = sky(24 * BLOCK, 1);
     let p = pair(&[("a.fit", data.clone())]);
-    let between = Between::start(p.peer.address, 0.0, 6, 5 * BLOCK as u64 / 2, None);
+    let between = Between::start(p.peer.address, 0.0, 6, 3 * BLOCK as u64 / 2, None);
     let answer = p.client.transfer(&Peer { address: between.address, id: p.id }, &p.files, &Way::Fetch, 4, |_| true);
     assert_eq!(code_of(&answer, 0), "ok");
     assert!(fs::read(&p.files[0].path).unwrap() == data);
@@ -330,6 +346,29 @@ fn a_slow_line_gets_packed_blocks() {
 }
 
 #[test]
+fn a_frame_that_is_here_makes_one_like_it_smaller() {
+    let (a, b, strange) = (stepped(BLOCK * 3 / 2, 3, Some(9)), stepped(BLOCK * 3 / 2, 4, Some(9)), stepped(BLOCK * 3 / 2, 5, Some(77)));
+    let p = pair(&[("a.fit", a.clone()), ("b.fit", b.clone()), ("c.fit", strange)]);
+    let peer = Peer { address: Between::start(p.peer.address, 5e6, 0, 0, None).address, id: p.id };  // so slow that packing pays on a busy computer too
+    assert_eq!(code_of(&p.client.transfer(&peer, &[item(&p, 0, "a", None), item(&p, 2, "c", None)], &Way::Fetch, 1, |_| true), 0), "ok");
+    let like = |file: usize, here: &str| Some(Like { key: p.files[file].key, mtime: p.files[file].mtime, path: p.folder.0.join("here").join(here) });
+    let line = |name: &str, like| {
+        let answer = p.client.transfer(&peer, &[item(&p, 1, name, like)], &Way::Fetch, 1, |_| true);
+        assert!(fs::read(p.folder.0.join("here").join(name)).unwrap() == b, "{name}: {answer}");
+        answer["line"].as_f64().unwrap() / b.len() as f64
+    };
+    let old = line("1", like(0, "a"));  // not greeted: nobody knows whether the other side can do more
+    assert!(p.client.hello(&peer).unwrap()["steps"] == true);
+    let (own, shared, other) = (line("2", None), line("3", like(0, "a")), line("4", like(2, "c")));
+    assert!(own < old - 0.05 && shared < own - 0.1 && (other - own).abs() < 0.03, "{old} {own} {shared} {other}");
+    line("5", like(0, "c"));       // another file than the other side thinks
+    line("6", like(0, "nowhere"));
+    line("7", Some(Like { key: [7; 16], mtime: 1, path: p.folder.0.join("here/a") }));
+}
+/// The file `n` of the pair, to be written under another name here.
+fn item(p: &Pair, n: usize, name: &str, like: Option<Like>) -> Item { Item { key: p.files[n].key, size: p.files[n].size, mtime: p.files[n].mtime, path: p.folder.0.join("here").join(name), like } }
+
+#[test]
 fn a_removed_computer_is_cut_off_at_once() {
     let p = pair(&[("a.fit", sky(60 * BLOCK, 1))]);
     let between = Between::start(p.peer.address, 40e6, 0, 0, None);
@@ -352,7 +391,7 @@ fn three_programs_at_once_all_get_their_files() {
     thread::scope(|scope| for (i, (client, peer)) in others.iter().enumerate() {
         let (p, data) = (&p, &data);
         scope.spawn(move || {
-            let files: Vec<_> = p.files.iter().map(|f| Item { path: p.folder.0.join(format!("here/{i}-{}", f.path.file_name().unwrap().to_str().unwrap())), ..*f }).collect();
+            let files: Vec<_> = p.files.iter().map(|f| Item { path: p.folder.0.join(format!("here/{i}-{}", f.path.file_name().unwrap().to_str().unwrap())), like: None, ..*f }).collect();
             let answer = client.transfer(peer, &files, &Way::Fetch, 8, |_| true);
             for (n, f) in files.iter().enumerate() { assert_eq!(code_of(&answer, n), "ok"); assert!(fs::read(&f.path).unwrap() == *data); }
         });
@@ -366,7 +405,7 @@ fn importing_needs_permission_and_goes_to_one_folder() {
     let data = sky(9 * BLOCK + 5, 1);
     fs::write(&stack, &data).unwrap();
     let info = fs::metadata(&stack).unwrap();
-    let items = [Item { key: key("up"), size: info.len(), mtime: files::modified(&info), path: stack }];
+    let items = [Item { key: key("up"), size: info.len(), mtime: files::modified(&info), path: stack, like: None }];
     let way = Way::Send { archive: "frames".into(), context: json!({"kind": "stack"}) };
     assert_eq!(code_of(&p.client.transfer(&p.peer, &items, &way, 4, |_| true), 0), "denied");
     assert!(!p.folder.0.join("incoming").exists());
@@ -415,11 +454,11 @@ fn speed() {
     let p = pair(&contents.iter().map(|(n, d)| (n.as_str(), d.clone())).collect::<Vec<_>>());
     let block = &contents[0].1[..BLOCK];
     let begun = Instant::now();
-    let packed = (0..50).map(|_| crate::rice::pack(block).unwrap()).last().unwrap();
+    let packed = (0..50).map(|_| crate::rice::pack(block, true, None).unwrap()).last().unwrap();
     let packing = 50.0 * BLOCK as f64 / begun.elapsed().as_secs_f64() / 1e6;
     let begun = Instant::now();
-    for _ in 0..50 { crate::rice::unpack(&packed, BLOCK).unwrap(); }
-    println!("rice one thread: {packing:.0} MB/s in, {:.0} MB/s out, size x{:.2}", 50.0 * BLOCK as f64 / begun.elapsed().as_secs_f64() / 1e6, packed.len() as f64 / BLOCK as f64);
+    for _ in 0..50 { crate::rice::unpack(packed.0, &packed.1, BLOCK, None).unwrap(); }
+    println!("rice one thread: {packing:.0} MB/s in, {:.0} MB/s out, size x{:.2}", 50.0 * BLOCK as f64 / begun.elapsed().as_secs_f64() / 1e6, packed.1.len() as f64 / BLOCK as f64);
     for workers in [1, 2, 4, 6, 8, 4, 6] {
         for f in &p.files { let _ = fs::remove_file(&f.path); }
         let answer = p.client.transfer(&p.peer, &p.files, &Way::Fetch, workers, |_| true);
